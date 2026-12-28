@@ -20,7 +20,7 @@ import { installHome, selfInstall, type SelfInstall } from "./ownership.js";
 import { purgeRunFiles } from "./hub-purge.js";
 import { HUB_WAIT_UNTIL, HubEvents, loopOfKey, shellQuote, type HubEventScope, type HubWaitUntil } from "./hub-events.js";
 import { parseListQuery, readLiveRequest, searchHub, type LiveRequest } from "./hub-history.js";
-import { buildDigest, HUB_DIGEST_DEFAULT_MS } from "./hub-digest.js";
+import { buildDigest, digestRunCost, HUB_DIGEST_DEFAULT_MS } from "./hub-digest.js";
 import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDoctorResult } from "./hub-environment.js";
 import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal, preflightVerdict } from "./hub-preflight.js";
 import { loadRunnerConfig, runnerConfigPath } from "./runner-config.js";
@@ -561,7 +561,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
         // A saved position slightly ahead of the hub's clock is an empty window up to now; two explicit bounds the wrong way round are refused.
         if (Date.parse(since) > Date.parse(until)) { if (url.searchParams.has("until")) throw new HubHttpError("since is after until", 400); since = until; }
         const status = scheduler.list();
-        return respond(response, 200, buildDigest({ hubId: status.hubId, since, until, scope: eventScope(url.searchParams), submissions: status.submissions, archived: scheduler.archived(), ...events.history() }));
+        return respond(response, 200, buildDigest({ hubId: status.hubId, since, until, scope: eventScope(url.searchParams), submissions: status.submissions, archived: scheduler.archived(), ...events.history(), cost: digestRunCost }));
       }
       if (url.pathname === "/v1/inbox/ack" && request.method === "POST") {
         const body = await payload(request, ["ids", "all", "loops", "submissions", "done"]);

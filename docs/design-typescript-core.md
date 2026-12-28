@@ -1851,6 +1851,69 @@ proof that the timed-out try made progress worth continuing, and a read-only
 job offers none. Its kept session stays available to an explicit
 `continueFrom` from the supervisor or the graph.
 
+### 10.1 What a run cost
+
+Budgets say what a run may spend; the cost ledger says what it truly spent,
+next to its result, so a change to a graph, a prompt or a profile is judged on
+data. The controller keeps it in run state (`runCost`, run-cost.ts) and books
+each fact where it happens, never from a price table and never from plugin
+data:
+
+- **Tokens.** An executor's result may carry `usage`
+  (`ExecutorTokenUsage`: input, output, cache-read and cache-write tokens, and
+  `costUsd` only when the harness itself reported one); the runner passes a
+  well-formed one through and drops anything else. The controller books it as
+  soon as the result comes back, under the run lock and before it decides what
+  becomes of the result, so a job stopped or fenced mid-flight still counts:
+  every agent job, success or failure, and any other job that reported usage
+  counts, with its usage when present. The coding-agent executor
+  reports its harness's totals over every try (Claude Code and Codex report
+  tokens; Claude Code also a cost; Pi reports none). `appendEpisode` books
+  each supervisor `decide()` turn and the usage its episode record carries, so
+  the ledger outlives the 50 records `supervisorEpisodes` keeps.
+- **Interventions.** Each resume the operator gave counts once, with what it
+  carried as kinds: `answer`, `decline`, `approve`, `recheck`, `reconciled`,
+  `update-plugin`, `update-executors`, `upgrade`, `supervisor`, `toolchain`,
+  or `resume` for one that carried none (a hub's `hub resume` included). A
+  managed automatic continuation (`ManagedRunGrant.automatic`) is not counted,
+  nor is a managed command the run already applied, retried under its id. A
+  resume a final stop held, or that a preflight stopped again (a worktree, pin
+  or toolchain mismatch, a reconciliation, an owed reconciliation), still
+  counts: the operator stepped in. An operator stop (`stop reason
+  operator stop`, from `graphloom stop` or a hub pause or cancel) counts as
+  `stop` when it is first saved. Before the ledger, a decline, a plain resume,
+  `--update-executors` and an operator stop left no durable count (only
+  scattered, bounded records: evidence for answers and approvals, remedies,
+  rechecks, transitions), so nothing is derived for older runs.
+- **When it stopped.** `saveRunState` records `stoppedAt` (with its
+  generation) the first time it saves the run stopped, succeeded or failed in
+  a generation, and clears it when it saves the run running; a resume bumps the
+  generation, so a stop saved from a copy that still holds the earlier stop is
+  dated afresh.
+
+`runCostSummary(state, now)` reads the ledger, the budget ledger and the
+version history, and is pure. It reports tokens over agent jobs and the
+supervisor as a total and split; coverage (`usage reported by 41 of 52 agent
+jobs and 9 of 12 supervisor turns`); reported cost with how much of the run it
+covers (`cost reported for 30 of 64`), never an estimate; wall time from the
+intake record to `stoppedAt` (or now while it runs), split into running (the
+`activeMs` used), waiting on a clock (the `waitMs` used: a usage-limit reset, a
+retry's backoff) and not running (the rest: stopped for the operator, queued,
+or down; a hard kill's in-flight active time lands here). While the run runs,
+the active clock is booked as the controller saves, so running is a `lower
+bound` and not running is not reported until it stops; the interventions; and the outcome,
+carried verbatim (status, stop reason, and a success's outcome label, summary
+and delivery). Tokens are `exact` only when every agent job and supervisor
+turn since intake reported usage, else a `lower bound`. A run saved before the
+ledger reports tokens, cost and interventions as unknown, never zero, and its
+wall time as an `estimate` ending at its latest recorded time; one resumed on
+a release that keeps the ledger starts it then (`since`), and every count is
+what happened since, a lower bound for the run.
+
+It is shown by `graphloom stats <run>` (a `cost` object in `--json`, a cost
+section in the text), by the hub's usage panel, and, compact, in the run's
+hub observation (`HubRunCost`, [run hub §8.3](design-run-hub.md#83-the-runs-cost)).
+
 ## 11. Minimal example and verification
 
 Hello's required stages are Write and Review:

@@ -62,7 +62,9 @@ facts, refuted claims, attempts, the user's answers), `openQuestion` (the
 question a supervisor stop waits on, with `answerCommand` and
 `declineCommand`), `lastResume`, `executorTransitions`,
 `supervisorSelection`. From `stats`: what each stage used, attempts, episodes,
-budget use against the run's budget.
+budget use against the run's budget, and what the run cost so far (tokens and
+how many jobs reported them, wall time running versus stopped, operator
+interventions).
 
 Read the evidence the stop cites (the refs in `stopEvidenceRefs`, the
 `receipts[].evidenceRefs`): `inspect` lists them; their artefacts are under

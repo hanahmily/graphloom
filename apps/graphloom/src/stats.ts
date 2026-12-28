@@ -15,8 +15,10 @@ import {
   loadRunState,
   METERED_BUDGET_KEYS,
   resolveStateDir,
+  runCostSummary,
   withPath,
   type BudgetAmounts,
+  type RunCostSummary,
   type DurableRunState,
   type MeteredBudgetKey,
   type VisitRecord,
@@ -106,6 +108,12 @@ export interface RunStats {
   };
   remedies: { count: number; byCondition: Record<string, number>; waitedMs: number; exactness: Exactness };
   evidence: number;
+  /**
+   * What the run truly cost (docs/design-typescript-core.md §10.1): tokens over
+   * every agent job and supervisor turn, reported cost and its coverage, wall
+   * time running and not, operator interventions, and the outcome verbatim.
+   */
+  cost: RunCostSummary;
 }
 
 export interface HarnessSupervisorStats {
@@ -144,8 +152,8 @@ export function recordedVisits(state: DurableRunState): VisitRecord[] {
   }
 }
 
-/** What `state` used, per stage and in total. Pure: reads only the state handed to it. */
-export function runStats(state: DurableRunState): RunStats {
+/** What `state` used, per stage and in total, as of `now` (a running run's wall time). Pure: reads only the state handed to it. */
+export function runStats(state: DurableRunState, now = new Date()): RunStats {
   const stageIds = [
     ...new Set([
       ...(state.definition?.stages ?? []).map((s) => s.id),
@@ -284,6 +292,7 @@ export function runStats(state: DurableRunState): RunStats {
       exactness: remedies.length >= MAX_REMEDY_RECORDS ? "lower bound" : "exact",
     },
     evidence: (state.evidence ?? []).length,
+    cost: runCostSummary(state, now),
   };
 }
 
@@ -527,5 +536,66 @@ export function formatRunStats(stats: RunStats): string {
     `remedies: ${stats.remedies.count} (${stats.remedies.exactness})${stats.remedies.waitedMs > 0 ? `, waited ${formatDuration(stats.remedies.waitedMs)}` : ""}${conditions !== "" ? ` — ${conditions}` : ""}`,
   );
   lines.push(`evidence records: ${stats.evidence}`);
+  lines.push("");
+  lines.push(...formatRunCost(stats.cost));
   return lines.join("\n");
+}
+
+/** `n` tokens as `1.2M`, `48.3k` or `950`. */
+export function compactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+const tokenLine = (t: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; total: number }): string => {
+  const n = (v: number) => v.toLocaleString("en-US");
+  return `${n(t.total)} (${n(t.inputTokens)} in, ${n(t.outputTokens)} out, ${n(t.cacheReadTokens)} cache read, ${n(t.cacheWriteTokens)} cache write)`;
+};
+
+/** The cost section of `stats`: every figure with how far it can be trusted; unknown is said, never printed as zero. */
+export function formatRunCost(cost: RunCostSummary): string[] {
+  const lines: string[] = [];
+  const o = cost.outcome;
+  lines.push(
+    `cost of the run: ${o.status}${o.label !== undefined ? ` (${o.label})` : ""}${o.stopReason !== undefined ? `: ${o.stopReason}` : ""}` +
+      (o.delivery !== undefined ? `; delivered ${o.delivery.branch} at ${o.delivery.commit}` : ""),
+  );
+  const scope = cost.source === "partial ledger" ? ` since ${cost.since} (the run began keeping its cost ledger then)` : "";
+  if (cost.tokens.total === undefined) {
+    lines.push("  tokens: unknown (the run predates the cost ledger)");
+  } else {
+    lines.push(`  tokens: ${tokenLine(cost.tokens.total)} (${cost.tokens.exactness})${scope}`);
+    lines.push(`    agent jobs: ${tokenLine(cost.tokens.jobs!)}`);
+    lines.push(`    supervisor: ${tokenLine(cost.tokens.supervisor!)}`);
+  }
+  if (cost.coverage !== undefined) {
+    const { jobs, supervisorTurns } = cost.coverage;
+    lines.push(`  usage reported by ${jobs.reported} of ${jobs.ran} agent jobs and ${supervisorTurns.reported} of ${supervisorTurns.ran} supervisor turns`);
+  }
+  if (cost.cost !== undefined) {
+    const c = cost.cost;
+    lines.push(
+      c.costUsd !== undefined
+        ? `  reported cost: $${c.costUsd.toFixed(2)}, cost reported for ${c.reported} of ${c.of} (${c.jobs.reported} of ${c.jobs.of} jobs, ${c.supervisor.reported} of ${c.supervisor.of} supervisor turns); not an estimate`
+        : `  reported cost: none (no harness reported a cost for the ${c.of} agent jobs and supervisor turns)`,
+    );
+  }
+  const w = cost.wall;
+  lines.push(
+    w.totalMs === undefined
+      ? "  wall time: unknown"
+      : `  wall time: ${formatDuration(w.totalMs)} (${w.exactness}): ${formatDuration(w.runningMs!)} running, ${formatDuration(w.clockWaitMs!)} waiting on a clock, ` +
+        (w.notRunningMs !== undefined ? `${formatDuration(w.notRunningMs)} not running (stopped for the operator, queued or down)` : "the rest not known until the run stops"),
+  );
+  const i = cost.interventions;
+  const kinds = Object.entries(i.byKind)
+    .map(([k, n]) => `${k} ${n}`)
+    .join(", ");
+  lines.push(
+    i.count === undefined
+      ? `  operator interventions: unknown (the run predates the cost ledger); ${i.resumes} resumes recorded, automatic ones included`
+      : `  operator interventions: ${i.count}${kinds !== "" ? ` (${kinds})` : ""} (${i.exactness}${cost.source === "partial ledger" ? ` since ${cost.since}` : ""}); ${i.resumes} resumes recorded, automatic ones included`,
+  );
+  return lines;
 }

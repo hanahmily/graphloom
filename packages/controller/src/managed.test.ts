@@ -204,8 +204,12 @@ describe("managed controller", () => {
     await env.controller.resume({ runRef: env.stateDir, managed: env.managed, runner: runner([]), plugin: env.plugin(), validators: {}, approval });
     const approvals = async () => (await loadRunState(env.stateDir)).evidence.filter((evidence) => evidence.payload !== null && typeof evidence.payload === "object" && "type" in evidence.payload && evidence.payload.type === "operator-approval");
     expect(await approvals()).toHaveLength(1);
+    const interventions = async () => (await loadRunState(env.stateDir)).runCost?.interventions;
+    expect(await interventions()).toEqual({ count: 1, byKind: { approve: 1 } });
     await env.controller.resume({ runRef: env.stateDir, managed: { ...env.managed, generation: 3, launchId: "resume-3" }, runner: runner([]), plugin: env.plugin(), validators: {}, approval });
     expect(await approvals()).toHaveLength(1);
+    // Nor is the retried command a second intervention in the run's cost ledger.
+    expect(await interventions()).toEqual({ count: 1, byKind: { approve: 1 } });
 
     const interrupted = await stoppedRun();
     const host = createInProcessPluginHost(interrupted.plugin(), { activeVersion: interrupted.state.activeVersion, generation: interrupted.state.generation + 1 });

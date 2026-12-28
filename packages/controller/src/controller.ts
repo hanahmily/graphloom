@@ -109,6 +109,7 @@ import {
   type RunBaseState,
 } from "./state.js";
 import { intakeToolchains, resumeToolchains, type ToolchainRequest } from "./toolchains.js";
+import { bookIntervention, type InterventionKind } from "./run-cost.js";
 import { returnToGraphOnResume } from "./resume-recovery.js";
 import {
   applySupervisorPin,
@@ -357,6 +358,30 @@ export interface ResumeRequest {
   upgrade?: UpgradeRequest;
   /** The state formats this controller writes and migrates (tests); defaults to the release's own. */
   stateFormats?: StateFormatRegistry;
+}
+
+/**
+ * What an operator's resume carried, as intervention kinds for the run's cost
+ * ledger (run-cost.ts): each remedy it applied, or `resume` for one that
+ * carried none. An automatic managed continuation is not the operator's.
+ */
+function operatorRemedies(
+  request: ResumeRequest,
+  applied: { toolchainsMoved?: boolean; answered?: boolean; reconciled?: boolean } = {},
+): InterventionKind[] {
+  const kinds: InterventionKind[] = [];
+  if (request.upgrade !== undefined) kinds.push("upgrade");
+  if (request.updatePlugin === true) kinds.push("update-plugin");
+  if (request.updateExecutors === true) kinds.push("update-executors");
+  if (request.supervisorPin?.transition !== undefined) kinds.push("supervisor");
+  if (applied.toolchainsMoved === true) kinds.push("toolchain");
+  if (applied.reconciled === true) kinds.push("reconciled");
+  if (request.approval !== undefined) kinds.push(request.approval.decision === "approve" ? "approve" : "decline");
+  if (request.answer?.decision === "decline") kinds.push("decline");
+  if (applied.answered === true) kinds.push("answer");
+  if (request.recheck !== undefined) kinds.push("recheck");
+  if (kinds.length === 0 && request.managed?.automatic !== true) kinds.push("resume");
+  return kinds;
 }
 
 export interface RunReport {
@@ -820,6 +845,11 @@ export function createController(): Controller {
       let upgradeRepinned = false;
       let managedCommandStarted = false;
       let reconciliationAcknowledged = false;
+      // A managed command the run already applied, retried under its id: its remedies are stripped, and it is no new intervention.
+      let commandReplayed = false;
+      // The operator's resume in the run's cost ledger (run-cost.ts), booked at whichever save ends it, once.
+      const intervention = (s: DurableRunState, applied: Parameters<typeof operatorRemedies>[1] = {}): DurableRunState =>
+        commandReplayed ? s : bookIntervention(s, operatorRemedies(request, applied));
       const verifyManagedExecution = async () => {
         // Preflight may await slow cleanup or filesystem reads while the hub revokes the grant.
         await request.managed?.verify();
@@ -853,6 +883,7 @@ export function createController(): Controller {
         if (request.managed?.commandId !== undefined) {
           const command = await checkManagedCommand(stateDir, request.managed.commandId);
           if (command === "applied") {
+            commandReplayed = true;
             const { approval: _approval, answer: _answer, recheck: _recheck, reconciled: _reconciled, upgrade: _upgrade, updatePlugin: _plugin, updateExecutors: _executors, supervisorPin: _supervisor, ...withoutRemedy } = request;
             request = withoutRemedy;
           }
@@ -921,7 +952,7 @@ export function createController(): Controller {
         if (request.managed === undefined) await request.runner.releaseRun?.(state.runId).catch(() => undefined);
         if (request.answer?.decision === "decline") {
           // A declined question leaves the run stopped, final, on the same stop: nothing runs.
-          state = applyQuestionDecline(state, request.answer);
+          state = intervention(applyQuestionDecline(state, request.answer));
           await beforeManagedMutation();
           await saveRunState(state);
           return;
@@ -966,6 +997,7 @@ export function createController(): Controller {
             stopReason: "worktree mismatch",
             blocker: err instanceof Error ? err.message : String(err),
           };
+          state = intervention(state);
           await saveRunState(state);
           return;
         }
@@ -974,6 +1006,7 @@ export function createController(): Controller {
         if (state.pendingBaseMove !== undefined) {
           state = await completeBaseMove(state);
           if (state.pendingBaseMove !== undefined) {
+            state = intervention(state);
             await saveRunState(state);
             return;
           }
@@ -1004,6 +1037,7 @@ export function createController(): Controller {
             stopReason: "pin mismatch",
             blocker: err instanceof Error ? err.message : String(err),
           };
+          state = intervention(state);
           await saveRunState(state);
           return;
         }
@@ -1012,6 +1046,7 @@ export function createController(): Controller {
         state = children.state;
         if (!children.settled) {
           state = { ...state, status: "stopped", stopReason: "reconcile required", blocker: children.reason };
+          state = intervention(state);
           await saveRunState(state);
           return;
         }
@@ -1025,6 +1060,7 @@ export function createController(): Controller {
               stopReason: "reconcile required",
               blocker: reconciled.reason,
             };
+            state = intervention(state);
             await saveRunState(state);
             return;
           }
@@ -1040,6 +1076,7 @@ export function createController(): Controller {
         const toolchainCheck = resumeToolchains(state, request.toolchains);
         if ("blocker" in toolchainCheck) {
           state = { ...state, status: "stopped", stopReason: "toolchain pin mismatch", blocker: boundText(toolchainCheck.blocker) };
+          state = intervention(state);
           if (supervisorPinChanged) await beforeManagedMutation();
           await saveRunState(state);
           return;
@@ -1099,6 +1136,8 @@ export function createController(): Controller {
               ...(state.blocker !== undefined ? { detail: state.blocker.slice(0, 500) } : {}),
             },
           );
+          // The operator stepped in, though the stop holds.
+          state = intervention(state, { toolchainsMoved });
           if (supervisorPinChanged) await beforeManagedMutation();
           await saveRunState(state);
           return;
@@ -1128,6 +1167,7 @@ export function createController(): Controller {
               stopReason: QUOTA_RECONCILE_STOP_REASON,
               blocker: boundText(`job ${owed.operationId} (stage ${owed.stageId}) may have had effects before the usage limit; reconcile it, then \`${request.managed?.resumeCommand ?? `graphloom resume ${state.runId}`} --reconciled\`: ${owed.reason}`),
             };
+            state = intervention(state, { toolchainsMoved });
             if (supervisorPinChanged) await beforeManagedMutation();
             await saveRunState(state);
             return;
@@ -1167,6 +1207,8 @@ export function createController(): Controller {
             ...(decided.previous !== undefined ? { previous: decided.previous } : {}),
           }),
         };
+        // What the operator's resume carried, in the run's cost ledger (an automatic continuation carries nothing).
+        state = intervention(state, { toolchainsMoved, answered: answering !== undefined, reconciled: reconciliationAcknowledged });
         // At the new generation: the decision is current evidence for this run of the graph.
         if (request.approval !== undefined) state = await applyApproval(state, request.approval);
         if (answering !== undefined && request.answer !== undefined) state = applyAnswer(state, answering, request.answer, askingTrigger);

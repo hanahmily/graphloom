@@ -58,6 +58,7 @@ import {
 import { markProposal, noteOutcome, settleProposal } from "./settlement.js";
 import { appendEpisode, nextEpisodeTurn, settleEpisode } from "./episodes.js";
 import { budgetGranted, freshBudgetUsage } from "./budget-usage.js";
+import { bookJobUsage, freshRunCost } from "./run-cost.js";
 import { liveCaseFile, recordAttempt, recordFinding, refreshCaseFile } from "./case-file.js";
 import {
   applyModelSwitch,
@@ -1339,7 +1340,9 @@ async function runNormalLoopSteps(
       const { result, outOfScope, worktreeChanged, checkedDigest, staleIdentity, afterDigest } = await executePendingJob(state, turn.pendingJob, deps);
 
       state = await withRunLock(state.stateDir, async () => {
-        state = chargeActiveTime(await reloadRunState(state), deps);
+        // What the job's model requests used, as its executor reported it, whatever becomes of its result (run-cost.ts):
+        // a job stopped or fenced mid-flight still spent its tokens.
+        state = bookJobUsage(chargeActiveTime(await reloadRunState(state), deps), job, result.usage);
         syncRevision(deps, state);
         if (await stopRequested(deps) || state.status !== "running") {
           if (state.status === "running") {
@@ -1348,8 +1351,8 @@ async function runNormalLoopSteps(
               status: "stopped",
               ...stopCause(deps),
             };
-            await saveRunState(state);
           }
+          await saveRunState(state);
           return state;
         }
 
@@ -3460,13 +3463,12 @@ async function settleBatchEntry(
   let owner = ownerIn;
   const { job, operationId, generation } = pending;
   const state = await withRunLock(initial.stateDir, async () => {
-    let state = chargeActiveTime(await reloadRunState(initial), deps);
+    // Booked whatever becomes of the result, as a single dispatch's is.
+    let state = bookJobUsage(chargeActiveTime(await reloadRunState(initial), deps), job, outcome.result.usage);
     syncRevision(deps, state);
     const stopped = async (): Promise<DurableRunState> => {
-      if (state.status === "running") {
-        state = { ...state, status: "stopped", ...stopCause(deps) };
-        await saveRunState(state);
-      }
+      if (state.status === "running") state = { ...state, status: "stopped", ...stopCause(deps) };
+      await saveRunState(state);
       return state;
     };
     if ((await stopRequested(deps)) || state.status !== "running") return stopped();
@@ -4532,6 +4534,7 @@ export function initialState(args: {
     validatorBindings: structuredClone(args.definition.defaultValidators),
     budgets: { ...args.intake.budgets },
     budgetUsage: freshBudgetUsage(args.intake.budgets),
+    runCost: freshRunCost(),
     intake: args.intake,
     worktreePath: args.worktreePath,
     worktreeBranch: args.worktreeBranch,

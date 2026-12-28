@@ -272,6 +272,8 @@ describe("transient retry: fail closed and usage", () => {
     const result = await executor.execute({ assignment: "work" }, await plainCtx());
     expect(result).toMatchObject({ status: "ok" });
     expect(payload(result).usage).toEqual({ inputTokens: 15, outputTokens: 30, cacheReadTokens: 2, cacheWriteTokens: 0 });
+    // The result carries it too, for the controller's cost ledger (docs/design-typescript-core.md §10.1).
+    expect((result as { usage?: unknown }).usage).toEqual({ inputTokens: 15, outputTokens: 30, cacheReadTokens: 2, cacheWriteTokens: 0 });
 
     const aborting = flaky("codex", [{ ...failed(`Codex run failed: ${CAPACITY}`), usage: usage(10) }, ok]);
     const controller = new AbortController();
@@ -281,6 +283,7 @@ describe("transient retry: fail closed and usage", () => {
     }).execute({ assignment: "work" }, await plainCtx({ signal: controller.signal }));
     expect(aborted).toMatchObject({ status: "failed" });
     expect(payload(aborted).usage).toEqual(usage(10));
+    expect((aborted as { usage?: unknown }).usage).toEqual(usage(10));
   });
 });
 

@@ -6,9 +6,9 @@ import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { HubArchiveEntry, HubSubmission } from "@graphloom/sdk";
+import type { HubArchiveEntry, HubRunCost, HubSubmission } from "@graphloom/sdk";
 import { hubRequest } from "../src/hub-client.js";
-import { buildDigest, digestKey, formatDigest, hubDigest, type HubDigestReply } from "../src/hub-digest.js";
+import { buildDigest, digestKey, digestRunCost, formatDigest, hubDigest, type HubDigestReply } from "../src/hub-digest.js";
 import type { HubEvent } from "../src/hub-events.js";
 import { hubCommand } from "../src/hub-cli.js";
 import { cursorFile } from "../src/hub-wait.js";
@@ -149,12 +149,24 @@ describe("the digest of a window", () => {
     expect(formatDigest(partial)).toContain(`Event counts are complete from ${at(5)}`);
   });
 
-  it("has a seam for a per-run cost: absent with no reader, summed per unit with one, and unknown is not zero", () => {
-    const submissions = [live({ key: prs("a"), outcome: "merged" }), live({ key: prs("b"), outcome: "merged" }), live({ key: prs("c"), state: "failed" })];
-    const reply = buildDigest({ hubId: "h", since: SINCE, until: UNTIL, scope: { all: true }, submissions, archived: [], events: [], floor: 0,
-      cost: (run) => run.state === "failed" ? undefined : { amount: 1.25, unit: "USD" } });
-    expect(reply.groups[0]!.cost).toEqual({ byUnit: { USD: 2.5 }, runsWithCost: 2, runsWithout: 1 });
-    expect(formatDigest(reply)).toContain("cost: 2.5 USD (1 run(s) without a figure)");
+  it("sums each loop's run cost (tokens, reported dollars and interventions apart), says how far the sums go, and counts unknown runs as unknown, not zero", () => {
+    const cost = (over: Partial<HubRunCost> = {}): HubRunCost => ({ tokens: { input: 100, output: 50, cacheRead: 800, cacheWrite: 50, total: 1_000 }, tokensComplete: true, costUsd: 0.5, costComplete: true, interventions: 1, wallMs: 60_000, runningMs: 30_000, since: "intake", ...over });
+    const withCost = (submission: HubSubmission, c: HubRunCost | undefined): HubSubmission => ({ ...submission, observation: { ...submission.observation!, ...(c !== undefined ? { cost: c } : {}) } });
+    const submissions = [
+      withCost(live({ key: prs("a"), outcome: "merged" }), cost()),
+      withCost(live({ key: prs("b"), outcome: "merged" }), cost({ tokensComplete: false, costUsd: null, costComplete: false, interventions: 2 })),
+      withCost(live({ key: prs("c"), outcome: "merged" }), cost({ since: "2026-12-28T01:00:00.000Z" })),
+      // An owning runtime older than the cost field, and a run older than the ledger: unknown, both.
+      live({ key: prs("d"), outcome: "merged" }),
+      withCost(live({ key: prs("e"), outcome: "merged" }), cost({ tokens: null, costUsd: null, interventions: null, since: null })),
+    ];
+    // An archived run keeps its cost in its archive entry.
+    const history = [archived({ key: prs("f"), label: "merged", cost: cost({ costUsd: 1.25, interventions: 0 }) })];
+    const reply = buildDigest({ hubId: "h", since: SINCE, until: UNTIL, scope: { all: true }, submissions, archived: history, events: [], floor: 0, cost: digestRunCost });
+    expect(reply.groups[0]!.cost).toEqual({ tokens: 4_000, costUsd: 2.25, runsWithCostUsd: 3, interventions: 4, runs: { complete: 2, partial: 1, lowerBound: 1, unknown: 2 } });
+    expect(formatDigest(reply)).toContain("cost: 4.0k tokens, $2.25 reported by 3 run(s), 4 interventions; runs: 2 complete, 1 partial, 1 lower bound, 2 unknown");
+    // With no reader, no cost.
+    expect(buildDigest({ hubId: "h", since: SINCE, until: UNTIL, scope: { all: true }, submissions, archived: history, events: [], floor: 0 }).groups[0]).not.toHaveProperty("cost");
   });
 });
 

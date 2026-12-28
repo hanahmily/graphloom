@@ -90,6 +90,22 @@ describe("the event log", () => {
     expect(reopened.read(0).events.map((event) => event.id)).toEqual(events.read(0).events.map((event) => event.id));
   });
 
+  it("ends a success's message with what the run cost when it reported it, and leaves unknown figures out (docs/design-run-hub.md §8.3)", async () => {
+    const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
+    await events.capture(status());
+    const cost = (over: Record<string, unknown>) => ({ tokens: { input: 200_000, output: 50_000, cacheRead: 900_000, cacheWrite: 50_000, total: 1_200_000 }, tokensComplete: true, costUsd: null, costComplete: false, interventions: 3, wallMs: 1, runningMs: 1, since: "intake", ...over });
+    await events.capture(status(
+      submission({ id: "s-c1", runId: "r-c1", state: "succeeded", observation: observation("succeeded", { outcome: { label: "pushed", summary: "pushed", nothingToDeliver: true }, cost: cost({}) }) }),
+      submission({ id: "s-c2", runId: "r-c2", state: "succeeded", observation: observation("succeeded", { cost: cost({ tokensComplete: false, interventions: 1 }) }) }),
+      submission({ id: "s-c3", runId: "r-c3", state: "succeeded", observation: observation("succeeded", { cost: cost({ tokens: null, interventions: null }) }) }),
+    ));
+    const message = (id: string) => typed(events.read(0).events).find((e) => e.submissionId === id)!.message;
+    expect(message("s-c1")).toBe("s-c1 · r-c1 · succeeded (pushed): pushed; nothing to deliver · 1.2M tokens, 3 interventions");
+    expect(message("s-c2")).toBe("s-c2 · r-c2 · succeeded; deliver branch graphloom/r-c2 of /repo · at least 1.2M tokens, 1 intervention");
+    // A run that predates the cost ledger says nothing about its cost rather than zero.
+    expect(message("s-c3")).toBe("s-c3 · r-c3 · succeeded; deliver branch graphloom/r-c3 of /repo");
+  });
+
   it("raises submission.plugin-defect (attention, with the next commands) for a run blocked on a final plugin defect, not submission.blocked", async () => {
     const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
     await events.capture(status());

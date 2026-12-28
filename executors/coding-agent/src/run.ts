@@ -290,6 +290,8 @@ export function createCodingAgentExecutor(
           status: result.status === "completed" ? "ok" : "failed",
           summary: result.summary,
           ...(sessionRef !== undefined ? { sessionRef } : {}),
+          // Summed over every try the job ran; the controller books it in the run's cost ledger.
+          ...(result.usage !== undefined ? { usage: result.usage } : {}),
           ...(quota !== undefined
             ? { failureKind: "quota", effects, ...(quota.resetAt !== undefined ? { resetAt: quota.resetAt } : {}) }
             : result.failureKind !== undefined

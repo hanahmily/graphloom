@@ -26,7 +26,11 @@ generations by reason (reentries, resumes, activated repairs); supervisor
 episodes, turns and provider calls, in total and per supervisor harness (with
 token usage where Claude Code or Codex reported it, and each `resume
 --supervisor` transition; [supervisor harnesses §10.1](design-supervisor-harnesses.md#101-as-built-in-s6));
-and remedies.
+remedies; and what the run cost (`cost`): tokens over every agent job and
+supervisor turn with how many reported usage, the cost harnesses reported,
+wall time running and not, operator interventions and the outcome
+([core design §10.1](design-typescript-core.md#101-what-a-run-cost)). A run
+saved before the cost ledger reports its tokens and interventions as unknown.
 
 Every number says how far it can be trusted:
 

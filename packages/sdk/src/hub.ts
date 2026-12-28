@@ -91,6 +91,39 @@ export interface HubObservation {
    * of at the captured base. Absent when the base never moved.
    */
   runBase?: string;
+  /**
+   * What the run cost so far, from its durable cost ledger (docs/design-run-hub.md
+   * §8.3): flat numbers a digest can sum. Absent from an owning
+   * runtime that predates it.
+   */
+  cost?: HubRunCost;
+}
+/**
+ * A run's cost as `hub list --json` carries it (`submissions[].observation.cost`).
+ * Every figure is the run's whole history when its `complete` flag says so; `null`
+ * is unknown (a run that predates the cost ledger), never zero.
+ */
+export interface HubRunCost {
+  /**
+   * Tokens summed over every agent job and supervisor turn that reported usage;
+   * `total` is the four kinds summed. Covers only what ran since the ledger began
+   * when `since` is not `intake`; `null` when the run kept no ledger.
+   */
+  tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number } | null;
+  /** Every agent job and supervisor turn since intake reported its usage. */
+  tokensComplete: boolean;
+  /** Dollars the harnesses themselves reported, summed; `null` when none did. Never an estimate. */
+  costUsd: number | null;
+  /** Every agent job and supervisor turn since intake reported a cost. */
+  costComplete: boolean;
+  /** Times the operator stepped in (resumes, answers, approvals, rechecks, stops...); `null` when not recorded. */
+  interventions: number | null;
+  /** Wall-clock time from intake to the run's end (or now while it runs); `null` when unknown. */
+  wallMs: number | null;
+  /** Of it, time the controller ran the graph (the active clock; while it runs, as of its last save); `null` when unknown. */
+  runningMs: number | null;
+  /** `intake` when the ledger covers the whole run, else when it began (ISO 8601); `null` without one. */
+  since: string | null;
 }
 /** The most characters of an outcome's summary an observation carries. */
 export const HUB_OUTCOME_SUMMARY_CHARS = 500;
@@ -568,6 +601,8 @@ export interface HubArchiveEntry {
   rehearsalVerdict?: HubRehearsalVerdict["verdict"];
   /** A succeeded submission's plugin-defined outcome, kept from its last observation. */
   outcome?: RunOutcome;
+  /** What the run cost (`HubRunCost`), kept from its last observation; absent when it carried none. */
+  cost?: HubRunCost;
   /** The memory its latest finished launch recorded at its end, kept from the submission. */
   lastLaunchMemory?: HubLaunchMemoryRecord;
   /** A canceled submission was canceled while it was `blocked`, kept from the submission. */

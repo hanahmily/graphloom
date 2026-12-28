@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { submissionExiting, submissionOutcome } from "@graphloom/hub";
-import { livePath, loadRunState, managedObservation, nodeAccepted, openQuestion, pendingApprovals, type DurableRunState } from "@graphloom/controller";
+import { livePath, loadRunState, managedObservation, nodeAccepted, openQuestion, pendingApprovals, type DurableRunState, type RunCostSummary } from "@graphloom/controller";
 import type { HubObservation, HubStatus, HubSubmission, MonitorActivity, MonitorJob, MonitorMetric, MonitorSnapshot, MonitorTopology } from "@graphloom/sdk";
 import { describeBaseMoves, describeRunBase, hubStopBlocker, normalizeTopology, stableHash } from "@graphloom/sdk";
 import { runStats } from "./stats.js";
@@ -38,7 +38,7 @@ function questionBlocker(state: DurableRunState): string | null {
 
 /** Pure projection of settled controller facts. Absence never becomes zero or live telemetry. */
 export function snapshotOf(state: DurableRunState, observedAt: string): MonitorSnapshot {
-  const stats = runStats(state);
+  const stats = runStats(state, Number.isFinite(Date.parse(observedAt)) ? new Date(observedAt) : new Date());
   const traversal = traversalOf(state);
   const topology = topologyOf(state, traversal);
   const jobs: MonitorJob[] = (state.agentSessions ?? []).map((session) => ({
@@ -88,7 +88,7 @@ export function snapshotOf(state: DurableRunState, observedAt: string): MonitorS
   const metrics: MonitorMetric[] = [{
     id: "model-calls", label: "Recorded model calls", value: stats.agentInvocations.total ?? null,
     unit: "calls", source: stats.usageSource.kind, exactness: stats.agentInvocations.exactness === "exact" ? "reported" : "estimated",
-  }, { id: "tokens", label: "All-job token usage", value: null, unit: "tokens", source: "not reported uniformly by the runtime" }];
+  }, ...costMetrics(stats.cost)];
   for (const harness of stats.supervisor.byHarness) {
     if (harness.usage === undefined) continue;
     for (const [key, value] of Object.entries(harness.usage)) {
@@ -132,12 +132,46 @@ export function snapshotOf(state: DurableRunState, observedAt: string): MonitorS
     usage: {
       metrics,
       budgets: stats.budgets.map((budget) => ({ label: `${budget.budget} (${budget.exactness})`, used: budget.used ?? null, limit: budget.granted ?? null, unit: budget.budget.endsWith("Ms") ? "ms" : "count" })),
-      coverage: "Controller budget ledger and settled supervisor usage; unavailable harness totals are unknown, not zero.",
+      coverage: "Controller budget ledger and the run's cost ledger (every agent job's and supervisor turn's reported usage); a run that predates the cost ledger shows its tokens and interventions as unknown, not zero.",
     },
     output: (state.agentSessions ?? []).filter((session) => session.summary !== undefined).map((session, i) => ({
       operationId: session.operationId, attempt: session.attempt, sequence: i, observedAt: session.settledAt, kind: "message", text: session.summary!,
     })),
   };
+}
+
+/**
+ * The run's cost (docs/design-typescript-core.md §10.1) as usage-panel metrics: tokens over every agent
+ * job and supervisor turn with their coverage, reported cost, interventions and wall time. Unknown is null.
+ */
+export function costMetrics(cost: RunCostSummary): MonitorMetric[] {
+  const unknown = "not recorded: the run predates the cost ledger";
+  const scope = cost.source === "partial ledger" ? `; since ${cost.since} only` : "";
+  const coverage = cost.coverage === undefined ? unknown
+    : `run cost ledger: usage reported by ${cost.coverage.jobs.reported} of ${cost.coverage.jobs.ran} agent jobs and ${cost.coverage.supervisorTurns.reported} of ${cost.coverage.supervisorTurns.ran} supervisor turns (${cost.tokens.exactness}${scope})`;
+  const tokens = (id: string, label: string, figure: { total: number } | undefined): MonitorMetric => ({ id, label, value: figure?.total ?? null, unit: "tokens", source: coverage, ...(figure !== undefined ? { exactness: "settled" as const } : {}) });
+  const c = cost.cost;
+  const w = cost.wall;
+  const wall = (id: string, label: string, value: number | undefined): MonitorMetric => ({
+    id, label, value: value ?? null, unit: "ms",
+    source: value === undefined ? (w.totalMs === undefined ? "unknown: the run records no start" : "not known until the run stops") : `intake to ${cost.outcome.status === "running" ? "now" : "the run's end"}; running is the active clock (${w.exactness})`,
+    ...(value !== undefined ? { exactness: w.exactness === "exact" ? "settled" as const : "estimated" as const } : {}),
+    ...(w.from !== undefined && w.to !== undefined ? { window: { from: w.from, to: w.to } } : {}),
+  });
+  return [
+    tokens("tokens", "All-job token usage", cost.tokens.total),
+    tokens("tokens:jobs", "Agent job tokens", cost.tokens.jobs),
+    tokens("tokens:supervisor", "Supervisor tokens", cost.tokens.supervisor),
+    { id: "cost-usd", label: "Reported cost", value: c?.costUsd ?? null, unit: "USD",
+      source: c === undefined ? unknown : `reported by the harnesses for ${c.reported} of ${c.of} agent jobs and supervisor turns; never estimated${scope}`,
+      ...(c?.costUsd !== undefined ? { exactness: "reported" as const } : {}) },
+    { id: "interventions", label: "Operator interventions", value: cost.interventions.count ?? null, unit: "count",
+      source: cost.interventions.count === undefined ? unknown : `run cost ledger (${cost.interventions.exactness}${scope}); ${cost.interventions.resumes} resumes recorded, automatic ones included`,
+      ...(cost.interventions.count !== undefined ? { exactness: "settled" as const } : {}) },
+    wall("wall-ms", "Wall time", w.totalMs),
+    wall("running-ms", "Running", w.runningMs),
+    wall("not-running-ms", "Not running (stopped, queued or down)", w.notRunningMs),
+  ];
 }
 
 interface TraversalProjection {

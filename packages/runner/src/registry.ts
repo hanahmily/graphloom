@@ -16,6 +16,7 @@ import {
   boundedInputShape,
   parseJsonBounded,
   pinJobExecutor,
+  tokenUsageOf,
   validateExecutorInput,
   type ExecutorContext,
   type ExecutorDefinition,
@@ -201,6 +202,7 @@ function resultFromOutput(
       failureKind?: unknown;
       resetAt?: unknown;
       effects?: unknown;
+      usage?: unknown;
     };
     const resultStatus = o.status === "failed" || o.status === "conflict" ? o.status : status;
     const retryAfterMs =
@@ -228,6 +230,7 @@ function resultFromOutput(
     // The executor's own word on a failed try's effects: a quota stop's, or a definite failure's (`none`).
     const effects =
       resultStatus !== "ok" && (o.effects === "none" || o.effects === "some" || o.effects === "unknown") ? o.effects : undefined;
+    const usage = tokenUsageOf(o.usage);
     return {
       status: resultStatus,
       summary: typeof o.summary === "string" ? o.summary : "executor completed",
@@ -241,6 +244,8 @@ function resultFromOutput(
       ...(failureKind !== undefined ? { failureKind } : {}),
       ...(resetAt !== undefined ? { resetAt } : {}),
       ...(effects !== undefined ? { effects } : {}),
+      // The executor's own report of what its model requests used, whatever the status: a failed try cost tokens too.
+      ...(usage !== undefined ? { usage } : {}),
     };
   }
   return {
