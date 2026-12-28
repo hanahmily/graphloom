@@ -16,8 +16,10 @@
  */
 import { BASE_REFRESH_SCHEMA, type BaseRefreshRecord, type EnvironmentCommand, type EvidenceRecord } from "@graphloom/sdk";
 import { GUARD_BEHIND, GUARD_NO_HEAD, GUARD_UNRELATED } from "./commands.js";
-import { FETCH_STAGE } from "./constants.js";
+import { COMMAND, FETCH_STAGE } from "./constants.js";
 import { commandRuns, isObject, outputTail, type CommandRun } from "./evidence.js";
+import type { ProfileGraph } from "./profile.js";
+import { requestedPull } from "./request.js";
 
 export const ALIGN_ID = "base-align";
 
@@ -83,4 +85,31 @@ export function loopFetch(evidence: readonly EvidenceRecord[], pull: { number: n
     return { state: "again", why: `HEAD is at the merge base ${mergeBase.slice(0, 12)}` };
   }
   return { state: "none" };
+}
+
+/** The outcome label of a run that ended because the pull request moved past the head its request names, before anything was read. */
+export const SUPERSEDED_OUTCOME = "superseded";
+
+/**
+ * Whether Fetch ended the run superseded: the latest head guard found the head not in the repository, and the pull ref, read
+ * again, stands at another commit. Nothing was read, checked out, reviewed or posted. The graph stops `complete` with the
+ * outcome `superseded` on it, and Fetch's validators accept the same evidence, so the run's path ends at an accepted terminal
+ * Fetch (a skipped success, as issue-fix's Triage ends) and the loop treats the subject as done for that head.
+ */
+export function supersededFetch(evidence: readonly EvidenceRecord[], pull: { number: number; head: string }): Extract<LoopFetch, { state: "superseded" }> | undefined {
+  const guard = commandRuns(evidence, COMMAND.guard).at(-1);
+  if (guard === undefined || guard.command.exitCode !== GUARD_NO_HEAD) return undefined;
+  const lf = loopFetch(evidence, pull, guard);
+  return lf.state === "superseded" ? lf : undefined;
+}
+
+/**
+ * What Fetch's validators say when the run is superseded (undefined when it is not): the pull request the request names, read
+ * from the request itself because nothing was read from GitHub, and the evidence of `supersededFetch`.
+ */
+export function supersededPass(evidence: readonly EvidenceRecord[], request: string | undefined, profile: { project: string }, graph: ProfileGraph): string | undefined {
+  const pull = requestedPull(request ?? "", profile, graph);
+  if ("problem" in pull) return undefined;
+  const moved = supersededFetch(evidence, pull);
+  return moved === undefined ? undefined : `superseded before anything was read: ${moved.reason}; nothing was reviewed or posted`;
 }

@@ -78,7 +78,7 @@ import {
   REVIEW_STAGE,
 } from "./kit/constants.js";
 import { claimRecordCommands } from "./kit/claimrecord.js";
-import { loopFetch } from "./kit/loopfetch.js";
+import { loopFetch, SUPERSEDED_OUTCOME, supersededFetch } from "./kit/loopfetch.js";
 import { loopCandidates } from "./loop.js";
 import { GRAPH_ID, GRAPH_VERSION } from "./version.js";
 import { checkBatch, DIAGRAMMER_JOB, DIAGRAMS_REFERENCES, DIAGRAMS_SCHEMA, DIAGRAMS_SCHEMA_NAME, diagramInputOf, planDiagrams, MAX_DIAGRAM_BYTES, MAX_DIAGRAMS, SKILL_DIR, skillMount } from "./kit/diagrams.js";
@@ -259,6 +259,15 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { id: DRAFT_STAGE, name: "Draft", requirementIds: [REQUIREMENT_DRAFT, REQUIREMENT_LEDGER_RECORDED] },
       { id: PUBLISH_STAGE, name: "Publish", requirementIds: [REQUIREMENT_PUBLISHED] },
     ],
+    // A chain, with Fetch also terminal: a pull request that moved past the request's head before Fetch read it ends there, superseded.
+    edges: [
+      { from: FETCH_STAGE, to: REPORT_STAGE },
+      { from: REPORT_STAGE, to: REVIEW_STAGE },
+      { from: REVIEW_STAGE, to: DRAFT_STAGE },
+      { from: DRAFT_STAGE, to: PUBLISH_STAGE },
+    ],
+    start: FETCH_STAGE,
+    terminal: [FETCH_STAGE, PUBLISH_STAGE],
     requirements,
     defaultValidators: bindings,
     environment: { checks: [...structuredClone(profile.environment.checks), ...generatedChecks(profile)] },
@@ -329,6 +338,12 @@ function advance(view: RunView): GraphDecision {
   const definition = definitionFor(profile);
   const stage = definition.stages.find((s) => !s.requirementIds.every((id) => view.receipts.some((r) => r.stageId === s.id && r.requirementId === id && r.valid)) || view.openAttempt?.[s.id] === true);
   const ctx: Context = { profile, definition, pr };
+  // The pull request moved past the head the request names before Fetch read it: Fetch is accepted on that evidence and the
+  // run ends `superseded`, a success that reviewed and posted nothing; the new head is a new subject of its own run.
+  const moved = stage?.id === FETCH_STAGE ? undefined : supersededFetch(view.evidence, pr);
+  if (moved !== undefined) {
+    return withPrivate(stop({ reason: "complete", blocker: `review superseded: ${moved.reason}; nothing was reviewed or posted`, evidenceRefs: moved.refs.slice(-3), outcome: SUPERSEDED_OUTCOME, nothingToDeliver: true }, "end: the pull request moved on before its review began"));
+  }
   if (stage === undefined) return finished(ctx, view);
   switch (stage.id) {
     case FETCH_STAGE:
@@ -396,7 +411,8 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
       case "align":
         return withPrivate(dispatch({ stageId: FETCH_STAGE, kind: "command", purpose: "work", writeScope: ["."], instruction: "Move HEAD to the pull request's merge base (no file changes, no hook)", input: { commands: [lf.command], env: { ...GIT_ENV } } }, lf.why));
       case "superseded":
-        return withPrivate(stop({ reason: "complete", blocker: `review superseded: ${lf.reason}; nothing was reviewed or posted`, evidenceRefs: lf.refs.slice(-3), retryable: false }, "end: the pull request moved on before its review began"));
+        // Nothing was read: the validators accept Fetch on this evidence, and the run then ends as a successful no-op (see `advance`).
+        return validateStage(ctx, view, FETCH_STAGE);
       case "failed":
         return supervise({ reason: lf.reason, evidenceRefs: lf.refs.slice(-5) }, "escalate a head that cannot be fetched or aligned");
       case "again":

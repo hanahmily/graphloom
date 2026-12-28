@@ -898,6 +898,11 @@ Running runs keep their pinned definition; a run started on 0.16 cannot move to
 implicit chain against issue-fix 0.17.0 names the topology change instead of
 a next decision (§7.2).
 
+pr-review 1.5.3 and pr-intake-review 0.15.5 declare a chain with Fetch also terminal (and `sdkProtocol: 2`): a review whose pull
+request moved past the request's head before Fetch read it ends there, `succeeded (superseded)`, with Fetch accepted on that
+evidence (a chain's only terminal node is its last, which a run stopped at Fetch cannot reach). Their runs started on an earlier
+version keep their chain and cannot move to these with `--update-plugin`; they finish where they are, or a new run is started.
+
 ### 11.3 Durable state
 
 `path`, `visits` and the side visit are new durable fields that every run now

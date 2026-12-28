@@ -63,7 +63,7 @@ if (pkg.version !== GRAPH_VERSION) throw new Error(`package.json version ${pkg.v
 const manifest = {
   graphId: GRAPH_ID,
   version: GRAPH_VERSION,
-  sdkProtocol: 1,
+  sdkProtocol: 2,
   taskConfig: pkg.graphloom.taskConfig,
   loop: pkg.graphloom.loop,
   entryPoints: {

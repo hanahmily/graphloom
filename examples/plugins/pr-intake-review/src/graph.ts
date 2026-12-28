@@ -34,7 +34,7 @@ import {
   type ValidatorBinding,
 } from "@graphloom/sdk";
 import { attemptEvidence, noteAttempt, readAttempts } from "./kit/attempt.js";
-import { loopFetch } from "./kit/loopfetch.js";
+import { loopFetch, SUPERSEDED_OUTCOME, supersededFetch } from "./kit/loopfetch.js";
 import { STAGE_AWAITING_AUTHOR, STAGE_INTAKE_REVIEW, STAGE_LABELS, STAGE_NEEDS_MAINTAINER, STAGE_CODE_REVIEW, TRANSITION_STAGE_LABEL, transitionJob, transitionState } from "./kit/stagelabels.js";
 import { commandJobProblem, fitJob } from "./kit/bounds.js";
 import { analyze, reportFlowOf, type Analysis } from "./kit/analysis.js";
@@ -258,6 +258,14 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { id: ANSWERS_STAGE, name: "Answers", requirementIds: [REQUIREMENT_QUESTIONS, REQUIREMENT_ANSWERS, REQUIREMENT_GROUNDED, REQUIREMENT_ROUND1].filter((id) => !dropped.has(id)) },
       { id: PUBLISH_STAGE, name: "Publish", requirementIds: [REQUIREMENT_PUBLISHED] },
     ],
+    // A chain, with Fetch also terminal: a pull request that moved past the request's head before Fetch read it ends there, superseded.
+    edges: [
+      { from: FETCH_STAGE, to: REPORT_STAGE },
+      { from: REPORT_STAGE, to: ANSWERS_STAGE },
+      { from: ANSWERS_STAGE, to: PUBLISH_STAGE },
+    ],
+    start: FETCH_STAGE,
+    terminal: [FETCH_STAGE, PUBLISH_STAGE],
     requirements: requirements.filter((r) => !dropped.has(r.id)).map((r) => (r.id === REQUIREMENT_REPORT && !reportChecked ? { ...r, statement: r.statement + UNCHECKED_REPORT } : (r.id === REQUIREMENT_QUESTIONS || r.id === REQUIREMENT_ANSWERS) && !answerChecked ? { ...r, statement: r.statement + UNCHECKED_ANSWERS } : r)),
     defaultValidators: bindings.filter((b) => !dropped.has(b.requirementId)).map((b) => (b.requirementId === REQUIREMENT_QUESTIONS && !answerChecked ? { requirementId: b.requirementId, validatorId: b.validatorId, version: b.version } : b)),
     environment: { checks: [...structuredClone(profile.environment.checks), ...generatedChecks()] },
@@ -330,6 +338,12 @@ function advance(view: RunView): GraphDecision {
   const definition = definitionFor(profile);
   const stage = definition.stages.find((s) => !s.requirementIds.every((id) => view.receipts.some((r) => r.stageId === s.id && r.requirementId === id && r.valid)) || view.openAttempt?.[s.id] === true);
   const ctx: Context = { profile, definition, pr };
+  // The pull request moved past the head the request names before Fetch read it: Fetch is accepted on that evidence and the
+  // run ends `superseded`, a success that reviewed and posted nothing; the new head is a new subject of its own run.
+  const moved = stage?.id === FETCH_STAGE ? undefined : supersededFetch(view.evidence, pr);
+  if (moved !== undefined) {
+    return withPrivate(stop({ reason: "complete", blocker: `intake review superseded: ${moved.reason}; nothing was reviewed or posted`, evidenceRefs: moved.refs.slice(-3), outcome: SUPERSEDED_OUTCOME, nothingToDeliver: true }, "end: the pull request moved on before its review began"));
+  }
   if (stage === undefined) return finished(ctx, view);
   switch (stage.id) {
     case FETCH_STAGE:
@@ -454,7 +468,8 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
       case "align":
         return withPrivate(dispatch({ stageId: FETCH_STAGE, kind: "command", purpose: "work", writeScope: ["."], instruction: "Move HEAD to the pull request's merge base (no file changes, no hook)", input: { commands: [lf.command], env: { ...GIT_ENV } } }, lf.why));
       case "superseded":
-        return withPrivate(stop({ reason: "complete", blocker: `intake review superseded: ${lf.reason}; nothing was reviewed or posted`, evidenceRefs: lf.refs.slice(-3), retryable: false }, "end: the pull request moved on before its review began"));
+        // Nothing was read: the validators accept Fetch on this evidence, and the run then ends as a successful no-op (see `advance`).
+        return validateStage(ctx, view, FETCH_STAGE);
       case "failed":
         return supervise({ reason: lf.reason, evidenceRefs: lf.refs.slice(-5) }, "escalate a head that cannot be fetched or aligned");
       case "again":
@@ -532,7 +547,7 @@ function validateStage(ctx: Context, view: RunView, stageId: string): GraphDecis
   for (const id of stage.requirementIds) {
     const binding = ctx.definition.defaultValidators.find((b) => b.requirementId === id)!;
     const statement = ctx.definition.requirements.find((r) => r.id === id)!.statement;
-    const result = validatorById(binding.validatorId)!.evaluate({ requirementId: id, statement, evidence: validatorEvidence(view.evidence, view.candidateDigest), ...(view.candidateDigest !== undefined ? { candidateDigest: view.candidateDigest } : {}), config: view.config }) as ValidationResult;
+    const result = validatorById(binding.validatorId)!.evaluate({ requirementId: id, statement, evidence: validatorEvidence(view.evidence, view.candidateDigest), ...(view.candidateDigest !== undefined ? { candidateDigest: view.candidateDigest } : {}), config: view.config, request: view.task.request }) as ValidationResult;
     if (result.status !== "passed") failures.push(`${id}: ${result.reason}`);
   }
   if (failures.length > 0) {

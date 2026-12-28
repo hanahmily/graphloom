@@ -62,13 +62,12 @@ describe("Fetch in a loop start (design-pr-triage-loop §2)", () => {
 describe("the graph's Fetch on a loop start", () => {
   const at = (evidence: EvidenceRecord[]): RunView => viewOf({ evidence, receipts: [] } as unknown as Simulation, { task: { request: REHEARSAL_REQUEST } });
 
-  it("asks for a read-only refresh of the pull ref, then ends superseded on a moved head", () => {
+  it("asks for a read-only refresh of the pull ref, then validates Fetch on a moved head (superseded.test.ts ends the run)", () => {
     const g = command("g1", "head-guard", GUARD_NO_HEAD);
     const first = advancePullRequest(at([g]));
     expect(first.action).toMatchObject({ type: "refresh_base", refreshBase: { stageId: "fetch", ref: "refs/pull/7/head", rebase: false } });
     const moved = advancePullRequest(at([g, refresh("r1", "c".repeat(40))]));
-    expect(moved.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-    expect(JSON.stringify(moved.action)).toContain("superseded");
+    expect(moved.action).toMatchObject({ type: "validate", validate: { stageId: "fetch" } });
   });
 
   it("dispatches the one writer job again after the fetch, with the guard first", () => {

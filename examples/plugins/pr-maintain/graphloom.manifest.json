@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.13.3",
+  "version": "0.13.4",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -22,17 +22,17 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "09bd366779dd3a76ab16e0d6db835d54d09f410d25cddce35a5bb50fb42a73b0",
+    "sourceTree": "681fde53306b4217bdacc303555b89c0259125980d29e0aa6351ea7240422d91",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "66960a4be9f8c6551906332ba3fae7fda65a709f1de37fc91cd0b0420860f96d",
+      "package.json": "cad5a888767580e977ccb6b2554742ae3db864a86f5fd7dd848fdb664765bf22",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "feb999c7c483b9327c38813551b9cc59a9b71ad38d09f93c75f172d38847595d",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "6c27c277c8f04b377ad9ed7d7f705f8c194aeb18e91754493fb2dff632197523",
+      "src/constants.ts": "2c239e1dad4c0f77b8c8e737503a72e0d2884f6bc0f47995b8ca6ab20f93ac9e",
       "src/contributor.ts": "0248242ee90d0bdf20b8f2d7204410211b1d7c8c930147ceff209295f0c475cd",
       "src/evidence.ts": "a1a4d5391a00e58a3e71e437e6fe9bd492a54e913d4ab00ea222788ba6a53ebc",
       "src/flow.ts": "f0ed6934079e768c8d397dd5dccf00bd220fee55990c0ddc21f0afcc8ebf8092",
@@ -77,7 +77,7 @@
       "src/kit/leads.ts": "1cf2ab243c582643abd074b2843f5986ff2cce98e08560e236cbd4d43978ad9d",
       "src/kit/ledger.ts": "1285cdda7b2926724cf179d9652a9273a848754d9da669df6510c76c2dd51dcb",
       "src/kit/ledgerv2.ts": "dc88006df5351cb1598a965f6d6a61c990831d04e894f137d040a6f4c7c8c726",
-      "src/kit/loopfetch.ts": "624bf78f572a4f092fca6b87a605a253f4cb8b2f9b9d6754723b31d64af78114",
+      "src/kit/loopfetch.ts": "4baa4d7aa369ed04316f8fcf7be93df0a66afe47bec0c5ccd0d989508af231c1",
       "src/kit/measurements.ts": "52c9ea42fdb327427706106efe8207764449f0e9e5f3bf9b8c5a0776a7355973",
       "src/kit/metrics/coverage.ts": "65286aff243c869cda09ceb4d803247f92807d4640970fcf5417ffe52ac4b5bf",
       "src/kit/metrics/crap.ts": "0b40d4785ab3b1da37a1fbc32029fb2f346930c7f23182fb1779c22df230e7eb",

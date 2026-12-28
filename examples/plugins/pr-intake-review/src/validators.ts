@@ -8,6 +8,7 @@ import { analyze, evidencePull, reportFlowOf, type Analysis } from "./kit/analys
 import { checkoutCommand, guardCommand, headTreeCommand, parseHeadTree, parseLedger, pinnedBase } from "./kit/commands.js";
 import { COMMAND, ENV_PLUGIN_ROOT, LEDGER_JSON_FILE, LEDGER_MD_FILE, LEDGER_REVIEW_JSON_FILE, LEDGER_REVIEW_MD_FILE, PART_BASE, QA_JSON, REPORT_JSON, REVIEW_MD } from "./kit/constants.js";
 import { diagramFlow, diagramInputOf, type DiagramFlow } from "./kit/diagrams.js";
+import { supersededPass } from "./kit/loopfetch.js";
 import { commandRuns, describeCommand, environmentOutput, outputTail, reportText, succeeded, type CommandRun } from "./kit/evidence.js";
 import type { ReportFlow } from "./kit/flow.js";
 import { measurementState, STATIC_ONLY_NOTE, type MeasurementState } from "./kit/measurements.js";
@@ -60,7 +61,13 @@ function context(input: ValidationInput, profile: Profile): Context {
   return { analysis: a.analysis, pr };
 }
 
+
+/** Fetch's three requirements hold for a run the pull request moved past before Fetch read it: it ends superseded, a successful no-op. */
+const movedOn = (input: ValidationInput, profile: Profile): string | undefined => supersededPass(input.evidence, input.request, profile, "pr-intake-review");
+
 export const prSnapshot: Validator = profiled((input, profile) => {
+  const superseded = movedOn(input, profile);
+  if (superseded !== undefined) return passed(superseded);
   const c = context(input, profile);
   if (isResult(c)) return c;
   const s = c.analysis.snapshot;
@@ -70,6 +77,8 @@ export const prSnapshot: Validator = profiled((input, profile) => {
 export { pinnedBase };
 
 export const headTree: Validator = profiled((input, profile) => {
+  const superseded = movedOn(input, profile);
+  if (superseded !== undefined) return passed(superseded);
   const pr = evidencePull(input.evidence, profile);
   if (pr === undefined) return inconclusive("the pull request has not been read");
   const guard = commandRuns(input.evidence, COMMAND.guard).at(-1);
@@ -99,6 +108,8 @@ export const headTree: Validator = profiled((input, profile) => {
 });
 
 export const reviewScope: Validator = profiled((input, profile) => {
+  const superseded = movedOn(input, profile);
+  if (superseded !== undefined) return passed(superseded);
   const run = commandRuns(input.evidence, COMMAND.ledger).at(-1);
   if (run === undefined) return inconclusive("the pull request's ledger has not been read");
   if (!succeeded(run.command)) return failed(`${describeCommand(run.command)}: ${outputTail(run.command)}`);
