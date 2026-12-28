@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { JobSpec } from "@graphloom/sdk";
-import { commandBroadens, jobKeyOf, recheckJobsView, recheckTarget, composedCheckRefusal, recheckBasis, recheckEpoch, repeatedRecheckRefusal } from "./recheck.js";
+import { commandBroadens, graphReference, jobKeyOf, recheckJobsView, recheckTarget, composedCheckRefusal, recheckBasis, recheckEpoch, repeatedRecheckRefusal } from "./recheck.js";
 import type { DurableRunState, RecheckRecord } from "./state.js";
 
 const commandJob = (argv: string[], over: Partial<JobSpec> = {}): JobSpec => ({
@@ -144,5 +144,28 @@ describe("choosing which recorded check job to run again", () => {
     const ran = { ...base, rechecks: [record] };
     expect(repeatedRecheckRefusal(ran, "lint-clean", lint)).toMatch(/already ran on this candidate/);
     expect(repeatedRecheckRefusal(ran, "lint-clean", tests)).toBeUndefined();
+  });
+});
+
+describe("a latest recheck outcome that predates newer check jobs (the live run hub-a48bc99c)", () => {
+  const validation = { accepted: false, reason: "validation inconclusive: no RED check ran on the current change", requirements: [{ requirementId: "lint-clean", status: "inconclusive", reason: "no RED check ran on the current change" }] };
+  const recheck = { requirementId: "lint-clean", stageId: "fix", by: "supervisor", sourceOperationId: "op-1", operationId: "op-3", at: "2026-12-28T03:44:15.000Z", settledAt: "2026-12-28T03:44:54.000Z", job: "ok", evidenceRefs: [], validation } as RecheckRecord;
+  const job = (operationId: string, settledAt: string, instruction: string) => ({ operationId, stageId: "fix", job: commandJob(["make", "lint"], { instruction }), confined: true, settledAt, evidenceRefs: [] });
+
+  it("names the stage's check jobs that settled after it, and says when it settled", () => {
+    const state = stateWith({
+      checkJobs: [job("op-1", "2026-12-28T03:42:00.000Z", "Cheap candidate checks"), job("op-3", "2026-12-28T03:44:50.000Z", "Cheap candidate checks"), job("op-215", "2026-12-28T08:35:22.000Z", "RED check"), job("op-217", "2026-12-28T08:42:37.000Z", "Full candidate checks")],
+      rechecks: [recheck],
+    });
+    const [entry] = recheckJobsView(state);
+    expect(entry!.latest).toEqual({ status: "inconclusive", reason: "no RED check ran on the current change", at: "2026-12-28T03:44:54.000Z", judgedBefore: ["op-215", "op-217"] });
+    expect(graphReference(state, "fix")).toContain("[latest check: inconclusive: no RED check ran on the current change (judged before op-215, op-217 settled)]");
+  });
+
+  it("marks nothing when no check job settled after it", () => {
+    const state = stateWith({ checkJobs: [job("op-1", "2026-12-28T03:42:00.000Z", "Cheap candidate checks"), job("op-3", "2026-12-28T03:44:50.000Z", "Cheap candidate checks")], rechecks: [recheck] });
+    const [entry] = recheckJobsView(state);
+    expect(entry!.latest).toEqual({ status: "inconclusive", reason: "no RED check ran on the current change", at: "2026-12-28T03:44:54.000Z" });
+    expect(graphReference(state, "fix")).not.toContain("judged before");
   });
 });

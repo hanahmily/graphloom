@@ -137,6 +137,11 @@ export function recheckBasis(state: DurableRunState): string {
   return stableHash([state.candidateDigest ?? null, recheckEpoch(state)]);
 }
 
+/** The stage's recorded check jobs that settled after `record`, oldest first: evidence its outcome did not judge. */
+function settledAfter(state: DurableRunState, record: RecheckRecord): string[] {
+  return (state.checkJobs ?? []).filter((c) => c.stageId === record.stageId && c.operationId !== record.operationId && c.settledAt > record.settledAt).map((c) => c.operationId);
+}
+
 /** The requirement's line of a recheck's validation, or the stage's reason. */
 function outcomeOf(record: RecheckRecord, requirementId: string): { status: string; reason: string } {
   const row = record.validation?.requirements?.find((r) => r.requirementId === requirementId);
@@ -180,6 +185,12 @@ export function boundedInput(value: unknown): unknown {
   return value;
 }
 
+/** A recheck's outcome as the view shows it: when it settled, and the check jobs that settled after it, which it did not judge. */
+function latestOutcome(state: DurableRunState, record: RecheckRecord, requirementId: string): NonNullable<RecheckableJob["latest"]> {
+  const newer = settledAfter(state, record);
+  return { ...outcomeOf(record, requirementId), at: record.settledAt, ...(newer.length > 0 ? { judgedBefore: newer } : {}) };
+}
+
 /** The graph's own jobs a supervisor can run again, per requirement, verbatim (`RunView.recheckJobs`). */
 export function recheckJobsView(state: DurableRunState): RecheckableJob[] {
   return state.definition.requirements.flatMap((r) => {
@@ -202,7 +213,7 @@ export function recheckJobsView(state: DurableRunState): RecheckableJob[] {
         instruction: target.record.job.instruction,
         ...(target.record.job.input !== undefined ? { input: boundedInput(target.record.job.input) } : {}),
         ...(otherJobs.length > 0 ? { otherJobs } : {}),
-        ...(last !== undefined ? { latest: outcomeOf(last, r.id) } : {}),
+        ...(last !== undefined ? { latest: latestOutcome(state, last, r.id) } : {}),
         ...(refused !== undefined ? { refused } : {}),
       },
     ];
@@ -299,7 +310,9 @@ export function graphReference(state: DurableRunState, stageId: string): string 
   for (const id of stage.requirementIds) {
     const req = state.definition.requirements.find((r) => r.id === id);
     const last = [...(state.rechecks ?? [])].reverse().find((c) => c.requirementId === id && c.validation !== undefined);
-    lines.push(`Requirement ${id}: ${req?.statement ?? ""}${last !== undefined ? ` [latest check: ${outcomeOf(last, id).status}: ${outcomeOf(last, id).reason}]` : ""}`);
+    const newer = last !== undefined ? settledAfter(state, last) : [];
+    const stale = newer.length > 0 ? ` (judged before ${newer.join(", ")} settled)` : "";
+    lines.push(`Requirement ${id}: ${req?.statement ?? ""}${last !== undefined ? ` [latest check: ${outcomeOf(last, id).status}: ${outcomeOf(last, id).reason}${stale}]` : ""}`);
   }
   const shown = new Map<string, (typeof jobs)[number]>();
   for (const r of jobs) shown.set(r.job.instruction, r);

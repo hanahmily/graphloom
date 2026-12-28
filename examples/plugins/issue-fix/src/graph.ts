@@ -82,7 +82,7 @@ import { pinDecisionAfter } from "./pin-conflict.js";
 import { operatorAnswers, quotesAnswer, type OperatorAnswer } from "./answers.js";
 import { cutBlocker, cutQuestionText, requirementCuts, TEXT_CUT_QUESTION, unansweredCuts, type RequirementCut } from "./cuts.js";
 import { PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofRulesJob } from "./proof-rules.js";
-import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type DecisionRecord } from "./decision-record.js";
+import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type CoverageEntry, type DecisionRecord } from "./decision-record.js";
 import {
   agentRuns,
   producer,
@@ -263,7 +263,7 @@ import {
   type FindingTest,
 } from "./test-first.js";
 import { describeReuse, inputsComputed, inputsJob } from "./final-reuse.js";
-import { cleanRun, codeReview, finalRun, hasContractBoundWork, implementerRecord, latestImplementerRecord, plannerRecord, reportText, resolvedFinalRun, validatorById, verifiedChecks } from "./validators.js";
+import { answeredAsImplementer, cleanRun, codeReview, finalRun, hasContractBoundWork, implementerRecord, latestImplementerRecord, plannerRecord, reportText, resolvedFinalRun, validatorById, verifiedChecks } from "./validators.js";
 import { MAX_FAILED_REVERT_READS, REVERT_PATCH_FILE, revertPatchReadJob, revertPatchState, type RevertPatchState } from "./revert-patch.js";
 import { loopCandidates } from "./loop.js";
 import {
@@ -288,7 +288,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.41.0";
+export const GRAPH_VERSION = "0.41.1";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -303,6 +303,11 @@ export interface FixPrivateState {
   attemptGeneration: number;
   /** Corrections the graph dispatched in Fix in this attempt. */
   corrections: number;
+  /**
+   * The candidate digest on which the graph last asked the implementer to restate its decision record with the
+   * acceptance coverage, because the record on hand came from recovery work (`acceptanceStep`): once per candidate.
+   */
+  coverageRestated?: string;
 }
 
 const asSchema = (text: string): Record<string, unknown> => JSON.parse(text) as Record<string, unknown>;
@@ -886,7 +891,7 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   }
   // Every implementer job starts from the file as the graph last accepted it.
   const restore = issuesRestore(view, ledgerOf(view, profile), FIX_STAGE, state);
-  const implementer = (job: AgentJob, summary: string, next: FixPrivateState): GraphDecision => restore ?? dispatchAgent(view, job, summary, next);
+  const implementer = (job: AgentJob, summary: string, next: FixPrivateState, writing?: FixPrivateState): GraphDecision => restore ?? dispatchAgent(view, job, summary, next, writing);
   // Behavioral findings Review sent back are fixed test-first: their failing tests come before the implementer changes code.
   if (stalePreReentry) {
     const first = testFirstStep(ctx, view, state, restore);
@@ -1053,7 +1058,7 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
     const regression = regressionStep(ctx, view, issue, state, record ?? plan.record, digest, implementer);
     if (regression !== undefined) return regression;
     // Before the change is accepted, and so before code review is paid for: every acceptance item is covered.
-    const uncovered = acceptanceStep(ctx, view, issue, state, plan.record, record, current, digest, implementer);
+    const uncovered = acceptanceStep(ctx, view, issue, state, plan.record, record, recordRun, current, digest, implementer);
     if (uncovered !== undefined) return uncovered;
     return withPrivate(validate({ stageId: FIX_STAGE }, "validate Fix from the checks bound to the current change"), state);
   }
@@ -1087,7 +1092,9 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
  * issue's acceptance items, the implementer's record must cover each with
  * files and tests that exist in the candidate. Reads the named files into the
  * evidence first, then judges without a model; a gap is a normal correction.
- * Undefined when the plan lists nothing or the change is covered.
+ * A gap in a record that recovery work gave (a supervisor's work job, not the
+ * implementer's) is first a request to restate it, once per candidate, which
+ * spends no correction. Undefined when the plan lists nothing or the change is covered.
  */
 function acceptanceStep(
   ctx: Context,
@@ -1096,9 +1103,10 @@ function acceptanceStep(
   state: FixPrivateState,
   plan: DecisionRecord,
   record: DecisionRecord | undefined,
+  recordRun: AgentRun | undefined,
   current: EvidenceRecord[],
   digest: string,
-  implementer: (job: AgentJob, summary: string, next: FixPrivateState) => GraphDecision,
+  implementer: (job: AgentJob, summary: string, next: FixPrivateState, writing?: FixPrivateState) => GraphDecision,
 ): GraphDecision | undefined {
   const items = acceptanceItems(plan);
   if (items.length === 0 || record === undefined) return undefined;
@@ -1113,6 +1121,21 @@ function acceptanceStep(
   const green = latestCheckoutRun(current, COMMAND.regression, "candidate", digest);
   const problems = coverageProblems(items, entries, read, green?.checkout?.paths ?? []);
   if (problems.length === 0) return undefined;
+  // The record on hand came from recovery work (a supervisor's work job, even one held to the decision-record
+  // contract), not from the implementer: the gap is in a record the implementer never gave, so nothing it did failed.
+  // Ask it to restate its record for the change as it is, with the coverage, spending no correction (as for
+  // decisions-recorded after a supervisor's repair). Once per candidate: its own record then decides, as before.
+  if (recordRun !== undefined && !answeredAsImplementer(recordRun, view.agentSessions) && state.coverageRestated !== digest) {
+    const own = [...agentRuns(view.evidence, FIX_STAGE, "work")].reverse().find((r) => answeredAsImplementer(r, view.agentSessions) && "record" in parseDecisionRecord(r.output));
+    const ownRecord = own === undefined ? undefined : (parseDecisionRecord(own.output) as { record: DecisionRecord }).record;
+    return implementer(
+      implementJob(ctx, view, issue, record, [restateCoverageAsk(record, problems, coverageEntries(ownRecord))]),
+      "ask the implementer to restate its decision record with the acceptance coverage for the current change: the record on hand came from recovery work, not from the implementer",
+      { ...state, coverageRestated: digest },
+      // The assignment's files are written first when it does not fit inline: the mark waits for the job itself.
+      state,
+    );
+  }
   const feedback = [coverageFeedback(problems)];
   if (state.corrections < MAX_FIX_CORRECTIONS && view.budgets.corrections > 0) {
     return implementer(implementJob(ctx, view, issue, record, feedback), "send the change back: the acceptance items are not all covered, so code review does not run", { ...state, corrections: state.corrections + 1 });
@@ -2877,6 +2900,26 @@ function confirmRecordAsk(record: DecisionRecord): string {
     .join(" ");
 }
 
+/**
+ * Feedback asking the implementer to restate its decision record, with the acceptance coverage, for a change whose
+ * latest record recovery work gave: `problems` are that record's coverage gaps, `earlier` the coverage the
+ * implementer's own last record gave (for an earlier version of the change, perhaps).
+ */
+function restateCoverageAsk(record: DecisionRecord, problems: string[], earlier: CoverageEntry[]): string {
+  const entry = (e: CoverageEntry) => `${e.id}: files ${e.files.join(", ") || "none"}; tests ${e.tests.map((t) => `${t.file}: ${t.name}`).join(", ") || "none"}`;
+  const listed = earlier.map(entry).join("; ");
+  return [
+    "Recovery work (a supervisor's job, not yours) gave the latest decision record for the change, and that record does not show every acceptance item covered:",
+    `${problems.slice(0, 10).map((p) => clip(p, 300)).join("; ")}.`,
+    "Read the current change (the diff against the base) and return your decision record for it as it is now: keep every decision and the test that still hold, list the plan's acceptance items in acceptance, and give each one coverage entry naming the files that implement it and the tests (file and test title) that check it, as they exist in the change.",
+    "Change no file: this asks for the record, not for code. Only if an acceptance item is really not implemented or not tested, finish it and say so in the record.",
+    listed !== "" ? `Your own last record gave this coverage, perhaps for an earlier version of the change; check each entry against the change as it is: ${clip(listed, 2_000)}.` : "",
+    record.test !== undefined ? `The record on hand names the regression test ${record.test.name}.` : "",
+  ]
+    .filter((t) => t !== "")
+    .join(" ");
+}
+
 /** Feedback asking the implementer for a patch undoing just this round's behavioral change. */
 function revertPatchAsk(test: NonNullable<DecisionRecord["test"]>, stale?: string): string[] {
   return [
@@ -3289,7 +3332,12 @@ function readPrivate(view: RunView): FixPrivateState {
     // since, but Fix was not reentered, so attemptGeneration (and corrections
     // count) carry forward unchanged rather than re-pinning to the new one.
     return saved.attempt === view.current.attempt && saved.attemptGeneration !== undefined
-      ? { attempt: view.current.attempt, attemptGeneration: saved.attemptGeneration, corrections: saved.corrections ?? 0 }
+      ? {
+          attempt: view.current.attempt,
+          attemptGeneration: saved.attemptGeneration,
+          corrections: saved.corrections ?? 0,
+          ...(typeof saved.coverageRestated === "string" ? { coverageRestated: saved.coverageRestated } : {}),
+        }
       : blank;
   } catch {
     return blank;
@@ -3313,7 +3361,8 @@ type AssignmentSections = Array<[string, number]>;
  * is fitted to the executor's bound first (fit-assignment.ts): one still over it is fitted whole, and the files a fitted
  * assignment names are written before the job.
  */
-function dispatchAgent(view: RunView, given: JobSpec | AgentJob, summary: string, state: FixPrivateState): GraphDecision {
+/** `writing`: the state a write of the assignment's files keeps, when it differs from the job's (a mark the job itself sets). */
+function dispatchAgent(view: RunView, given: JobSpec | AgentJob, summary: string, state: FixPrivateState, writing?: FixPrivateState): GraphDecision {
   if (view.budgets.agentInvocations <= 0) {
     return stop({ reason: "budgets exhausted", blocker: "no agent invocations left", retryable: false }, `cannot ${summary}`);
   }
@@ -3345,7 +3394,7 @@ function dispatchAgent(view: RunView, given: JobSpec | AgentJob, summary: string
       `stop: the input to ${summary} does not fit an executor input`,
     );
   }
-  const written = spillsWrite(view, job.stageId, spills, summary, state);
+  const written = spillsWrite(view, job.stageId, spills, summary, writing ?? state);
   if (written !== undefined) return written;
   return withPrivate(dispatch(job, summary), state);
 }

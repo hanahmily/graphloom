@@ -1186,7 +1186,9 @@ again instead:
   it would run exactly as the graph recorded it (instruction and input, each string
   past 600 characters cut and marked with how much is left out), the stage's other
   recorded check jobs (`otherJobs`, newest first, one per instruction), the
-  requirement's latest recheck outcome and, when one applies, why a rerun is
+  requirement's latest recheck outcome (`latest`, with when it settled, `at`, and
+  the stage's check jobs that settled after it, `judgedBefore`: evidence that
+  outcome never judged) and, when one applies, why a rerun is
   refused now. The supervisor's prompt shows it. A graph never proposes it (a graph dispatches its own
   checks): its `validate` with `rerun` stops the run as a plugin defect.
 - **The operator's.** `graphloom resume <run> --recheck <requirement>` and

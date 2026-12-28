@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
-import { ARBITRATE_STAGE, COMMAND, FIX_STAGE, REVIEW_STAGE } from "./constants.js";
+import type { AgentSessionView, EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
+import { ARBITRATE_STAGE, COMMAND, FIX_STAGE, IMPLEMENTER_JOB, REVIEW_STAGE } from "./constants.js";
 import { decisionProblems, outOfScope, parseDecisionRecord, type DecisionRecord } from "./decision-record.js";
 import {
   agentRuns,
@@ -79,6 +79,18 @@ const HOW_TO_RECORD = `have the implementer record its decisions for the change 
 /** True when a work run in `evidence` was held to the decision-record contract (it answered as the implementer). */
 export const hasContractBoundWork = (evidence: EvidenceRecord[]): boolean =>
   agentRuns(evidence, FIX_STAGE, "work").some((r) => r.record.resultSchema !== undefined);
+
+/**
+ * Whether a Fix work run answered as the implementer. The controller keys each agent session by its dispatch: the
+ * implementer's jobs by their `jobId` (`implementer`), a supervisor's work job by `work:<executor>`, whatever result
+ * contract it was given (the live run hub-a48bc99c: the supervisor's jobs carried decision-record-v2 too). A run the
+ * view lists no session for (a view from before sessions were kept) is the implementer's when it was held to a result
+ * contract, as before.
+ */
+export function answeredAsImplementer(run: AgentRun, sessions: readonly AgentSessionView[] | undefined): boolean {
+  const session = sessions?.find((s) => s.operationId === run.producer.operationId);
+  return session !== undefined ? session.dispatchKey === IMPLEMENTER_JOB : run.record.resultSchema !== undefined;
+}
 
 /**
  * The implementer run whose decision record first gave the current

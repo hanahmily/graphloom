@@ -91,6 +91,8 @@ Version 0.40.2, 2026-12-28, carries the review kit change of pr-review 1.6.0 (th
 
 Version 0.41.0, 2026-12-28, starts [a fresh implementer session on a long run](#a-fresh-implementer-session-on-a-long-run-0410) (an issue-fix run on apache/skywalking#14397, whose implementer ran one continued session for 563 minutes): every implementer job continued the newest implementer session, so on a long run one session grew for hours and the harness's compaction of it could silently drop constraints. The profile's new `implementer.freshSession` (default on: 120 minutes of the continued chain's agent time or 6 continuations, whichever comes first; `false` turns it off) makes the next implementer job, past either bound, start fresh with a hand-off rebuilt from the run's durable state: the issue snapshot, the operator's request, the candidate change's files against the base and how to read it, the predecessor's last report and whether its last turn ended without a result, the regression tests pinned to the change, the review issues still open, and the decision record, rulings and operator answers every pass already gets, said to bind. The decision summary says why. The controller now records when each job's turn began (`AgentSessionView.startedAt`, generic) and dates a batch job's session by the end of its own run; on an older controller the chain is bounded by its continuations alone. The topology and the contracts are unchanged, so a 0.40 run moves onto it with `--update-plugin`.
 
+Version 0.41.1, 2026-12-28, makes [the acceptance coverage follow a supervisor's record](#acceptance-coverage-on-a-record-recovery-work-gave-0411) (hub run `hub-a48bc99c`: after Fix spent its two corrections, the supervisor's work jobs, held to the decision-record contract, returned records without `acceptance` or `coverage`; the coverage check read the newest of them, found A1 to A3 uncovered, and with no correction left handed the run to the supervisor until the stalled trigger stopped it, though the candidate had the tests): when the record the check reads came from recovery work, not from the implementer (told by the controller's session key, `implementer` against `work:<executor>`, not by the contract), Fix asks the implementer to restate its record for the current change with the coverage, once per candidate and outside the corrections budget; a restated record that still lacks it takes the correction or supervisor path as before. The controller's `RunView.recheckJobs` now dates each requirement's latest recheck outcome (`latest.at`) and names the stage's check jobs that settled after it (`latest.judgedBefore`), so the supervisor can tell a stale verdict from a current one (generic: operation ids and times only). The topology and the contracts are unchanged, so a 0.40 or 0.41.0 run moves onto it with `--update-plugin`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -746,6 +748,40 @@ check, could never satisfy it (hub run `hub-f1a4ff6e`: four identical rechecks).
   `dispatch` of a work job naming the `decision-record-v2` contract (the
   supervisor's `dispatch` already takes `resultSchema`). The controller and the
   supervisor learn nothing plugin-specific: the reason text is the plugin's.
+
+### Acceptance coverage on a record recovery work gave (0.41.1)
+
+The acceptance-coverage check reads the newest valid decision record on the
+current candidate. A supervisor's work job may be held to the decision-record
+contract too (hub run `hub-a48bc99c`: three of them, after the implementer's
+last record), so the contract does not tell whose record it is; the controller's
+session key does: the implementer's jobs are keyed `implementer`, a supervisor's
+`work:<executor>` (`RunView.agentSessions`; a run with no session listed is the
+implementer's when it carried a result contract, as before). A supervisor's
+record that leaves out `acceptance` and `coverage` is not a gap in the
+implementer's work, and before 0.41.1 it was judged as one: with the corrections
+spent, the run went to the supervisor, which could not satisfy a check of a
+record it did not owe, until the stalled trigger stopped the run.
+
+- When the check finds a gap in a record recovery work gave, Fix dispatches the
+  implementer's work job (the decision-record contract, the implementer's own
+  session, or a fresh one with the hand-off past the
+  [session bounds](#a-fresh-implementer-session-on-a-long-run-0410)) asking it to
+  restate its record for the change as it is: the gaps found, the coverage its
+  own last record gave, one coverage entry per acceptance item naming files and
+  tests that exist in the change, and no file changed unless an item is really
+  not done. Nothing the implementer did failed, so it spends no correction.
+- Once per candidate: the private state keeps the digest it asked on, set by
+  the job's own dispatch (a write of its assignment's files before it does not
+  set it). The
+  restated record is the implementer's, so a gap in it is a correction, or with
+  none left the supervisor, as before; so is a later supervisor record on the
+  same candidate.
+- The other readers of the newest record (the fresh session's hand-off, the
+  code reviewer's background, the integration resolver, the commit message and
+  the pull request body) keep reading the newest one: they need the record that
+  describes the change as it is, and none reads `acceptance` or `coverage`; the
+  code reviewer's coverage block comes from a record that passed this check.
 
 ## A fresh implementer session on a long run (0.41.0)
 
