@@ -218,7 +218,8 @@ export const publishBranch = defineExecutor<PublishInput, JobOutput>({
       if (protectedBranch) return refuse(`${input.branch} is a protected branch of ${repository}`);
     } catch (err) {
       if (err instanceof GitHubRateLimitError) {
-        return { ...result("failed", err.message, "refused"), ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) };
+        // A limit is transient, not a refusal: the graph retries it.
+        return { ...result("failed", err.message, "ambiguous"), ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) };
       }
       if (err instanceof GitHubHttpError && err.status === 404) return refuse(`reading ${repository}: ${err.message}`);
       return { status: "failed", summary: `reading ${repository} before the push failed: ${message(err)}; nothing was pushed` };
@@ -231,7 +232,8 @@ export const publishBranch = defineExecutor<PublishInput, JobOutput>({
 
     const url = `${gitUrl()}/${repository}.git`;
     const before = await remoteHead(git, url, input.branch);
-    if ("error" in before) return result("failed", `reading ${repository}:${input.branch} before the push failed: ${before.error}; nothing was pushed`, "refused", { gitError: before.error });
+    // An unreadable remote is no refusal (a reset or a timeout is transient): nothing was pushed, and a retry reads it again.
+    if ("error" in before) return result("failed", `reading ${repository}:${input.branch} before the push failed: ${before.error}; nothing was pushed`, "ambiguous", { gitError: before.error });
     if (before.sha === input.commit) return result("ok", `${repository}:${input.branch} is already at ${short(input.commit)}`, "reconciled", { remoteHead: before.sha });
     // The lease: absent for a new branch, or the commit the run left there. Anything else is someone else's branch.
     const lease = before.sha === undefined ? "" : before.sha === input.replaces ? before.sha : undefined;

@@ -312,6 +312,15 @@ describe("publish-branch", () => {
     expect(headOf(f)).toBeUndefined();
   });
 
+  it("reports an unreadable remote as an unknown outcome to retry, not as a refusal", async () => {
+    const f = await fixture();
+    process.env[GITHUB_GIT_URL_ENV] = `file://${path.join(root, "nowhere")}`;
+    const r = await published(f);
+    expect(r.status).toBe("failed");
+    expect(outcome(r)).toBe("ambiguous");
+    expect(r.summary).toMatch(/nothing was pushed/);
+  });
+
   it("refuses without the push credential and for a commit the run's repository does not hold", async () => {
     const f = await fixture();
     const none = await published(f, {}, null);

@@ -5388,6 +5388,13 @@ describe("two-step acceptance of the delivery (0.40.0)", () => {
       expect(writes(jobs, "graphloom.github/create-pull")).toHaveLength(1);
     });
 
+    it("never cuts a body past GitHub's limit: it stops for a decision, opening nothing", () => {
+      const long: DecisionRecord = { ...PLAN, change: "c".repeat(66_000) };
+      const { decision, jobs } = simulate({ profile: OPEN, implement: [long] });
+      expect(stoppedAs(decision)).toMatchObject({ reason: "pull request body too long", needs: "decision" });
+      expect(writes(jobs, "graphloom.github/create-pull")).toHaveLength(0);
+    });
+
     it("refuses a profile whose delivery settings are not usable", () => {
       for (const delivery of [{ openPullRequest: "yes" }, { headRepository: "nope" }, { headRepository: 7 }, { openPullRequest: true, other: 1 }]) {
         expect(() => createGraph().describe({ ...BANYANDB, delivery }), JSON.stringify(delivery)).toThrow(/delivery/);

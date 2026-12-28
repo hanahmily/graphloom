@@ -2433,6 +2433,9 @@ function executorGranted(view: RunView, id: string): boolean | undefined {
   return found !== undefined && found.effectGranted !== false;
 }
 
+/** The most characters GitHub accepts in a pull request body. */
+const MAX_PULL_BODY_CHARS = 65_000;
+
 /** Whether the profile has the run publish the delivery (`delivery.openPullRequest`, default off); the section was checked on entry. */
 function publishOn(profile: Profile): boolean {
   const checked = deliveryOptions(profile);
@@ -2538,6 +2541,10 @@ function publishStep(
   }
   const ledger = ledgerOf(view, profile);
   const body = d.record !== undefined ? pullRequestBody(view, profile, issue, d.issueTitle, d.record, d.plan, ledger) : "";
+  // GitHub takes a body of at most 65,536 characters; a longer one is never cut (it would lose sections the run accepted).
+  if (body.length > MAX_PULL_BODY_CHARS) {
+    return stopFor("decision", "pull request body too long", `the pull request body is ${body.length} characters, more than the ${MAX_PULL_BODY_CHARS} GitHub accepts, and the run does not cut it.`, [d.delivered]);
+  }
   const title = clip((d.message ?? `Fix ${issueRef(profile, issue)}: ${d.issueTitle}`).split("\n")[0]!.trim(), 250);
   return {
     decision: withPrivate(
@@ -2549,7 +2556,7 @@ function publishStep(
           effect: "write",
           instruction: `Open the pull request for ${branch}`,
           executor: CREATE_PULL,
-          input: { owner: project.owner, repo: project.repo, head: `${head.owner}:${branch}`, base, title, body: clip(body, 60_000), draft: false, idempotencyKey: `pull-${issue}` },
+          input: { owner: project.owner, repo: project.repo, head: `${head.owner}:${branch}`, base, title, body, draft: false, idempotencyKey: `pull-${issue}` },
         },
         `open the pull request from ${head.owner}:${branch} into ${profile.project}:${base}, ready for review`,
       ),
