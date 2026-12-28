@@ -11,6 +11,9 @@ import type { Limits } from "./profile.js";
 import type { PullRequest } from "./request.js";
 import { textCut, type TextCut } from "./textcut.js";
 import { detectStack, openPullsOf, type StackInfo } from "./stack.js";
+import { pinnedBase } from "./commands.js";
+import { localFiles } from "./localdiff.js";
+import type { EnvironmentCommand } from "@graphloom/sdk";
 
 export interface PullFile {
   path: string;
@@ -35,7 +38,8 @@ export interface PullMeta {
   labels: string[];
   draft: boolean;
   merged: boolean;
-  head: { ref: string | null; sha: string | null };
+  /** The pinned commit the run reviews (`sha`), and where the pull request's head stood when Fetch read it, when that is another commit (`liveSha`). */
+  head: { ref: string | null; sha: string | null; liveSha?: string };
   base: { ref: string | null; sha: string | null };
 }
 
@@ -139,6 +143,8 @@ export function pullFile(raw: unknown): PullFile | undefined {
 
 export type SnapshotState =
   | { state: "reading"; next: ReadSpec; cursor?: string; why: string }
+  /** The pinned commit is not the head any more: its own diff is read from the Git objects (localdiff.ts), by these commands. */
+  | { state: "local"; commands: EnvironmentCommand[]; why: string }
   | { state: "ready"; snapshot: Snapshot }
   | { state: "incompatible"; problem: string; refs: string[] };
 
@@ -180,10 +186,21 @@ export function snapshotState(allEvidence: readonly EvidenceRecord[], pr: PullRe
     head: { ref: str(head.ref), sha: str(head.sha) },
     base: { ref: str(base.ref), sha: str(base.sha) },
   };
+  let files: PullFile[];
   if (pull.head.sha !== pr.head) {
-    return { state: "incompatible", problem: `the pull request's head is ${pull.head.sha ?? "unknown"}, not the requested ${pr.head}: it moved after the task was prepared; prepare it again`, refs };
+    // The review pins the commit it started on (docs/design-pr-triage-loop.md §6.2): the head moved, so GitHub's file list describes
+    // another commit, and the pinned commit's own diff against its merge base is read from the Git objects.
+    const base = pinnedBase(allEvidence);
+    if (base === undefined) return { state: "incompatible", problem: `the pull request's head is ${pull.head.sha ?? "unknown"}, not the pinned ${pr.head}, and the pinned base is not recorded, so the pinned commit's diff cannot be read locally`, refs };
+    const local = localFiles(allEvidence, base, pr.head, limits.hardMaxFiles);
+    if (local.state === "run") return { state: "local", commands: local.commands, why: local.why };
+    if (local.state === "failed") return { state: "incompatible", problem: local.reason, refs: [...refs, ...local.refs] };
+    files = local.files;
+    refs.push(...local.refs);
+    pull.head = { ...pull.head, sha: pr.head, ...(pull.head.sha !== null ? { liveSha: pull.head.sha } : {}) };
+  } else {
+    files = results.get("files")!.items.map(pullFile).filter((f): f is PullFile => f !== undefined);
   }
-  const files = results.get("files")!.items.map(pullFile).filter((f): f is PullFile => f !== undefined);
   // Past a `max*` limit the pull request is reviewed in large mode; only the hard caps refuse it (design §6.9).
   const refused = hardCapProblem(files, limits);
   if (refused !== undefined) return { state: "incompatible", problem: refused, refs };

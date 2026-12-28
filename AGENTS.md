@@ -77,7 +77,10 @@ automatically (Route stays dry run for them, no review sets the next trigger) ex
 pr-maintain's opt-in re-review (0.15.0, `route.reReview`: `gl:code-review` once the author
 answered a review's open items; [design §16](docs/design-pr-maintain.md)), and the run
 removes its trigger label once its review is posted (`stageLabels.consume`)
-([triage loop](docs/design-pr-triage-loop.md)). Both
+([triage loop](docs/design-pr-triage-loop.md)). A review pins
+the commit it started on and finishes it whatever happens to the head (no lock between the loops: `pr-maintain`'s
+`update.skipWhileLabels` is off by default); the head is checked once, at the last step before Publish, with at most one catch-up over the
+author's change ([triage loop §6.2](docs/design-pr-triage-loop.md#62-a-review-pins-the-commit-it-started-on)). Both
 share one ledger per pull request, a section per graph. Their one write, the review,
 needs the runner config's `github.writeTokenEnv`; the plugins never see the token.
 With the profile's `comments.reportPages`, `pr-intake-review` first publishes its HTML report to a

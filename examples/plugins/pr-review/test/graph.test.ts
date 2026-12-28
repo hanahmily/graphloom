@@ -387,11 +387,12 @@ describe("what makes the run stop before any agent", () => {
     expect((d.action as { stop: { blocker: string } }).stop.blocker).toMatch(/limits.maxFiles must be a positive integer/);
   });
 
-  it("stops when the pull request's head moved after the task was prepared", () => {
+  it("reviews the pinned commit when the pull request's head moved after the task was prepared: its own diff is read from the Git objects, and a read that does not give it stops the run", () => {
     const moved = scenarioWith("report", (s) => {
       (s.reads!["graphloom.github/get-pull"]![0] as { item: { head: { sha: string } } }).item.head.sha = "f".repeat(40);
     });
-    expect(stopOf(simulate({ scenario: moved }))!.blocker).toMatch(/head is f{40}, not the requested 0123/);
+    // The scenario scripts no local diff: the manifest read prints nothing, which is not the manifest asked for (pin.test.ts scripts it).
+    expect(stopOf(simulate({ scenario: moved }))!.blocker).toMatch(/the pinned commit's changed files do not fit one read, or the read is not the manifest asked for/);
   });
 
   it("stops, naming the size, past a hard cap of the profile (past a max limit alone, large mode takes over)", () => {

@@ -29,32 +29,23 @@ describe("Fetch in a loop start (design-pr-triage-loop §2)", () => {
     expect(loopFetch(ev, pull, run(ev, 0)).state).toBe("again");
   });
 
-  it("says what is known of the new head, assuming no author's push", () => {
-    const said = (incoming: Array<{ commit: string; subject: string }>) => {
-      const ev = [command("g1", "head-guard", GUARD_NO_HEAD), refresh("r1", "c".repeat(40), undefined, incoming)];
-      const lf = loopFetch(ev, pull, run(ev, 0));
-      return lf.state === "superseded" ? lf.reason : lf.state;
-    };
-    const merge = said([{ commit: "c".repeat(40), subject: "Merge branch 'main' into feat/x" }, { commit: "d".repeat(40), subject: "Add x" }]);
-    expect(merge).toContain(`moved from ${HEAD.slice(0, 12)} to ${"c".repeat(12)}`);
-    expect(merge).toContain('the new head is a merge commit; its subject: "Merge branch \'main\' into feat/x"');
-    expect(merge).not.toContain("author pushed");
-    const commit = said([{ commit: "c".repeat(40), subject: "Fix the race\nsecond line" }]);
-    expect(commit).toContain('the new head\'s subject: "Fix the race second line"');
-    expect(commit).not.toContain("merge of the base");
-    // Nothing listed: the head moved, neutrally.
-    expect(said([])).toMatch(/^the pull request's head moved from \w{12} to c{12} \(refs\/pull\/7\/head\) before Fetch; the new head is a new subject$/);
+  it("reviews the pinned commit when the ref stands at another commit: the guard decides whether the fetch brought it", () => {
+    const ev = [command("g1", "head-guard", GUARD_NO_HEAD), refresh("r1", "c".repeat(40))];
+    expect(loopFetch(ev, pull, run(ev, 0)).state).toBe("again");
   });
 
-  it("ends superseded when the ref stands at another commit: the head moved since the loop looked", () => {
-    const ev = [command("g1", "head-guard", GUARD_NO_HEAD), refresh("r1", "c".repeat(40))];
-    expect(loopFetch(ev, pull, run(ev, 0))).toMatchObject({ state: "superseded", refs: ["r1"] });
+  it("ends superseded only when the guard, run again after the fetch, still finds the pinned commit missing (a force-push replaced it)", () => {
+    const ev = [command("g1", "head-guard", GUARD_NO_HEAD), refresh("r1", "c".repeat(40)), command("g2", "head-guard", GUARD_NO_HEAD)];
+    const lf = loopFetch(ev, pull, run(ev, 2));
+    expect(lf).toMatchObject({ state: "superseded", refs: ["r1"] });
+    expect(lf.state === "superseded" ? lf.reason : "").toContain(`the pinned commit ${HEAD.slice(0, 12)} cannot be fetched`);
   });
 
   it("goes to the supervisor when the fetch failed, or the head is still missing after two fetches", () => {
     let ev = [command("g1", "head-guard", GUARD_NO_HEAD), refresh("r1", "", "fatal: could not read")];
     expect(loopFetch(ev, pull, run(ev, 0))).toMatchObject({ state: "failed", retryable: true });
-    ev = [refresh("r0", HEAD), refresh("r00", HEAD), command("g1", "head-guard", GUARD_NO_HEAD)];
+    // Two fetches that failed leave the head unknown: the supervisor, not a superseded no-op.
+    ev = [refresh("r0", "", "fatal: a"), refresh("r00", "", "fatal: b"), command("g1", "head-guard", GUARD_NO_HEAD)];
     expect(loopFetch(ev, pull, run(ev, 2)).state).toBe("failed");
   });
 
@@ -79,11 +70,11 @@ describe("Fetch in a loop start (design-pr-triage-loop §2)", () => {
 describe("the graph's Fetch on a loop start", () => {
   const at = (evidence: EvidenceRecord[]): RunView => viewOf({ evidence, receipts: [] } as unknown as Simulation, { task: { request: REHEARSAL_REQUEST } });
 
-  it("asks for a read-only refresh of the pull ref, then validates Fetch on a moved head (superseded.test.ts ends the run)", () => {
+  it("asks for a read-only refresh of the pull ref, then validates Fetch once the pinned commit is still missing (superseded.test.ts ends the run)", () => {
     const g = command("g1", "head-guard", GUARD_NO_HEAD);
     const first = advancePullRequest(at([g]));
     expect(first.action).toMatchObject({ type: "refresh_base", refreshBase: { stageId: "fetch", ref: "refs/pull/7/head", rebase: false } });
-    const moved = advancePullRequest(at([g, refresh("r1", "c".repeat(40))]));
+    const moved = advancePullRequest(at([g, refresh("r1", "c".repeat(40)), command("g2", "head-guard", GUARD_NO_HEAD)]));
     expect(moved.action).toMatchObject({ type: "validate", validate: { stageId: "fetch" } });
   });
 

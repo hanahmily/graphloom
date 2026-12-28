@@ -30,6 +30,7 @@ import {
   REREVIEW_STAGE,
   STAGE_AWAITING_AUTHOR,
   STAGE_CODE_REVIEW,
+  STAGE_INTAKE_REVIEW,
   STAGE_LABELS,
   TRANSITION_STAGE_LABEL,
 } from "./constants.js";
@@ -221,7 +222,8 @@ export function authorResponse(commits: readonly PullCommit[], reviewedHead: str
 
 /** The stage label a re-review moves from (`""` or `gl:awaiting-author`), or why none: one that blocks, a pending review. */
 export function reReviewFrom(labels: readonly string[], maintain: MaintainSection): { from: string } | { wait: string } {
-  const pending = pendingReviewLabel(maintain, labels);
+  // The review triggers always mean a review is queued or running; `update.skipWhileLabels` adds the operator's own labels (none by default since 0.16.0).
+  const pending = pendingReviewLabel(maintain, labels) ?? labels.find((l) => [STAGE_INTAKE_REVIEW, STAGE_CODE_REVIEW].includes(lower(l)));
   if (pending !== undefined) return { wait: `a review is pending (${pending}): it reviews this head itself` };
   const stages = labels.map(lower).filter((l) => (STAGE_LABELS as readonly string[]).includes(l));
   if (stages.length > 1) return { wait: `it carries more than one stage label (${stages.join(", ")}): the maintainer's to sort out` };

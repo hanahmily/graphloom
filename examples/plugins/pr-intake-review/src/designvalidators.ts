@@ -34,7 +34,7 @@ function profiled(evaluate: (input: ValidationInput, profile: Profile) => Valida
 }
 
 export const round1Gated: Validator = profiled((input, profile) => {
-  const pr = evidencePull(input.evidence, profile);
+  const pr = evidencePull(input.evidence, profile, input.request);
   if (pr === undefined) return inconclusive("the pull request has not been read");
   const a = analyze(input.evidence, profile, pr);
   if (a.state === "pending") return inconclusive(a.reason);
@@ -54,7 +54,7 @@ export const round1Gated: Validator = profiled((input, profile) => {
 });
 
 export const reviewPublished: Validator = profiled((input, profile) => {
-  const pr = evidencePull(input.evidence, profile);
+  const pr = evidencePull(input.evidence, profile, input.request);
   if (pr === undefined) return inconclusive("the pull request has not been read");
   const a = analyze(input.evidence, profile, pr);
   if (a.state === "pending") return inconclusive(a.reason);
@@ -62,11 +62,13 @@ export const reviewPublished: Validator = profiled((input, profile) => {
   const p = publishPlan(input.evidence, a.analysis, pr, profile.comments);
   if (p.state === "pending") return inconclusive(p.reason);
   if (p.state === "failed") return failed(p.reason);
+  if (p.state === "head") return inconclusive("the head check before the post has not finished");
   const plan = p.plan;
   if (plan.problem !== undefined) return failed(plan.problem);
   if (plan.post && !plan.body.startsWith(`${plan.firstLine}\n`)) return failed("the review body does not open with its verdict");
   if (!plan.post) return failed("every head's intake review is posted, clean or not");
-  if (plan.note && (plan.open > 0 || plan.firstLine !== PASSED_LINE || plan.items.length > 0)) return failed("the clean intake review is posted only for a clean round 1, with no item");
+  const extra = plan.extraOpen ?? 0;
+  if (plan.note && (plan.open > 0 || (extra === 0 && plan.firstLine !== PASSED_LINE) || plan.items.length > 0)) return failed("the clean intake review is posted only for a clean round 1, with no item");
   if (!plan.note && plan.open === 0) return failed("a clean round 1 posts the clean intake review");
   const flow = publishFlow(input.evidence, plan, pr);
   if (flow.state !== "done") return inconclusive(flow.state === "supervise" ? flow.reason : plan.post ? "the review is not posted and recorded in the ledger yet" : "this head is not recorded in the ledger's design section yet");
@@ -75,5 +77,5 @@ export const reviewPublished: Validator = profiled((input, profile) => {
   const secrets = secretFindings(plan.body);
   if (secrets.length > 0) return failed(`the posted review holds what looks like a credential (${[...new Set(secrets)].slice(0, 3).join("; ")})`);
   if (flow.posted === undefined) return inconclusive("the review is not posted and recorded in the ledger yet");
-  return passed(`one COMMENT review (${flow.posted.reviewId}, ${flow.posted.how}) at head ${pr.head.slice(0, 12)}: ${plan.firstLine}; ${plan.items.length} item(s), ${plan.comments.length} inline; its comments were read back and the ledger's design section records the review id and each item's ids`);
+  return passed(`one COMMENT review (${flow.posted.reviewId}, ${flow.posted.how}) at commit ${(plan.cover ?? pr.head).slice(0, 12)}${p.outcome.kind === "unmoved" ? "" : ` (${p.outcome.kind}: ${p.outcome.reason})`}: ${plan.firstLine}; ${plan.items.length} item(s), ${plan.comments.length} inline; its comments were read back and the ledger's design section records the review id and each item's ids`);
 });

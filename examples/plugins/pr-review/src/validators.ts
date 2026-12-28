@@ -57,7 +57,7 @@ type Context = { analysis: Analysis; pr: PullRequest } | ValidationResult;
 const isResult = (c: Context): c is ValidationResult => "status" in c;
 
 function context(input: ValidationInput, profile: Profile): Context {
-  const pr = evidencePull(input.evidence, profile);
+  const pr = evidencePull(input.evidence, profile, input.request);
   if (pr === undefined) return inconclusive("the pull request has not been read");
   const a = analyze(input.evidence, profile, pr);
   if (a.state === "pending") return inconclusive(a.reason);
@@ -83,7 +83,7 @@ export { pinnedBase };
 export const headTree: Validator = profiled((input, profile) => {
   const superseded = movedOn(input, profile);
   if (superseded !== undefined) return passed(superseded);
-  const pr = evidencePull(input.evidence, profile);
+  const pr = evidencePull(input.evidence, profile, input.request);
   if (pr === undefined) return inconclusive("the pull request has not been read");
   const guard = commandRuns(input.evidence, COMMAND.guard).at(-1);
   if (guard === undefined) return inconclusive("the head was not checked for a change under .graphloom/ before it was checked out");

@@ -53,7 +53,7 @@ type Context = { analysis: Analysis; pr: PullRequest } | ValidationResult;
 const isResult = (c: Context): c is ValidationResult => "status" in c;
 
 function context(input: ValidationInput, profile: Profile): Context {
-  const pr = evidencePull(input.evidence, profile);
+  const pr = evidencePull(input.evidence, profile, input.request);
   if (pr === undefined) return inconclusive("the pull request has not been read");
   const a = analyze(input.evidence, profile, pr);
   if (a.state === "pending") return inconclusive(a.reason);
@@ -79,7 +79,7 @@ export { pinnedBase };
 export const headTree: Validator = profiled((input, profile) => {
   const superseded = movedOn(input, profile);
   if (superseded !== undefined) return passed(superseded);
-  const pr = evidencePull(input.evidence, profile);
+  const pr = evidencePull(input.evidence, profile, input.request);
   if (pr === undefined) return inconclusive("the pull request has not been read");
   const guard = commandRuns(input.evidence, COMMAND.guard).at(-1);
   if (guard === undefined) return inconclusive("the head was not checked for a change under .graphloom/ before it was checked out");
@@ -117,7 +117,7 @@ export const reviewScope: Validator = profiled((input, profile) => {
   if (ledger === undefined) return failed("the ledger read printed neither a commit nor `absent`");
   if (!ledger.present) return passed("no prior ledger: everything is new");
   // A later head reads N1's carry inputs, or records why N1 is asked again (design-pr-review-split §3.5).
-  const pr = evidencePull(input.evidence, profile);
+  const pr = evidencePull(input.evidence, profile, input.request);
   const a = pr === undefined ? undefined : analyze(input.evidence, profile, pr);
   if (pr === undefined || a === undefined || a.state !== "ready") return inconclusive("the pull request has not been read");
   const read = ledgerRead(input.evidence);
@@ -241,7 +241,7 @@ type QaStart = { ctx: QaContext; pr: PullRequest } | ValidationResult;
 
 /** The Questions and Answers stages' context, or why the requirement cannot be judged yet. */
 function qaStart(input: ValidationInput, profile: Profile): QaStart {
-  const pr = evidencePull(input.evidence, profile);
+  const pr = evidencePull(input.evidence, profile, input.request);
   if (pr === undefined) return inconclusive("the pull request has not been read");
   const c = qaContext(input.evidence, profile, pr);
   if (c.state === "pending") return inconclusive(c.reason);

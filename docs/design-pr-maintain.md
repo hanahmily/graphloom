@@ -697,16 +697,28 @@ a pull request about to merge). Under `all`:
   and the Approve validator share. By default (`scope: "approved"`) an update is not gated (it ran
   because the pull request was about to merge) and a push is.
 
-#### 13.4.1 A pending review pauses the branch work (0.14.0)
+#### 13.4.1 A pending review pauses the branch work (0.14.0; off by default since 0.16.0)
 
 The review loops are started by the maintainer's labels `gl:intake-review` and `gl:code-review`, and a review run removes its
-trigger label only after posting (`stageLabels.consume`). A pull request carrying one of them therefore has a review queued
-or running on its current head, and a new head made now (GitHub's update, or a changelog merge pushed by Integrate) would
-supersede that review: found on #1596 and #1604 (2026-12-28), whose queued reviews ended superseded by this graph's own base merges.
+trigger label only after posting (`stageLabels.consume`). Until pr-review 1.7.0 and pr-intake-review 0.17.0 a review followed the
+pull request's head: a new head made while one was queued (GitHub's update, or a changelog merge pushed by Integrate) superseded
+that review, found on #1596 and #1604 (2026-12-28), whose queued reviews ended superseded by this graph's own base merges. 0.14.0
+answered with a pause: a pull request that carries a label of `update.skipWhileLabels` gets **no branch update and no changelog
+merge**; a label match is case-insensitive.
 
-So a pull request that carries a label of `update.skipWhileLabels` gets **no branch update and no changelog merge**. The default is
-`["gl:intake-review", "gl:code-review"]` (the review kit has no list of its own: its `stageLabels` is a switch, so this option is the
-list); `[]` turns the pause off; a label match is case-insensitive.
+**Since 0.16.0 the default is `[]`: no pause, and no lock between the loops** (decided 2026-12-28, #536). The reasons:
+
+- A lock between two loops is the wrong direction. The pause kept a branch behind its base for as long as its review waited in the
+  queue, which can be days, and each loop's own pace then depended on the other's backlog.
+- It is no longer needed. A review pins the commit it started on and finishes it, whatever happens to the head
+  ([triage loop §6.2](design-pr-triage-loop.md#62-a-review-pins-the-commit-it-started-on)): a base merge before Fetch, mid-run or
+  before Publish leaves the review of the pinned commit intact (published with the line that the pull request's own diff did not
+  change), and an author's push before Publish gets one catch-up over the delta. A review of a commit that is no longer the head
+  still carries real information.
+- The option stays, for an operator who wants the pause anyway: list the labels (`["gl:intake-review", "gl:code-review"]` is the
+  0.14.0 default); `[]`, or leaving it out, is no pause.
+
+With labels listed, the pause behaves as 0.14.0 built it:
 
 - **Listing (§13.6).** A behind pull request whose only branch work is the update is skipped with
   `not updated: a review is pending (gl:code-review); updated after it posts`, and is listed again by the next tick once the label is
@@ -1058,6 +1070,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
 | 0.12.2 (built) | The run's own pull request snapshot is Inspect's read only: Route's (and Merge's) read again no longer takes its place. Route's read, made after GitHub had computed the merge state as `behind`, turned Describe's route from Approve to Update, and the graph asked for the Update node from a tail Route, an edge it does not declare (apache/skywalking-banyandb #1564 blocked) |
 | 0.14.0 (built) | `update.skipWhileLabels` (§13.4.1): no branch update and no changelog merge for a pull request carrying a review trigger label (default `gl:intake-review`, `gl:code-review`; `[]` is off): a pending review is not superseded by the maintenance loop's own base merge. Listing skips it with `not updated: a review is pending (<label>); updated after it posts`; Describe routes `update` and `integrate` to `approve`; hold and Merge are unchanged. Kit change: the superseded reason of the review graphs names the old and new head and the new head's subject |
+| 0.16.0 (built) | `update.skipWhileLabels` defaults to `[]` (§13.4.1): no lock between the loops. A review pins the commit it started on and finishes it ([triage loop §6.2](design-pr-triage-loop.md#62-a-review-pins-the-commit-it-started-on)), so the branch update and the changelog merge no longer wait for a queued review; the option stays for an operator who wants the pause. Carries the review kit change of pr-review 1.7.0 |
 | 0.15.0 (built) | Re-review (§16): with `route.reReview.enabled` (default off; `dryRun` first), the contributor loop lists a pull request GraphLoom's review left open items on once the author committed, CI is green and `quietMinutes` passed (`…@<head12>-rereview-<reviewedHead12>[-live]`); the run's Re-review node (edge `describe → rereview`) checks the gates again, asks a read-only judge per item (addressed, answered, not addressed), and with every item answered moves the pull request to `gl:code-review` with one guarded `transition-stage-label`. An open necessity question `N1` waits for the maintainer. Loop reads `list-pull-reviews` and `list-pull-commits`. No kit change |
 | 0.14.1 (built) | Carries the review kit change of pr-review 1.6.0 ([PR review §6.13](design-pr-review-graph.md#613-written-for-a-newcomer)); pr-maintain's own graph is unchanged |
 | 0.13.4 (built) | Carries the review kit change of pr-review 1.5.3 (a review superseded before Fetch ends as a successful no-op); pr-maintain does not run a review Fetch, so its behaviour is unchanged |
@@ -1492,8 +1505,8 @@ reason starts `not asked for:` and names the gate.
 
 1. **The pull request again.** It must be open and at the head the run judged; otherwise the
    outcome is `superseded`. A draft waits. On stage labels:
-   - a pending review (a label of `update.skipWhileLabels`, §13.4.1) waits, because that review
-     re-reviews the head itself;
+   - a pending review (a review trigger, `gl:intake-review` or `gl:code-review`, or a label of `update.skipWhileLabels`, §13.4.1) waits,
+     because that review re-reviews the head itself;
    - more than one stage label waits;
    - one that is not `gl:awaiting-author` waits.
 
@@ -1582,9 +1595,9 @@ to `gl:code-review`, bound to the head (`expectedHead`), with idempotency key
 - `moved` (someone else changed the stage labels) ends `route-moved`, and nothing is written;
 - anything else stops the run with `stage label cannot be moved` (retryable).
 
-Once the label is on, `update.skipWhileLabels` (§13.4.1) pauses the branch update until the review
-posts and consumes the label, so this graph's own base merge does not supersede the re-review it
-asked for.
+Once the label is on, a branch update of this graph moves the head, and the re-review it asked for finishes its pinned commit all the
+same ([triage loop §6.2](design-pr-triage-loop.md#62-a-review-pins-the-commit-it-started-on)). An operator who wants the update to wait
+lists the labels in `update.skipWhileLabels` (§13.4.1).
 
 **The loop.** A round of the loop hook sees only the previous round's results (core loop design
 §14.4).

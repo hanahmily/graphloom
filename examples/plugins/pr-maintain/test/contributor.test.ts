@@ -419,7 +419,19 @@ describe("update.scope: all (docs/design-pr-maintain.md §13.4)", () => {
     expect(describing([...base, ...review("approved", OLD)], pull({ ...set, mergeableState: "clean" }), parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, merge: { enabled: true }, update: { scope: "all" } })))).toMatchObject({ kind: "done", route: "approve", approval: { inForce: true } });
   });
 
-  describe("a pending review pauses the branch work (docs/design-pr-maintain.md §13.4.1)", () => {
+  describe("a pending review pauses the branch work only when the profile names the labels (docs/design-pr-maintain.md §13.4.1)", () => {
+    const WATCH = ["gl:intake-review", "gl:code-review"];
+    const fixed = fixProfile({ changelog: { path: "CHANGES.md", rule: "first-release-section-entry" } });
+    const all = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { scope: "all", skipWhileLabels: WATCH } }, fixed));
+    const approvedOnly = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { skipWhileLabels: WATCH } }, fixed));
+    const defaults = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { scope: "all" } }, fixed));
+
+    it.each(["gl:code-review", "gl:intake-review"])("by default (0.16.0) updates a behind pull request carrying %s: no lock between the loops, the review pins its own commit", (label) => {
+      const labelled = { ...set, labels: ["bug", label] };
+      expect(describing([...base, ...reviewsOf()], pull(labelled), defaults)).toMatchObject({ kind: "done", route: "update" });
+      expect(describing([...touching, ...reviewsOf()], pull({ ...dirty, labels: ["bug", label] }), defaults)).toMatchObject({ kind: "done", route: "integrate" });
+    });
+
     const REASON = (label: string) => `not updated: a review is pending (${label}); updated after it posts`;
     const dirty = { ...set, mergeable: false, mergeableState: "dirty", headRepository: "acme/widget" };
     const touching = [...base.slice(0, 1), ...files(["server/widget.go", "CHANGES.md"])];
@@ -442,7 +454,7 @@ describe("update.scope: all (docs/design-pr-maintain.md §13.4)", () => {
     });
 
     it("leaves Merge as it is: a clean pull request approved on its head still goes to Merge with the label", () => {
-      const merging = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, merge: { enabled: true }, update: { scope: "all" } }));
+      const merging = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, merge: { enabled: true }, update: { scope: "all", skipWhileLabels: WATCH } }));
       const clean = { ...set, labels: ["bug", "gl:code-review"], mergeableState: "clean" };
       expect(describing([...base, ...review("approved")], pull(clean), merging)).toMatchObject({ kind: "done", route: "merge" });
       expect(describing([...base, ...review("approved", OLD)], pull(clean), merging)).toMatchObject({ kind: "done", route: "approve" });

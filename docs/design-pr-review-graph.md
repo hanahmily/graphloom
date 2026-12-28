@@ -2407,8 +2407,21 @@ in [its §9](design-pr-intake-review.md#9-publish-and-the-runs-result). There is
 approval to wait for: the run decides, posts, and ends. It posts **one** review through the generic
 `graphloom.github/create-pull-review` executor (`executors/github/src/executors.ts`),
 whose `github` credential the runner binds ([§3.3](#33-credentials)); the plugin
-names the executor and passes bytes, never a token. `commitId` is the pinned
-head and the event is always `COMMENT`.
+names the executor and passes bytes, never a token. `commitId` is the commit the review covers (the
+pinned one, or the head a catch-up reached, below) and the event is always `COMMENT`.
+
+**The head check and the catch-up (1.7.0).** A review pins the commit it started on and finishes it
+([triage loop §6.2](design-pr-triage-loop.md#62-a-review-pins-the-commit-it-started-on)): Fetch takes the pinned commit by the
+request's hash, reads the pull request's own diff from the Git objects when GitHub's list describes a later head (kit
+`localdiff.ts`), and reads title, body and commits once. Publish's first step reads where the head stands, once. Unmoved, or moved
+with the pull request's own diff unchanged (`samechange.ts`, fail closed): the review is posted on the pinned commit, with
+`Reviewed at <pinned12>; the head has since moved to <head12> (no change to the pull request's own diff).` under the verdict when it moved.
+The author changed the diff: one catch-up (kit `catchup.ts`), a read-only job of the correctness reviewer's harness over only
+the files whose own diff differs at the new head (base merges taken out), with the three aspects as its focus; it returns new items on
+lines the delta added (`catchup-v1`, at most ten, filtered by code), which the review lists under the verdict, counts as open and
+does not record in the ledger; the review is posted on the new head (`Reviewed at <pinned12>, caught up to <head12>.`, its marker and
+idempotency key the new head's), with an inline comment kept inline only when its file is outside the delta and its line holds the same
+text there. A head that moves again during the catch-up is said, not followed. The write grant is checked before the job is dispatched.
 
 1. **What it posts** (`src/publish.ts`, from the records, not from a model):
    - round 2's postable findings: the draft's comments that are findings, and
@@ -3679,6 +3692,7 @@ graph over time.
   validators now read the pull request Fetch pinned (Publish-stage reads are skipped, as `snapshotState`
   already did). pr-intake-review 0.15.4, issue-fix 0.38.2 and pr-maintain 0.13.3 carry the kit change.
 - **1.5.3:** A review superseded before Fetch is a successful no-op ([intake review 0.15.5](design-pr-intake-review.md)): Fetch is terminal (explicit chain edges), its validators accept a head that moved before it was read, and the graph stops `complete` with the outcome `superseded`, nothing read or posted. Before, the stop came from an unaccepted Fetch and the run landed `blocked`. The reason no longer assumes an author's push (found on #1596 and #1604, whose heads moved by the maintenance loop's own base merge): it names the old and new head and the new head's subject, read from what the refresh already listed. The manifest states `sdkProtocol: 2` (a declared topology, [graph topology §11.2](design-graph-topology.md)): a run started on an earlier version cannot move to this one with `--update-plugin` and finishes where it is. issue-fix 0.40.1 and pr-maintain 0.14.0 carry the kit change.
+- **1.7.0:** A review pins the commit it started on ([triage loop §6.2](design-pr-triage-loop.md#62-a-review-pins-the-commit-it-started-on), #536). Fetch no longer follows the head: it takes the request's commit (a force-pushed away commit that cannot be fetched is still the `superseded` no-op), reads the pull request's own diff from the Git objects when the head moved, and the validators take the pinned head from the request. One head check at the last step before Publish replaces the check after the post: a base merge is published as it is with a line saying so, an author's change to the pull request's own diff gets one catch-up over the delta (§8.5) and one review on the new head, a second move is said, not followed. The review is posted with `commit_id` of the commit it covers. New result contract `catchup-v1`; no node, edge or outcome changes. pr-intake-review 0.17.0, issue-fix 0.41.3 and pr-maintain 0.16.0 carry the kit change.
 - **1.6.0:** Written for a newcomer ([§6.13](#613-written-for-a-newcomer)): the reporter's `terms` (required; code repair fills the maintainer's glossary terms), the problem-first purpose, the worked example with real values, short sentences and plain `readFirst` lines, checked by `newcomerProblems`; the profile keys `report.glossary` and `design.paths` ([intake review 0.16.0](design-pr-intake-review.md)); the newcomer rules are in the briefing, diagram, answerer and necessity prompts. pr-review's own graph is unchanged otherwise; its rehearsal replies were rewritten in plain short sentences. issue-fix 0.40.2 and pr-maintain 0.14.1 carry the kit change.
 - **1.5.1:** A head that moved only by a merge of the base is the same change ([triage loop §6.1](design-pr-triage-loop.md#61-a-head-that-moved-only-by-a-merge-of-the-base-is-the-same-change)): the run that consumes its trigger label reads the pull request's head after the review is posted and, when it moved, its files at the new head; if their added and removed lines equal the reviewed head's (kit `samechange.ts`, fail closed) the label write is bound to the new head, otherwise it stays bound to the reviewed one and finds it stale. Kit change plus the consume step of pr-review (pr-intake-review 0.15.3, issue-fix 0.37.16, pr-maintain 0.12.3 vendor the kit).
 - **1.4.1:** The shipped `banyandb` profile follows the repository as of 2026-12-23: `metrics.sandbox.go.image` is `golang:1.27.5` (go.mod needs 1.27.5), pinned by digest, and the `external` section routes `go.mod`, `go.sum`, any `package.json` and any `Dockerfile*` (the UI and Docker files moved under `canopy/`, `mcp/`, `fodc/` and `banyand/`). The build tags and ginkgo label filter still match the repository's CI.

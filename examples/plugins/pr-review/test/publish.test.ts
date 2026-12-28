@@ -179,7 +179,7 @@ describe("a run posts round 2 once and records it in the review section", () => 
   });
 
   it("reads the reviews before posting, posts, reads the comments back, then records the ids in the ledger", () => {
-    expect(publishJobs(sim)).toEqual(["graphloom.github/get-viewer", "graphloom.github/list-pull-reviews", "graphloom.github/create-pull-review", "graphloom.github/list-pull-review-comments", "publish-patch-p1", "ledger-published"]);
+    expect(publishJobs(sim)).toEqual(["graphloom.github/get-pull", "graphloom.github/get-viewer", "graphloom.github/list-pull-reviews", "graphloom.github/create-pull-review", "graphloom.github/list-pull-review-comments", "publish-patch-p1", "ledger-published"]);
     for (const j of sim.jobs.filter((x) => x.stageId === "publish" && x.executor !== undefined && x.executor.id !== "graphloom.github/create-pull-review")) expect(j.readOnly).toBe(true);
     const write = sim.jobs.find((j) => j.executor?.id === "graphloom.github/create-pull-review")!;
     expect(write).toMatchObject({ effect: "write", purpose: "diagnostic" });
@@ -202,7 +202,7 @@ describe("a run posts round 2 once and records it in the review section", () => 
     const without = evidence.filter((e) => (e.payload as { command?: { id?: string } } | undefined)?.command?.id !== "ledger-published");
     expect(publishFlow(without, p.plan, p.draft, pull).state).toBe("ledger");
     expect(reviewPublished.evaluate({ requirementId: "review-published", statement: "", evidence: without, candidateDigest: "d1", config: BANYANDB })).toMatchObject({ status: "inconclusive" });
-    expect(reviewPublished.evaluate({ requirementId: "review-published", statement: "", evidence, candidateDigest: "d1", config: BANYANDB })).toMatchObject({ status: "passed", reason: expect.stringMatching(/one COMMENT review \(\d+, created\) at head 0123456789ab: Changes requested: 1 open \(1 open finding\(s\); round 1 not run\)/) });
+    expect(reviewPublished.evaluate({ requirementId: "review-published", statement: "", evidence, candidateDigest: "d1", config: BANYANDB })).toMatchObject({ status: "passed", reason: expect.stringMatching(/one COMMENT review \(\d+, created\) at commit 0123456789ab: Changes requested: 1 open \(1 open finding\(s\); round 1 not run\)/) });
   });
 
   it("records each finding's final priority in the ledger, none for a withdrawn one, and fails a ledger patch that records another (design §9.1)", () => {
@@ -239,7 +239,7 @@ describe("publishing is idempotent across retries and runs: the reviews are read
     expect(sim.github.creates).toEqual([]);
     expect(stopOf(sim)).toMatchObject({ reason: "complete" });
     expect(ledgerPatchOf(sim).reviewId).toBe(99);
-    expect(publishJobs(sim)).toEqual(["graphloom.github/get-viewer", "graphloom.github/list-pull-reviews", "graphloom.github/list-pull-review-comments", "publish-patch-p1", "ledger-published"]);
+    expect(publishJobs(sim)).toEqual(["graphloom.github/get-pull", "graphloom.github/get-viewer", "graphloom.github/list-pull-reviews", "graphloom.github/list-pull-review-comments", "publish-patch-p1", "ledger-published"]);
   });
 
   it("posts when the review there is of another head, carries no marker of this graph, or is the intake review's", () => {
