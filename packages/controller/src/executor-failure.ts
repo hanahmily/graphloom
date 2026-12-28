@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { EvidenceRecord, ExecutorPin } from "@graphloom/sdk";
+import type { EvidenceOrigin, EvidenceRecord, ExecutorPin } from "@graphloom/sdk";
 import { newEvidenceRef, type EvidenceProducer } from "./admit.js";
 import type { DurableRunState } from "./state.js";
 
@@ -15,6 +15,8 @@ export function boundedRetryAfter(ms: number | undefined): number | undefined {
 
 export interface ExecutorFailure {
   producer: EvidenceProducer;
+  /** Who dispatched the failed job (see `EvidenceRecord.origin`). */
+  origin?: EvidenceOrigin | undefined;
   stageId: string;
   attempt: number;
   executor: ExecutorPin | undefined;
@@ -42,6 +44,7 @@ export function recordExecutorFailure(state: DurableRunState, failure: ExecutorF
     ref: newEvidenceRef(state),
     kind: "other",
     generation: state.generation,
+    ...(failure.origin !== undefined ? { origin: failure.origin } : {}),
     payload: {
       executorFailure: {
         operationId: failure.producer.operationId,

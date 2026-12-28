@@ -83,6 +83,8 @@ export type {
   EntryOffer,
   EnvironmentCommand,
   EnvironmentDeclaration,
+  EvidenceOrigin,
+  EvidenceOriginBy,
   EvidenceRecord,
   ExternalizedPart,
   EvidenceRef,
@@ -250,6 +252,7 @@ export {
   validateTaskPlan,
 } from "./task-plan.js";
 
+export { evidenceOriginOf, graphEvidence, isGraphOwn } from "./evidence-origin.js";
 export { executorFailureOf, failuresSinceResume, isStaleFailure, type ExecutorFailureEvidence } from "./resume.js";
 
 export { createScriptedGraph, type ScriptedAdvance, type ScriptedGraphOptions } from "./scripted.js";

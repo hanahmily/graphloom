@@ -304,7 +304,7 @@ export async function recordConversation(stateDir: string, capture: Conversation
       await saveRunState({
         ...state,
         agentSessions: [...records, record],
-        evidence: [...state.evidence, { ref: evidenceRef, kind: "other", generation: state.generation, payload }],
+        evidence: [...state.evidence, { ref: evidenceRef, kind: "other", generation: state.generation, origin: { by: "operator", dispatchKey: "operator" }, payload }],
         stateRevision: state.stateRevision + 1,
       });
     } catch (err) {

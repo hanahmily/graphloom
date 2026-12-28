@@ -439,6 +439,27 @@ export interface ExternalizedPart {
   bytes: number;
 }
 
+/** Who caused an evidence record: the graph, the supervisor's recovery, or an operator. */
+export type EvidenceOriginBy = "graph" | "supervisor" | "operator";
+
+/**
+ * The origin of an evidence record, a generic fact the controller knows from
+ * the decision that dispatched the job: `graph` (a graph decision), `supervisor`
+ * (a work dispatch, check or recheck made in recovery, or a recheck the
+ * supervisor requested) or `operator` (an answer, a decline, an approval, an
+ * operator conversation, or a recheck `resume --recheck` requested). The
+ * controller never reads what a plugin means by a job.
+ */
+export interface EvidenceOrigin {
+  by: EvidenceOriginBy;
+  /**
+   * The dispatch key of the job that produced the record (`jobId`, or
+   * `purpose:executorId`), the same key `AgentSessionView.dispatchKey` carries.
+   * Absent for a record no job produced.
+   */
+  dispatchKey?: string;
+}
+
 export interface EvidenceRecord {
   ref: EvidenceRef;
   kind: "file" | "command" | "workspace" | "review" | "other";
@@ -446,6 +467,12 @@ export interface EvidenceRecord {
   payload?: unknown;
   /** Large payload parts stored outside the record; each is `null` in `payload` at its path. Absent when the payload is inline. */
   externalized?: ExternalizedPart[];
+  /**
+   * Who dispatched the job that produced this record. Absent on a record kept
+   * before it existed and on controller bookkeeping no job or operator
+   * decision produced: read an absent origin as unknown, not as the graph's.
+   */
+  origin?: EvidenceOrigin;
   /** Controller generation that produced this evidence: producer metadata and a version-transition/crash-recovery fence, not a freshness boundary. */
   generation?: number;
   /**

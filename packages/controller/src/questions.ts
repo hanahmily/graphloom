@@ -20,7 +20,7 @@
  */
 import { MAX_ANSWER_CHARS, MAX_CASE_ANSWERS, MAX_CASE_TEXT, QUESTION_ID, clipSentences, emptyCaseFile, type GraphAction } from "@graphloom/sdk";
 import { randomUUID } from "node:crypto";
-import { newEvidenceRef } from "./admit.js";
+import { OPERATOR_ORIGIN, newEvidenceRef } from "./admit.js";
 import { MAX_APPROVAL_REASON } from "./approvals.js";
 import type { Inadmissible } from "./inadmissible.js";
 import { noteOutcome } from "./settlement.js";
@@ -306,7 +306,7 @@ function withEvidence(state: DurableRunState, payload: OperatorAnswerPayload): {
     ref,
     state: {
       ...state,
-      evidence: [...state.evidence, { ref, kind: "other", generation: state.generation, payload }],
+      evidence: [...state.evidence, { ref, kind: "other", generation: state.generation, origin: OPERATOR_ORIGIN, payload }],
       stateRevision: state.stateRevision + 1,
     },
   };

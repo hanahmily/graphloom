@@ -1684,6 +1684,41 @@ a JavaScript mutex alone cannot serialize CLI processes. Immutable artifacts are
 addressed by digest. Journaling must reconcile process outcomes rather than blindly
 replay a dispatched effect after a crash.
 
+### Evidence origin
+
+Two authors write into a run's evidence: the graph's own jobs, and the supervisor's
+work, checks and rechecks in recovery. Their records can have the same shape (a
+supervisor's work job may return the implementer's decision-record contract), so a
+plugin reader that matches by shape takes one for the other. The controller knows
+which decision dispatched each job and stamps it on the record as a generic fact,
+`EvidenceRecord.origin: { by, dispatchKey? }`:
+
+- `graph`: a graph decision dispatched the job (normal mode, or a batch).
+- `supervisor`: the job was dispatched in recovery (a work dispatch, a check, a
+  diagnostic), or is a recheck the supervisor requested (`validate` with `rerun`).
+- `operator`: an operator's own decision produced the record (an answer or decline,
+  an approval, an operator conversation), or the job is a recheck the operator
+  requested (`resume --recheck`). An operator's answer does not dispatch a job: the
+  jobs that follow it are the graph's or the supervisor's by the mode they run in.
+
+`dispatchKey` is the job's (`jobId`, or `purpose:executorId`), the same value
+`AgentSessionView.dispatchKey` carries; it is absent where no job produced the
+record. The controller stamps job results and the job-failure record; its own
+bookkeeping records (the environment preflight, executor updates, base refreshes,
+stop text) carry none. A state from before origins existed has no origin on any
+record: a reader treats a missing origin as unknown and does what it did before.
+The origin is data the controller does not interpret and never learns a plugin's
+meaning for a key.
+
+The SDK offers `evidenceOriginOf(record)` (`graph`, `supervisor`, `operator` or
+`unknown`), `isGraphOwn(record)` (true only for a known graph origin) and
+`graphEvidence(records, { unknown })` (the graph's own jobs' records; records without
+an origin are kept by default, `unknown: "drop"` removes them), so no plugin derives
+the author from session records. What a plugin does with supervisor output is its own
+decision: ignore it, or ask its own job to restate (issue-fix tells the implementer's
+decision record from recovery work by this origin, falling back to the session key
+for an old state).
+
 ### Evidence storage
 
 A large run's evidence is mostly content: file reads, search output, every version

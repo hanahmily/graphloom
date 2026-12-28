@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { AgentSessionView, EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
+import { evidenceOriginOf, isGraphOwn, type AgentSessionView, type EvidenceRecord, type ValidationInput, type ValidationResult, type Validator } from "@graphloom/sdk";
 import { ARBITRATE_STAGE, COMMAND, FIX_STAGE, IMPLEMENTER_JOB, REVIEW_STAGE } from "./constants.js";
 import { decisionProblems, outOfScope, parseDecisionRecord, type DecisionRecord } from "./decision-record.js";
 import {
@@ -81,13 +81,15 @@ export const hasContractBoundWork = (evidence: EvidenceRecord[]): boolean =>
   agentRuns(evidence, FIX_STAGE, "work").some((r) => r.record.resultSchema !== undefined);
 
 /**
- * Whether a Fix work run answered as the implementer. The controller keys each agent session by its dispatch: the
- * implementer's jobs by their `jobId` (`implementer`), a supervisor's work job by `work:<executor>`, whatever result
- * contract it was given (the live run hub-a48bc99c: the supervisor's jobs carried decision-record-v2 too). A run the
- * view lists no session for (a view from before sessions were kept) is the implementer's when it was held to a result
- * contract, as before.
+ * Whether a Fix work run answered as the implementer: the graph's own `implementer` job, not a supervisor's work job,
+ * whatever result contract the supervisor's was given (the live run hub-a48bc99c: the supervisor's jobs carried
+ * decision-record-v2 too). The controller stamps each record with its producer's origin (`EvidenceRecord.origin`, since
+ * 0.41.3): the graph's own dispatch key must be `implementer`. A record without one (a state from before) is told by
+ * the controller's session key, `implementer` against `work:<executor>`; a run the view lists no session for (a view
+ * from before sessions were kept) is the implementer's when it was held to a result contract, as before.
  */
 export function answeredAsImplementer(run: AgentRun, sessions: readonly AgentSessionView[] | undefined): boolean {
+  if (evidenceOriginOf(run.record) !== "unknown") return isGraphOwn(run.record) && run.record.origin?.dispatchKey === IMPLEMENTER_JOB;
   const session = sessions?.find((s) => s.operationId === run.producer.operationId);
   return session !== undefined ? session.dispatchKey === IMPLEMENTER_JOB : run.record.resultSchema !== undefined;
 }
@@ -110,7 +112,11 @@ function latestRecordRun(evidence: EvidenceRecord[]): AgentRun | undefined {
   return [...agentRuns(evidence, FIX_STAGE, "work")].reverse().find((r) => "record" in parseDecisionRecord(r.output));
 }
 
-/** The latest valid decision record from any work run, however later runs answered: what later stages may rely on. */
+/**
+ * The latest valid decision record from any work run, however later runs answered: what later stages may rely on.
+ * A supervisor's record of the change counts on purpose (the commit message, the review's background and the resolver
+ * describe the change as it stands); `answeredAsImplementer` is what asks whether the implementer itself gave it.
+ */
 export function latestImplementerRecord(evidence: EvidenceRecord[]): DecisionRecord | undefined {
   for (const run of [...agentRuns(evidence, FIX_STAGE, "work")].reverse()) {
     const parsed = parseDecisionRecord(run.output);
