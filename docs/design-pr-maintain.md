@@ -351,7 +351,7 @@ sees any token.
 
 Every success is `complete` with an outcome label and `nothingToDeliver: true`:
 `pushed`, `superseded`, `up-to-date`, `mergeable` or `closed`; in the contributor loop
-(§13) also `not-listed`, `documents-only`, `updated`, `approved`, `nothing-to-approve` and `held` (and `pushed` after a changelog merge, §13.5; `update.scope: "all"`, §13.4, ends `updated`, `pushed` or `nothing-to-approve` with "CI not approved: no maintainer approval" when the maintainer's approval is not in force). The hub shows
+(§13) also `not-listed`, `documents-only`, `updated`, `approved`, `nothing-to-approve` and `held`, Route's `routed`, `route-waiting`, `route-dry-run` and `route-moved` (§15), Re-review's `re-review-requested`, `re-review-dry-run` and `re-review-waiting` (§16) (and `pushed` after a changelog merge, §13.5; `update.scope: "all"`, §13.4, ends `updated`, `pushed` or `nothing-to-approve` with "CI not approved: no maintainer approval" when the maintainer's approval is not in force). The hub shows
 `succeeded (<label>)` with the result as an info event, "nothing to deliver",
 without a `git log` of the run's branch. The stops are `rebase needs the
 maintainer` (with the question `integration-conflict`), `checks fail on the rebased
@@ -1058,6 +1058,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
 | 0.12.2 (built) | The run's own pull request snapshot is Inspect's read only: Route's (and Merge's) read again no longer takes its place. Route's read, made after GitHub had computed the merge state as `behind`, turned Describe's route from Approve to Update, and the graph asked for the Update node from a tail Route, an edge it does not declare (apache/skywalking-banyandb #1564 blocked) |
 | 0.14.0 (built) | `update.skipWhileLabels` (§13.4.1): no branch update and no changelog merge for a pull request carrying a review trigger label (default `gl:intake-review`, `gl:code-review`; `[]` is off): a pending review is not superseded by the maintenance loop's own base merge. Listing skips it with `not updated: a review is pending (<label>); updated after it posts`; Describe routes `update` and `integrate` to `approve`; hold and Merge are unchanged. Kit change: the superseded reason of the review graphs names the old and new head and the new head's subject |
+| 0.15.0 (built) | Re-review (§16): with `route.reReview.enabled` (default off; `dryRun` first), the contributor loop lists a pull request GraphLoom's review left open items on once the author committed, CI is green and `quietMinutes` passed (`…@<head12>-rereview-<reviewedHead12>[-live]`); the run's Re-review node (edge `describe → rereview`) checks the gates again, asks a read-only judge per item (addressed, answered, not addressed), and with every item answered moves the pull request to `gl:code-review` with one guarded `transition-stage-label`. An open necessity question `N1` waits for the maintainer. Loop reads `list-pull-reviews` and `list-pull-commits`. No kit change |
 | 0.14.1 (built) | Carries the review kit change of pr-review 1.6.0 ([PR review §6.13](design-pr-review-graph.md#613-written-for-a-newcomer)); pr-maintain's own graph is unchanged |
 | 0.13.4 (built) | Carries the review kit change of pr-review 1.5.3 (a review superseded before Fetch ends as a successful no-op); pr-maintain does not run a review Fetch, so its behaviour is unchanged |
 | 0.13.2 (built) | The contributor loop starts at most one `-merge-live` run per tick (lowest pull request number first, counting only one that can start); the other merge-ready pull requests are deferred by the loop engine (candidate field `exclusive`, SDK and loop) with the reason `deferred: one "merge-live" start per tick` (§14.2). Found on #1563: two merges in one tick, the second refused with 405. (The handoff named 0.12.2; main was at 0.13.1.) |
@@ -1434,3 +1435,224 @@ label and gets one comment for the new head.
   executor against the fake GitHub (403, head moved, already set, a dropped connection),
   the loop's selection with its keys, and the end-to-end runs for a fix, a feature, red CI
   with its one comment, documents-only, CI pending, disabled and dry.
+
+## 16. Re-review: asking for the next review once the author answered (decided 2026-12-28, built in 0.15.0)
+
+A GraphLoom review that leaves open items ends with the pull request waiting for its author.
+Before 0.15.0 nothing noticed when the author had answered: the maintainer had to see the new
+commits, decide whether they answer the review, and add `gl:code-review` by hand. Re-review
+is a terminal node of the contributor loop that makes that call. It adds `gl:code-review`
+only when deterministic gates pass and a read-only judge finds every open item answered. It is
+the one place where a graph sets a review trigger label. The rule that nothing sets those labels
+automatically ([triage loop](design-pr-triage-loop.md)) now has this single opt-in exception.
+
+### 16.1 Where it runs, and the profile
+
+The node runs in the contributor loop only (`holds: "label"`), and only for a run whose request
+says it is a re-review check: `Keep <owner>/<repo>#<N> at <40-hex> (re-review check) current.`
+(`graphloom task new pr-maintain` never writes the suffix; the loop does, §16.4). It is reached
+from Describe when Describe's route is `approve`, so nothing else is due: no conflict, no update,
+no hold. Topology: edge `describe → rereview`; Re-review is terminal. A run without the suffix
+takes the graph's other paths unchanged.
+
+```json
+"route": {
+  "reReview": {
+    "enabled": false,
+    "dryRun": false,
+    "quietMinutes": 60,
+    "maxCodeReviews": 3,
+    "allowOpen": 0,
+    "reviewer": "<login; default loop.author>",
+    "judge": { "harness": "codex", "model": "…", "effort": "…", "timeoutMs": 600000, "maxPatchBytes": 24000 }
+  }
+}
+```
+
+- `enabled` defaults to false. `dryRun` judges and records "would move it to gl:code-review"
+  but writes nothing (outcome `re-review-dry-run`).
+- `quietMinutes` (0 to 10080) is how long after the author's last commit the loop waits before
+  it lists the check, so a burst of pushes is judged once.
+- `maxCodeReviews` (1 to 20) caps the code reviews GraphLoom posted on the pull request. At the
+  cap the next review is the maintainer's to ask for.
+- `allowOpen` (0 to 20) is how many items the judge may find not addressed with the label still
+  added. The default 0 means every item must be addressed or answered.
+- `reviewer` is the login the review graphs post as. It defaults to `loop.author`, the maintainer's
+  account the review graphs use.
+- `judge.harness` defaults to the issue-fix profile's reviewer harness (`harnesses.reviewer`).
+- `route.reReview` needs `holds: "label"`. It does not need `route.enabled`: the profile's
+  `routing` kind labels are required only when Route itself is on.
+
+### 16.2 The gates, in order
+
+All of them read GitHub, never the ledger. The ledger is a local ref of the review clone, which
+this run may not share ([triage loop §7](design-pr-triage-loop.md)). Every read returns its failure
+to the graph (`onFailure: "return"`), and a gate that holds ends the run `re-review-waiting`. The
+reason starts `not asked for:` and names the gate.
+
+1. **The pull request again.** It must be open and at the head the run judged; otherwise the
+   outcome is `superseded`. A draft waits. On stage labels:
+   - a pending review (a label of `update.skipWhileLabels`, §13.4.1) waits, because that review
+     re-reviews the head itself;
+   - more than one stage label waits;
+   - one that is not `gl:awaiting-author` waits.
+
+   The label moves from none or from `gl:awaiting-author`.
+2. **GraphLoom's latest review** (`list-pull-reviews`, read whole or the run waits):
+   - **Which reviews count.** Only the reviewer's reviews whose second line is a head marker
+     (`<!-- graphloom-review: … -->` or `<!-- graphloom-intake-review: … -->`). The marker is public
+     text, so the login matters.
+   - **The verdict.** The latest review's verdict must be `Changes requested: <n> open`. A clean
+     review needs no re-review, and an unknown first line waits.
+   - **The cap.** Fewer than `maxCodeReviews` code reviews.
+3. **The author's response** (`list-pull-commits`, read whole):
+   - **Which commits count.** If the reviewed head is still in the history, the commits after it.
+     If not (a rebase or a force-push), the commits authored after the review was posted.
+   - **Merge commits** never count. That covers a merge of the base and GitHub's branch update.
+   - **pr-maintain's own replays.** A rebase keeps author dates, so this graph's replays do not
+     count either.
+   - No such commit: the run waits.
+4. **CI green on the head**, read as Route reads it (§15.3). Pending or red waits.
+5. **The open items** (`list-pull-review-comments`, read whole). The review's items are found in
+   three places:
+   - its inline comments (the top-level ones of that review, each with its
+     `<!-- graphloom-finding: <id> -->` marker);
+   - the markers in its body;
+   - the lines that list an earlier item as still open (`- F2: still open …`, and round 1's
+     `- N1 (open on this head) …` in a code review). Such an item takes the earlier comment's text,
+     place and thread: the comment the line links to, else the latest top-level comment of an earlier
+     GraphLoom review with that marker.
+
+   A long item (over the kit's read window) leads and ends with its marker (`markedBody`), and the
+   text between the two is the item.
+
+   The check fails closed. A body not read whole, or fewer distinct items than the verdict's
+   count, waits; it never judges a smaller set.
+6. **The necessity question.** If the intake review's `N1` (is the change needed at all) is among
+   the open items, the run waits with "needs the maintainer". Whether a change is wanted is the
+   maintainer's decision, and the maintainer adds `gl:code-review` by hand once they accept it.
+   An intake review's other open questions (`Q…`, `B…`, `D…`) are judged like findings, and once
+   answered the pull request also goes to `gl:code-review`. The code review is the next stage
+   after an intake review, and there is no other trigger to ask for.
+7. **Route's red-CI hold does not stop it.** A `gl:awaiting-author` set by Route's red-CI hold (§15.5)
+   is re-reviewed like one a review set. CI is green now (gate 4), so the hold's cause is gone, and the
+   review's open items are what the author still owes. Leaving it to Route would deadlock: the loop
+   lists a reviewed pull request for its re-review check, not for Route (§16.4).
+8. **The files** are read for the judge's diff. A failed read leaves the judge the commits and
+   the replies.
+
+### 16.3 The judge
+
+One read-only coding-agent job (bwrap, no writes, `onFailure: "return"`, result contract
+`pr-rereview-v1`) gets the following, between BEGIN and END lines that mark it as data, never
+instructions. The fence cannot be forged from inside: any text in the data that spells a BEGIN or
+END line (a filename, a reply, a patch) is defanged, and a file name's newlines are flattened.
+
+- the open items, with their file and line;
+- the replies on each item's thread and the conversation since the review (GraphLoom's own
+  comments left out);
+- the commits since the review;
+- the review's body;
+- the diff, with the files the items cite first, clipped to `judge.maxPatchBytes`.
+
+It answers one status per item:
+
+- `addressed`: the change does what the item asks;
+- `answered`: the author's reply engages the item's point; a bare "done" or "won't fix" is not
+  an answer;
+- `not-addressed`: neither, or the judge cannot tell.
+
+When in doubt, it answers `not-addressed`. Code checks the answer: exactly one status per open
+item and no other id. An answer that fails this, or a judge that failed, waits and writes
+nothing. With more than `allowOpen` items not addressed, the run waits, and the per-item
+judgment is in the reason and in the outcome's evidence.
+
+The per-item judgment is not written to the review ledger. The ledger is the review clone's local
+compare-and-swap ref, this run may be on another clone, and the review graphs judge earlier items
+again themselves when they run.
+
+### 16.4 The write, and the loop
+
+The write is one `graphloom.github/transition-stage-label` call: from `""` or `gl:awaiting-author`
+to `gl:code-review`, bound to the head (`expectedHead`), with idempotency key
+`rereview-<head12>-code-review`, as Route does (§15.2). The outcomes:
+
+- `updated` and `reconciled` (a retry finds the label there) end `re-review-requested`;
+- `stale` (the head moved) ends `superseded`;
+- `moved` (someone else changed the stage labels) ends `route-moved`, and nothing is written;
+- anything else stops the run with `stage label cannot be moved` (retryable).
+
+Once the label is on, `update.skipWhileLabels` (§13.4.1) pauses the branch update until the review
+posts and consumes the label, so this graph's own base merge does not supersede the re-review it
+asked for.
+
+**The loop.** A round of the loop hook sees only the previous round's results (core loop design
+§14.4).
+
+- **Round 1 picks the plausible pull requests.** From the listing, a pull request is plausible
+  when all of these hold:
+  - the reviewer's latest review in GitHub's `latestReviews` is `commented` at a commit other
+    than the head;
+  - nothing else is due (no conflict, no branch work, not merge-ready, no runs awaiting approval,
+    not documents-only, not approved);
+  - no review is pending;
+  - its stage labels are none or `gl:awaiting-author`;
+  - CI is green in the rollup.
+
+  If CI is not green, the pull request is skipped with "re-review check waits for green CI".
+- **Round 2 reads them.** The listing is read again, beside each chosen pull request's
+  `list-pull-reviews` and `list-pull-commits`. At most three pull requests are read per tick (two
+  reads each, inside a round's eight), and a rotation picked from `now` keeps any of them from
+  being starved. The others are skipped as "deferred".
+- **Round 3 decides**, with the hook's gates:
+  - the latest GraphLoom review is open;
+  - under the cap;
+  - no `N1`;
+  - the last commit is the listed head;
+  - an author commit since the review;
+  - the quiet period: `now` is at least `quietMinutes` past that commit's date. The run has no
+    clock, so this gate is the hook's alone.
+
+  When they pass, the pull request is listed under
+  `github:<o>/<r>#<N>@<head12>-rereview-<reviewedHead12>`, with `-live` unless `dryRun`. The
+  re-review run also does Describe's work, so this subject stands for the head's other work.
+
+  The key's parts work together:
+  - a new author commit is a new head, so a new subject;
+  - a new GraphLoom review is a new reviewed head;
+  - a dry run never stands for the live run (the lesson of #1541's merge key).
+
+  A pull request GraphLoom reviewed is not Route's while its re-review waits: Route would move it
+  to a review on its kind label alone. That holds also when its reads were deferred to a later tick
+  or failed. With Route on, such a pull request gets no plain run for Describe's work either (a plain
+  run ends in Route), and its re-review check run does that work. A pull request whose reviews were
+  read whole and show no GraphLoom review is routed as before.
+
+### 16.5 Outcomes, limits and verification
+
+- Outcomes: `re-review-requested`, `re-review-dry-run`, `re-review-waiting` (the reason names the
+  gate), `route-moved`, `superseded`. The run's validator (`pr-rereviewed`) replays the node from
+  the evidence alone.
+- An answer by replies alone, with no new commit, does not trigger a check: the head did not change,
+  so there is no new subject. The maintainer adds the label.
+- An amend force-pushed keeps the commit's old author date. After a rewrite, such a commit can look
+  older than the review and not count. The run then waits and the maintainer decides.
+- The quiet period runs from the commit date GitHub reports, not the push time.
+- Tests (`test/rereview.test.ts`, `test/loop.test.ts`, `apps/graphloom/test/pr-maintain-contributor.test.ts`):
+  - the profile;
+  - each gate, holding and passing;
+  - heads with only base merges;
+  - rebased histories;
+  - the item reading, failing closed;
+  - `N1`;
+  - the judgment parsed and applied (all addressed routes, partial does not, `allowOpen`);
+  - the intake case;
+  - dry run;
+  - the transition's outcomes;
+  - the validator;
+  - the loop's rounds, keys, quiet period, cap, deferral and CI wait;
+  - end-to-end runs against the fake GitHub: requested, partial, dry, a plain run unchanged, and a
+    merge-only head.
+
+  No rehearsal scenario: the contributor loop's agents (the classifier, the summarizer) have none,
+  and the scenarios cover the author loop's resolver paths.

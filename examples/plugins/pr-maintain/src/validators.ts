@@ -10,6 +10,7 @@ import { pullSnapshot } from "./evidence.js";
 import { approvalGate, approving, describing, holding, updatedPull, updating, type ApprovePath, type HoldReason } from "./contributor.js";
 import { checking, inspection, integration, pushedPull, pushHold, pushing } from "./flow.js";
 import { routing } from "./route.js";
+import { rereviewing } from "./rereview.js";
 import { merging } from "./merge.js";
 import { loadProfile, type Profile } from "./profile.js";
 import { requestedPull, type PullRef } from "./request.js";
@@ -149,6 +150,20 @@ export const routedValidator: Validator = {
   },
 };
 
+export const rereviewedValidator: Validator = {
+  evaluate(input) {
+    const t = task(input);
+    if (!("all" in t)) return t;
+    const c = contributorPull(t);
+    if (!("pull" in c)) return c;
+    if (t.ref.reReview !== true) return failed("the task is not a re-review check: its request does not end with (re-review check)");
+    const s = rereviewing(t.all, c.pull, t.profile);
+    if (s.kind === "done") return passed(s.reason, s.refs);
+    if (s.kind === "failed") return failed(s.reason, s.refs);
+    return inconclusive(`Re-review has not finished: it still needs to ${s.kind === "job" ? s.job.summary : s.request.summary}`);
+  },
+};
+
 export const approvedValidator: Validator = {
   evaluate(input) {
     const t = task(input);
@@ -246,6 +261,8 @@ export function validatorById(id: string): Validator | undefined {
       return mergedValidator;
     case "pr-routed":
       return routedValidator;
+    case "pr-rereviewed":
+      return rereviewedValidator;
     case "pr-held":
       return heldValidator;
     default:

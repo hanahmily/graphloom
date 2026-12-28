@@ -2,20 +2,21 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 export {
-  APPROVE_STAGE, CHECK_STAGE, COMMAND, DESCRIBE_STAGE, GRAPH_ID, GRAPH_VERSION, HOLD_LABEL, HOLD_STAGE, INSPECT_STAGE, INTEGRATE_STAGE, MERGE_STAGE, OUTCOME, PUSH_STAGE, ROUTE_STAGE, STAGE_AWAITING_AUTHOR, STAGE_INTAKE_REVIEW, STAGE_LABELS, STAGE_CODE_REVIEW, REVIEW_PASSED_LABEL, UPDATE_STAGE,
-  REQUIREMENT_APPROVED, REQUIREMENT_CHECKED, REQUIREMENT_DESCRIBED, REQUIREMENT_HELD, REQUIREMENT_INSPECTED, REQUIREMENT_INTEGRATED, REQUIREMENT_MERGED, REQUIREMENT_PUSHED, REQUIREMENT_UPDATED,
+  APPROVE_STAGE, CHECK_STAGE, COMMAND, DESCRIBE_STAGE, GRAPH_ID, GRAPH_VERSION, HOLD_LABEL, HOLD_STAGE, INSPECT_STAGE, INTEGRATE_STAGE, MERGE_STAGE, OUTCOME, PUSH_STAGE, REREVIEW_STAGE, ROUTE_STAGE, STAGE_AWAITING_AUTHOR, STAGE_INTAKE_REVIEW, STAGE_LABELS, STAGE_CODE_REVIEW, REVIEW_PASSED_LABEL, UPDATE_STAGE,
+  REQUIREMENT_APPROVED, REQUIREMENT_CHECKED, REQUIREMENT_DESCRIBED, REQUIREMENT_HELD, REQUIREMENT_INSPECTED, REQUIREMENT_INTEGRATED, REQUIREMENT_MERGED, REQUIREMENT_PUSHED, REQUIREMENT_REREVIEWED, REQUIREMENT_UPDATED,
 } from "./constants.js";
 export { approvalGate, approving, branchState, closingIssue, describing, holdComment, holding, holdMarker, updatedPull, updating, type Approving, type NextJob } from "./contributor.js";
 export { ciState, routing, routeHoldComment, routeHoldMarker, type Routing, type RouteOutcome } from "./route.js";
+export { authorResponse, graphloomReviews, judgeAssignment, judgmentText, NECESSITY_ITEM, openItemsOf, parseJudgment, pullCommits, REREVIEW_CONTRACT, reReviewFrom, rereviewing, reviewerOf, type ItemJudgment, type OpenItem, type PostedReview, type ReReviewing, type ReReviewOutcome } from "./rereview.js";
 export { merging, type Merging, type MergeOutcome, type SummarizeRequest } from "./merge.js";
 export { closingLines, coAuthorLines, COMMIT_MESSAGE_CONTRACT, composeCommit, parseCommitText, summarizeAssignment } from "./commitmsg.js";
 export { diffProblem, HOSTED_LABEL, judgeWorkflow, matrixValues, MAX_MATRIX_COMBINATIONS, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, readWorkflow, runnerProblem, runsOnProblem, underPath, type ParsedWorkflow, type WorkflowCall, type WorkflowReading } from "./trust.js";
 export { parseYaml, YamlError, type YamlMap, type YamlValue } from "./yaml.js";
 export { advanceMaintain, createGraph, definitionFor, INSPECT_CONTRACT } from "./graph.js";
 export { loopCandidates } from "./loop.js";
-export { kindLabels, loadProfile, parseMaintainProfile, ProfileError, type Holds, type MaintainLoop, type MaintainSection, type Profile } from "./profile.js";
-export { parsePullText, requestedPull, requestText, type PullRef } from "./request.js";
+export { kindLabels, loadProfile, parseMaintainProfile, ProfileError, type Holds, type MaintainLoop, type MaintainSection, type Profile, type ReReviewConfig } from "./profile.js";
+export { parsePullText, REREVIEW_SUFFIX, requestedPull, requestText, type PullRef } from "./request.js";
 export { prepareTask } from "./taskplan.js";
 export { APPLY_SCRIPT, COMPOSE_SCRIPT, parseApply, parseCompose, parseStatus, STATUS_SCRIPT } from "./scripts.js";
 export { pullTests } from "./tests.js";
-export { approvedValidator, checkedValidator, describedValidator, heldValidator, holdReason, inspectedValidator, integratedValidator, mergedValidator, pushedValidator, routedValidator, updatedValidator, validatorById } from "./validators.js";
+export { approvedValidator, checkedValidator, describedValidator, heldValidator, holdReason, inspectedValidator, integratedValidator, mergedValidator, pushedValidator, rereviewedValidator, routedValidator, updatedValidator, validatorById } from "./validators.js";

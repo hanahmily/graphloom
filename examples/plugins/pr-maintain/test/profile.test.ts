@@ -101,9 +101,11 @@ describe("the profile", () => {
 
   it("describes the whole cut of 0.2.0 (the same for both loops) over the issue-fix profile's environment without its ocr check", () => {
     const d = createGraph().describe(fixProfile());
-    expect(d.stages.map((s) => s.id)).toEqual(["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "hold"]);
-    expect(d.terminal).toEqual(["inspect", "describe", "push", "update", "approve", "merge", "route", "hold"]);
-    expect(d.edges).toHaveLength(19);
+    expect(d.stages.map((s) => s.id)).toEqual(["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "rereview", "hold"]);
+    expect(d.terminal).toEqual(["inspect", "describe", "push", "update", "approve", "merge", "route", "rereview", "hold"]);
+    expect(d.edges).toHaveLength(20);
+    // 0.15.0: a re-review check goes from Describe to Re-review (§16).
+    expect(d.edges).toContainEqual({ from: "describe", to: "rereview" });
     // 0.10.0: an update that made a new head goes on to Approve in the same run (docs/design-pr-maintain.md §13.2); every other edge stays.
     expect(d.edges).toContainEqual({ from: "update", to: "approve" });
     expect(d.edges).toContainEqual({ from: "update", to: "hold" });

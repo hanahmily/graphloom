@@ -87,7 +87,26 @@ export interface MaintainSection {
    * contributor loop only: absent or `enabled` false, the graph never routes. `dryRun` reads and decides and records
    * "would move it to ..." without writing a label or a comment.
    */
-  route?: { enabled: boolean; dryRun: boolean };
+  route?: { enabled: boolean; dryRun: boolean; reReview?: ReReviewConfig };
+}
+
+/**
+ * Asking for a re-review once the author answered a review's open items (docs/design-pr-maintain.md §16, 0.15.0), contributor
+ * loop only, off unless `enabled`. `dryRun` judges and records "would add gl:code-review" without writing. `quietMinutes`: the
+ * loop lists a pull request only this long after the author's last commit (default 60). `maxCodeReviews`: no request once
+ * GraphLoom posted this many code reviews on the pull request, however started (default 3). `allowOpen`: items the judge may
+ * call not addressed and still route (default 0: every open item addressed or answered). `reviewer`: the login GraphLoom's
+ * reviews are posted as (default `loop.author`). `judge`: the read-only agent that judges each open item (harness default the
+ * issue-fix profile's `harnesses.reviewer`).
+ */
+export interface ReReviewConfig {
+  enabled: boolean;
+  dryRun: boolean;
+  quietMinutes: number;
+  maxCodeReviews: number;
+  allowOpen: number;
+  reviewer?: string;
+  judge: { harness?: string; model?: string; effort?: string; timeoutMs?: number; maxPatchBytes: number };
 }
 
 export interface Profile {
@@ -299,11 +318,51 @@ function merging(s: Record<string, unknown>, out: MaintainSection): void {
 function routing(s: Record<string, unknown>, out: MaintainSection): void {
   need(isObject(s.route), `${where("route")} must be { "enabled": true } (or { "enabled": true, "dryRun": true } to decide without writing)`);
   const r = s.route as Record<string, unknown>;
-  onlyKeys(r, where("route"), ["enabled", "dryRun"]);
+  onlyKeys(r, where("route"), ["enabled", "dryRun", "reReview"]);
   need(r.enabled === undefined || typeof r.enabled === "boolean", `${where("route.enabled")} must be true or false (false, the default: the graph never routes)`);
   need(r.dryRun === undefined || typeof r.dryRun === "boolean", `${where("route.dryRun")} must be true or false (true: decide and record, write nothing)`);
-  need(out.routing !== undefined, `${where("route")} needs ${where("routing")}: the kind labels that say whether a pull request is a feature or a fix`);
+  // The kind labels decide Route's target; a re-review always asks for gl:code-review, so it needs none.
+  need(r.enabled !== true || out.routing !== undefined, `${where("route")} needs ${where("routing")}: the kind labels that say whether a pull request is a feature or a fix`);
   out.route = { enabled: r.enabled === true, dryRun: r.dryRun === true };
+  if (r.reReview !== undefined) out.route.reReview = reReviewing(r.reReview, out);
+}
+
+/** `route.reReview` (§16), checked. */
+function reReviewing(raw: unknown, out: MaintainSection): ReReviewConfig {
+  const w = (f: string): string => where(`route.reReview${f === "" ? "" : `.${f}`}`);
+  need(isObject(raw), `${w("")} must be { "enabled": true, "dryRun": true } (and optionally quietMinutes, maxCodeReviews, allowOpen, reviewer, judge)`);
+  const r = raw as Record<string, unknown>;
+  onlyKeys(r, w(""), ["enabled", "dryRun", "quietMinutes", "maxCodeReviews", "allowOpen", "reviewer", "judge"]);
+  need(r.enabled === undefined || typeof r.enabled === "boolean", `${w("enabled")} must be true or false (false, the default: no re-review is ever asked for)`);
+  need(r.dryRun === undefined || typeof r.dryRun === "boolean", `${w("dryRun")} must be true or false (true: judge and record "would add gl:code-review", write nothing)`);
+  const int = (key: string, min: number, max: number, def: number, what: string): number => {
+    const v = r[key];
+    need(v === undefined || (Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max), `${w(key)} must be a whole number from ${min} to ${max} (${what})`);
+    return (v as number | undefined) ?? def;
+  };
+  const quietMinutes = int("quietMinutes", 0, 10_080, 60, "minutes since the author's last commit before the loop lists the pull request; default 60");
+  const maxCodeReviews = int("maxCodeReviews", 1, 20, 3, "code reviews GraphLoom posted on the pull request after which a re-review is the maintainer's; default 3");
+  const allowOpen = int("allowOpen", 0, 20, 0, "open items the judge may call not addressed while the re-review is still asked for; default 0");
+  need(r.reviewer === undefined || (typeof r.reviewer === "string" && LOGIN.test(r.reviewer)), `${w("reviewer")} must be the GitHub login GraphLoom's reviews are posted as (default loop.author)`);
+  need(out.holds === "label", `${w("")} needs holds "label": only the contributor loop asks for a re-review`);
+  let judge: ReReviewConfig["judge"] = { maxPatchBytes: 24_000 };
+  if (r.judge !== undefined) {
+    need(isObject(r.judge), `${w("judge")} must be { "harness": "claude-code", "model": "haiku" }`);
+    const j = r.judge as Record<string, unknown>;
+    onlyKeys(j, w("judge"), ["harness", "model", "effort", "timeoutMs", "maxPatchBytes"]);
+    need(j.harness === undefined || (typeof j.harness === "string" && CLASSIFY_HARNESSES.includes(j.harness)), `${w("judge.harness")} must be one of ${CLASSIFY_HARNESSES.join(", ")} (default the issue-fix profile's harnesses.reviewer)`);
+    for (const key of ["model", "effort"] as const) need(j[key] === undefined || (typeof j[key] === "string" && /^[A-Za-z0-9._:\/-]{1,100}$/.test(j[key] as string)), `${w(`judge.${key}`)} must be a model or effort name`);
+    need(j.timeoutMs === undefined || (Number.isSafeInteger(j.timeoutMs) && (j.timeoutMs as number) >= 30_000 && (j.timeoutMs as number) <= 1_800_000), `${w("judge.timeoutMs")} must be 30000 to 1800000 milliseconds`);
+    need(j.maxPatchBytes === undefined || (Number.isSafeInteger(j.maxPatchBytes) && (j.maxPatchBytes as number) >= 1_000 && (j.maxPatchBytes as number) <= 60_000), `${w("judge.maxPatchBytes")} must be 1000 to 60000 bytes of patch text`);
+    judge = {
+      ...(j.harness !== undefined ? { harness: j.harness as string } : {}),
+      ...(j.model !== undefined ? { model: j.model as string } : {}),
+      ...(j.effort !== undefined ? { effort: j.effort as string } : {}),
+      ...(j.timeoutMs !== undefined ? { timeoutMs: j.timeoutMs as number } : {}),
+      maxPatchBytes: (j.maxPatchBytes as number | undefined) ?? 24_000,
+    };
+  }
+  return { enabled: r.enabled === true, dryRun: r.dryRun === true, quietMinutes, maxCodeReviews, allowOpen, ...(r.reviewer !== undefined ? { reviewer: r.reviewer as string } : {}), judge };
 }
 
 /** The harnesses a classifier may run on (the issue-fix profile's own set). */

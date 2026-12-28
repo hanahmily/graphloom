@@ -314,6 +314,126 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(reply).toEqual({ candidates: [{ key: key(7, "b"), taskArgs: [`acme/widget#7 at ${sha("7")}`] }] });
   });
 
+  describe("route.reReview (docs/design-pr-maintain.md §16)", () => {
+    const set = (reReview: Record<string, unknown> = {}, route: Record<string, unknown> = {}) =>
+      profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, route: { ...route, reReview: { enabled: true, ...reReview } } });
+    const REVIEWED = sha("e");
+    const AT = "2026-12-05T08:00:00Z";
+    // GraphLoom commented at an older head; CI is green on the new one.
+    const commented = { ...ok, mergeState: "blocked", ciState: "success", reviews: [{ user: "maintainer", state: "commented", commit: REVIEWED }] };
+    const body = (first: string, rest = "") => `${first}\n<!-- graphloom-review: ${REVIEWED} 1 -->\n\nRound 2.${rest}\n\n<!-- graphloom-finding: F1 -->`;
+    const review = (first = "Changes requested: 1 open", rest = "", id = 1, head = REVIEWED) => ({ id, user: "maintainer", state: "COMMENTED", body: body(first, rest).replace(REVIEWED, head), commitId: head, submittedAt: AT });
+    const commit = (s: string, fields: Record<string, unknown> = {}) => ({ sha: s, parents: [sha("0")], message: "m", author: "contributor", authoredDate: "2026-12-06T08:00:00Z", committedDate: "2026-12-06T08:00:00Z", ...fields });
+    const ok2 = (items: unknown[]) => ({ ok: true, output: { github: { items, page: { complete: true } } } });
+    const round2 = (profile: unknown, items: unknown[], reads: Record<number, { reviews?: unknown[]; commits?: unknown[] }>, now = NOW): LoopCandidatesInput => ({
+      protocol: 1, profile, now, round: 2,
+      results: [
+        { id: "pulls", ok: true, output: { github: { items, page: { complete: true } } } },
+        ...Object.entries(reads).flatMap(([n, r]) => [
+          ...(r.reviews !== undefined ? [{ id: `rr-reviews-${n}`, ...ok2(r.reviews) }] : []),
+          ...(r.commits !== undefined ? [{ id: `rr-commits-${n}`, ...ok2(r.commits) }] : []),
+        ]),
+      ],
+    } as LoopCandidatesInput);
+    const head = (n: number) => sha(String(n % 10));
+    const responded = (n: number) => [commit(REVIEWED, { authoredDate: "2026-12-04T00:00:00Z" }), commit(head(n))];
+    const rrKey = (n: number, live: boolean) => `${key(n)}-rereview-${REVIEWED.slice(0, 12)}${live ? "-live" : ""}`;
+
+    it("round 1 reads the listing again beside the plausible pull requests' reviews and commits, at most three; the rest are deferred", () => {
+      const reply = loopCandidates(round1(set(), [
+        pull(1, commented),
+        pull(2, { ...commented, reviews: [{ user: "maintainer", state: "commented", commit: head(2) }] }), // reviewed at its head: nothing new
+        pull(3, { ...commented, reviews: [{ user: "someone", state: "commented", commit: REVIEWED }] }),
+        pull(4, { ...commented, labels: ["bug", "gl:code-review"] }), // a review is pending
+        pull(5, { ...commented, labels: ["bug", "gl:awaiting-author"] }),
+      ]));
+      expect(validateLoopReply(reply, { maxReadsPerRound: 8, maxCandidates: 500 })).toBeTruthy();
+      expect(reply).toEqual({
+        reads: [
+          { id: "pulls", executor: "graphloom.github/list-pull-states", input: { owner: "acme", repo: "widget", perPage: 100, maxPages: 3 } },
+          { id: "rr-reviews-1", executor: "graphloom.github/list-pull-reviews", input: { owner: "acme", repo: "widget", number: 1, perPage: 100, maxPages: 3 } },
+          { id: "rr-commits-1", executor: "graphloom.github/list-pull-commits", input: { owner: "acme", repo: "widget", number: 1, perPage: 100, maxPages: 3 } },
+          { id: "rr-reviews-5", executor: "graphloom.github/list-pull-reviews", input: { owner: "acme", repo: "widget", number: 5, perPage: 100, maxPages: 3 } },
+          { id: "rr-commits-5", executor: "graphloom.github/list-pull-commits", input: { owner: "acme", repo: "widget", number: 5, perPage: 100, maxPages: 3 } },
+        ],
+      });
+      const many = loopCandidates(round1(set(), [1, 2, 3, 4, 5].map((n) => pull(n, commented)))) as { reads: { id: string }[] };
+      expect(validateLoopReply(many, { maxReadsPerRound: 8, maxCandidates: 500 })).toBeTruthy();
+      expect(many.reads).toHaveLength(7);
+      const deferred = loopCandidates(round2(set(), [1, 2, 3, 4, 5].map((n) => pull(n, commented)), { 1: { reviews: [review()], commits: responded(1) } }, "2026-12-06T12:00:00Z")) as { skipped: { key: string; reason: string }[] };
+      expect(deferred.skipped.find((s) => s.key === key(2))!.reason).toMatch(/re-review check deferred/);
+    });
+
+    it("round 2 lists the re-review check under a key naming the head, the reviewed head and live or dry run, once the quiet period passed", () => {
+      const at = (now: string, profile = set()) => loopCandidates(round2(profile, [pull(1, commented)], { 1: { reviews: [review()], commits: responded(1) } }, now));
+      expect(at("2026-12-06T09:00:00Z")).toEqual({ candidates: [{ key: rrKey(1, true), taskArgs: [`acme/widget#1 at ${head(1)} (re-review check)`] }] });
+      expect(at("2026-12-06T09:00:00Z", set({ dryRun: true }))).toMatchObject({ candidates: [{ key: rrKey(1, false) }] });
+      // Within the hour after the author's last commit: waits.
+      expect(at("2026-12-06T08:30:00Z")).toEqual({ candidates: [], skipped: [{ key: key(1), reason: "re-review waits for the author's pushes to settle: last commit at 2026-12-06T08:00:00Z, listed from 2026-12-06T09:00:00.000Z (route.reReview.quietMinutes 60)" }] });
+      expect(at("2026-12-06T08:30:00Z", set({ quietMinutes: 15 }))).toMatchObject({ candidates: [{ key: rrKey(1, true) }] });
+    });
+
+    it("a new author commit is a new subject", () => {
+      const a = loopCandidates(round2(set(), [pull(1, commented)], { 1: { reviews: [review()], commits: responded(1) } }, "2026-12-07T00:00:00Z")) as { candidates: { key: string }[] };
+      const next = sha("7");
+      const b = loopCandidates(round2(set(), [pull(1, { ...commented, headSha: next })], { 1: { reviews: [review()], commits: [...responded(1), commit(next)] } }, "2026-12-07T00:00:00Z")) as { candidates: { key: string }[] };
+      expect(a.candidates[0]!.key).not.toBe(b.candidates[0]!.key);
+      expect(b.candidates[0]!.key).toBe(`github:acme/widget#1@${next.slice(0, 12)}-rereview-${REVIEWED.slice(0, 12)}-live`);
+    });
+
+    it("holds: base merges only, a clean review, the cap, N1, a head that moved, no GraphLoom review", () => {
+      const later = "2026-12-07T00:00:00Z";
+      const reason = (reads: { reviews?: unknown[]; commits?: unknown[] }, profile = set()) =>
+        (loopCandidates(round2(profile, [pull(1, commented)], { 1: reads }, later)) as { skipped: { reason: string }[] }).skipped[0]!.reason;
+      const merge = commit(head(1), { parents: [REVIEWED, sha("b")], message: "Merge branch 'main'" });
+      expect(reason({ reviews: [review()], commits: [commit(REVIEWED), merge] })).toMatch(/no commit by the author since \(merges of the base and rebases do not count\)/);
+      expect(reason({ reviews: [review("Review passed")], commits: responded(1) })).toMatch(/left no open item/);
+      expect(reason({ reviews: [review(undefined, "", 1), review(undefined, "", 2), review(undefined, "", 3)], commits: responded(1) })).toMatch(/3 code reviews already posted \(route.reReview.maxCodeReviews 3\)/);
+      expect(reason({ reviews: [review(undefined, "\n\n<!-- graphloom-finding: N1 -->")], commits: responded(1) })).toMatch(/necessity question N1 open: the maintainer decides/);
+      expect(reason({ reviews: [review()], commits: [commit(REVIEWED), commit(sha("9"))] })).toMatch(/the head moved while it was read/);
+      expect(reason({ reviews: [], commits: responded(1) })).toMatch(/no review by GraphLoom \(posted as maintainer\)/);
+      expect(reason({ commits: responded(1) })).toMatch(/the reviews could not be read whole \(not read\)/);
+    });
+
+    it("waits for green CI, and a reviewed pull request is not Route's while its re-review waits", () => {
+      const red = loopCandidates(round1(set(), [pull(1, { ...commented, ciState: "pending" })])) as { skipped: { reason: string }[] };
+      expect(red.skipped[0]!.reason).toBe("re-review check waits for green CI (GitHub's rollup: pending)");
+      // With Route on, a pull request with no stage label and green CI would be routed; one GraphLoom reviewed waits for its author instead.
+      const both = set({}, { enabled: true });
+      const routed = loopCandidates(round2(both, [pull(1, commented)], { 1: { reviews: [review()], commits: [commit(REVIEWED), commit(head(1), { parents: [REVIEWED, sha("b")] })] } }, "2026-12-07T00:00:00Z")) as { skipped: { reason: string }[] };
+      expect(routed).toEqual({ candidates: [], skipped: [{ key: key(1), reason: expect.stringContaining("no commit by the author since") }] });
+      // One GraphLoom never reviewed is Route's as before.
+      const fresh = loopCandidates(round2(both, [pull(1, commented)], { 1: { reviews: [], commits: responded(1) } }, "2026-12-07T00:00:00Z")) as { candidates: { key: string }[] };
+      expect(fresh.candidates.map((c) => c.key)).toEqual([`${key(1)}-route-ok-live`]);
+    });
+
+    it("with Route on, a reviewed pull request is never Route's while its re-review is not due: deferred, unread, or with Describe's work left", () => {
+      const both = set({}, { enabled: true });
+      const later = "2026-12-07T00:00:00Z";
+      // Four plausible pull requests, three read: the fourth is deferred, not routed.
+      const four = [1, 2, 3, 4].map((n) => pull(n, commented));
+      const r = loopCandidates(round2(both, four, Object.fromEntries([1, 2, 3].map((n) => [n, { reviews: [review()], commits: [commit(REVIEWED), commit(head(n), { parents: [REVIEWED, sha("b")] })] }])), later)) as { candidates?: { key: string }[]; skipped: { key: string; reason: string }[] };
+      expect(r.candidates ?? []).toEqual([]);
+      expect(r.skipped.find((s) => s.key === key(4))!.reason).toMatch(/re-review check deferred/);
+      // A failed read of the reviews: not routed either.
+      const failed = loopCandidates({ ...round2(both, [pull(1, commented)], {}, later), results: [{ id: "pulls", ok: true, output: { github: { items: [pull(1, commented)], page: { complete: true } } } }, { id: "rr-reviews-1", ok: false, error: "502" }, { id: "rr-commits-1", ok: true, output: { github: { items: responded(1), page: { complete: true } } } }] } as LoopCandidatesInput) as { candidates: unknown[]; skipped: { reason: string }[] };
+      expect(failed.candidates).toEqual([]);
+      expect(failed.skipped[0]!.reason).toMatch(/the reviews could not be read whole \(502\)/);
+      // Describe's work (no milestone) on a reviewed pull request at the cap: no plain run, which would end in Route.
+      const capped = { reviews: [review(undefined, "", 1), review(undefined, "", 2), review(undefined, "", 3)], commits: responded(1) };
+      const noMilestone = loopCandidates(round2(both, [pull(1, { ...commented, milestone: null })], { 1: capped }, later)) as { candidates: unknown[]; skipped: { reason: string }[] };
+      expect(noMilestone.candidates).toEqual([]);
+      expect(noMilestone.skipped[0]!.reason).toMatch(/3 code reviews already posted/);
+      // With Route off, Describe's work still gets its plain run.
+      const routeOff = loopCandidates(round2(set(), [pull(1, { ...commented, milestone: null })], { 1: capped }, later)) as { candidates: { key: string }[] };
+      expect(routeOff.candidates.map((c) => c.key)).toEqual([key(1)]);
+    });
+
+    it("off, the listing is read once and nothing changes", () => {
+      expect(loopCandidates(round1(set({ enabled: false }), [pull(1, commented)]))).toMatchObject({ skipped: [{ reason: expect.stringMatching(/nothing to prepare/) }] });
+    });
+  });
+
   it("the author loop's listing is unchanged by the contributor fields", () => {
     const author = profileSet({ loop: { author: "dev" } });
     const reply = loopCandidates(round1(author, [pull(1, { mergeState: "behind", milestone: null, checkSuites: [{ status: "completed", conclusion: "action_required" }] }), pull(2, { author: "other", mergeable: "conflicting" })]));

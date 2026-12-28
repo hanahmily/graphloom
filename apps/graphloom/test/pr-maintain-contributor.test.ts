@@ -17,7 +17,7 @@ import { createController, loadRunState, runTopology } from "@graphloom/controll
 import { successors } from "@graphloom/sdk";
 import { commandBinding, commandExecutorPackage } from "@graphloom/executor-command";
 import { githubBinding, githubExecutorPackage, githubMergeBinding, githubMergeExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
-import { startFakeGitHub, type FakeFile, type FakeGitHub, type FakeIssue, type FakePull, type FakeReview, type FakeWorkflowRun } from "@graphloom/executor-github/testing";
+import { startFakeGitHub, type FakeCommit, type FakeFile, type FakeGitHub, type FakeIssue, type FakePull, type FakeReview, type FakeReviewComment, type FakeWorkflowRun } from "@graphloom/executor-github/testing";
 import { createScope, createTaskWorkspace, execFileAsync, repoRoot } from "@graphloom/testkit";
 
 const scope = createScope();
@@ -96,6 +96,10 @@ interface Case {
   /** More of the profile's pr-maintain section, such as `update: { scope: "all" }` (§13.4). */
   maintain?: Record<string, unknown>;
   reviews?: FakeReview[];
+  /** A re-review check's request (`… (re-review check)`, §16), the pull request's commits and its review comments. */
+  reReviewCheck?: boolean;
+  commits?: FakeCommit[];
+  reviewComments?: FakeReviewComment[];
   /** Files of the base branch (workflow files). */
   baseFiles?: FakeFile[];
   /** The GitHub executors' default job timeout (ms): a wait for the updated head's runs lasts three quarters of it. */
@@ -105,7 +109,7 @@ interface Case {
 async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub; runner: Runner; agentJobs: JobSpec[] }> {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
-    request: `Keep acme/widget#7 at ${HEAD} current.`,
+    request: `Keep acme/widget#7 at ${HEAD}${c.reReviewCheck === true ? " (re-review check)" : ""} current.`,
     config: { name: "profile.json", value: profile(c.ci, c.classify, c.merge, c.route, c.maintain) },
     files: { "go.mod": "module example.com/widget\n" },
     budgets: { jobs: 32, agentInvocations: 4 },
@@ -127,6 +131,8 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
     github.pullFiles.set(7, (c.files ?? ["server/widget.go"]).map((filename) => ({ filename, additions: 1, deletions: 0 })));
     for (const [method, path, status] of c.refuse ?? []) github.refuseNext(method, path, status);
     if (c.reviews !== undefined) github.reviews.set(7, c.reviews);
+    if (c.commits !== undefined) github.pullCommits.set(7, c.commits);
+    if (c.reviewComments !== undefined) github.reviewComments.set(7, c.reviewComments);
   }
   const agentJobs: JobSpec[] = [];
   const runner: Runner = createBuiltinExecutorRunner({
@@ -512,6 +518,60 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(dry.report.outcome).toMatchObject({ label: "route-dry-run" });
     expect(stageOf(dry.github)).toEqual([]);
   }, 300_000);
+
+  describe("route.reReview asks for a re-review once the author answered the review's open items (docs/design-pr-maintain.md §16)", () => {
+    const REVIEWED = "b".repeat(40);
+    const reReview = (extra: Record<string, unknown> = {}) => ({ reReview: { enabled: true, ...extra } });
+    // GraphLoom's code review of the older head, as the maintainer's account: F1 inline (the fake gives every review comment review id 1), F2 in the body.
+    const posted: FakeReview[] = [{ id: 1, user: "maintainer", state: "COMMENTED", commitId: REVIEWED, comments: [], body: `Changes requested: 2 open\n<!-- graphloom-review: ${REVIEWED} 42 -->\n\nThe copy is shared between callers.\n\n<!-- graphloom-finding: F2 -->` }];
+    const threads: FakeReviewComment[] = [
+      { id: 501, path: "server/widget.go", line: 12, user: "maintainer", body: "**P1** Query mutates the shared value.\n\n<!-- graphloom-finding: F1 -->" },
+      { id: 502, path: "server/widget.go", line: 12, user: "contributor", inReplyTo: 501, body: "Fixed: Query copies now." },
+    ];
+    const commits: FakeCommit[] = [
+      { sha: REVIEWED, parents: ["0".repeat(40)], message: "fix: the widget", author: "contributor", committedDate: "2026-09-01T00:00:00Z" },
+      { sha: HEAD, parents: [REVIEWED], message: "fix: copy the value", author: "contributor", committedDate: "2026-09-06T00:00:00Z" },
+    ];
+    const answer = (f2: string) => ({ items: [{ id: "F1", status: "addressed", evidence: "widget.go:12 copies" }, { id: "F2", status: f2, evidence: "the sharing is explained" }], summary: "s" });
+    const base = { reReviewCheck: true, pull: greenCi, reviews: posted, reviewComments: threads, commits };
+
+    it("every item addressed or answered: one guarded label write adds gl:code-review; the judge read only", async () => {
+      const { report, github, agentJobs } = await run("prc-rereview", { ...base, route: reReview(), classifier: answer("answered") });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "re-review-requested" });
+      expect(stageOf(github)).toEqual(["gl:code-review"]);
+      expect(writes(github).filter((r) => r.method === "PUT" && r.path.endsWith("/issues/7/labels"))).toHaveLength(1);
+      expect(agentJobs).toHaveLength(1);
+      expect(agentJobs[0]).toMatchObject({ kind: "agent", readOnly: true, resultSchema: "pr-rereview-v1", confinement: { kind: "bwrap" } });
+      expect(String((agentJobs[0] as { prompt?: unknown; assignment?: unknown }).prompt ?? JSON.stringify(agentJobs[0]))).toContain("Fixed: Query copies now.");
+      const state = await loadRunState(report.stateDir);
+      expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "rereview"]);
+    }, 120_000);
+
+    it("an item not addressed writes nothing and says which; a dry run writes nothing; a run that is not a re-review check is unchanged", async () => {
+      const partial = await run("prc-rereview-partial", { ...base, route: reReview(), classifier: answer("not-addressed") });
+      expect(partial.report, `${partial.report.stopReason}: ${partial.report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(partial.report.outcome).toMatchObject({ label: "re-review-waiting" });
+      expect(partial.report.blocker).toContain("1 of 2 open items of the code review (pr-review) of bbbbbbbbbbbb not addressed");
+      expect(stageOf(partial.github)).toEqual([]);
+      const dry = await run("prc-rereview-dry", { ...base, route: reReview({ dryRun: true }), classifier: answer("addressed") });
+      expect(dry.report.outcome).toMatchObject({ label: "re-review-dry-run" });
+      expect(stageOf(dry.github)).toEqual([]);
+      expect(writes(dry.github).filter((r) => r.path.endsWith("/issues/7/labels") && r.method === "PUT")).toEqual([]);
+      const plain = await run("prc-rereview-plain", { ...base, reReviewCheck: false, route: reReview() });
+      expect(plain.report.outcome).toMatchObject({ label: "nothing-to-approve" });
+      expect(stageOf(plain.github)).toEqual([]);
+    }, 300_000);
+
+    it("a head with only a merge of the base since the review is not a response: no judge, nothing written", async () => {
+      const merged: FakeCommit[] = [commits[0]!, { sha: HEAD, parents: [REVIEWED, "c".repeat(40)], message: "Merge branch 'main' into fix", author: "contributor", committedDate: "2026-09-06T00:00:00Z" }];
+      const { report, github, agentJobs } = await run("prc-rereview-merge", { ...base, commits: merged, route: reReview(), classifier: answer("addressed") });
+      expect(report.outcome).toMatchObject({ label: "re-review-waiting" });
+      expect(report.blocker).toContain("merges of the base and rebases do not count");
+      expect(agentJobs).toEqual([]);
+      expect(stageOf(github)).toEqual([]);
+    }, 120_000);
+  });
 
   it("a failed classifier adds nothing, and the run still succeeds", async () => {
     const { report, github, agentJobs } = await run("prc-classify-fails", {

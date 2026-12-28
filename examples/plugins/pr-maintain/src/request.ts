@@ -15,18 +15,23 @@ export interface PullRef {
   number: number;
   /** The head commit the task was written for, when it names one. */
   head?: string;
+  /** The loop listed it for a re-review check (docs/design-pr-maintain.md §16): `… at <head> (re-review check)`. */
+  reReview?: boolean;
 }
+
+/** What a re-review subject's task argument ends with, after the head (§16). */
+export const REREVIEW_SUFFIX = "(re-review check)";
 
 const NAME = "[A-Za-z0-9_.-]{1,100}";
 const PULL = `(?:(${NAME})/(${NAME})#(\\d{1,9})|https://github\\.com/(${NAME})/(${NAME})/pull/(\\d{1,9}))`;
 
 /** `owner/repo#N` (or its URL), optionally followed by ` at <40-hex>`: the loop's task argument and `task new`'s. */
 export function parsePullText(text: string): PullRef | undefined {
-  const m = new RegExp(`^${PULL}(?: at ([0-9a-f]{40}))?$`).exec(text.trim());
+  const m = new RegExp(`^${PULL}(?: at ([0-9a-f]{40})( \\(re-review check\\))?)?$`).exec(text.trim());
   if (m === null) return undefined;
   const number = Number(m[3] ?? m[6]);
   if (!Number.isSafeInteger(number) || number < 1) return undefined;
-  return { owner: (m[1] ?? m[4])!, repo: (m[2] ?? m[5])!, number, ...(m[7] !== undefined ? { head: m[7] } : {}) };
+  return { owner: (m[1] ?? m[4])!, repo: (m[2] ?? m[5])!, number, ...(m[7] !== undefined ? { head: m[7] } : {}), ...(m[8] !== undefined ? { reReview: true } : {}) };
 }
 
 /** The request's text for a pull request. */
@@ -39,7 +44,7 @@ export function requestedPull(request: string, profile: Pick<Profile, "owner" | 
   const m = /^Keep (.+) current\.?$/.exec(request.trim());
   const pull = m === null ? undefined : parsePullText(m[1]!);
   if (pull === undefined) {
-    return { problem: `the request must be "Keep <owner>/<repo>#<N>[ at <40-hex head commit>] current." (graphloom task new pr-maintain writes it), got ${JSON.stringify(request.trim().slice(0, 200))}` };
+    return { problem: `the request must be "Keep <owner>/<repo>#<N>[ at <40-hex head commit>[ (re-review check)]] current." (graphloom task new pr-maintain writes it), got ${JSON.stringify(request.trim().slice(0, 200))}` };
   }
   if (`${pull.owner}/${pull.repo}`.toLowerCase() !== `${profile.owner}/${profile.repo}`.toLowerCase()) {
     return { problem: `the request names ${pull.owner}/${pull.repo}, but the profile's project is ${profile.owner}/${profile.repo}` };
