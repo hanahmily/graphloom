@@ -1579,8 +1579,8 @@ itself is unchanged, and the operator's remedies (cancel, resume after a fix,
 `--update-plugin`) are as for any stop. The first move is triage: read the
 evidence for the bug and fix it, not answer.
 
-**The shipped graphs' stops** (audited 2026-12-28, issue-fix 0.41.5, pr-maintain
-0.16.1, pr-review 1.7.1, pr-intake-review 0.17.1, hub-janitor 0.2.1; the review kit
+**The shipped graphs' stops** (audited 2026-12-28, issue-fix 0.41.6, pr-maintain
+0.16.2, pr-review 1.7.2, pr-intake-review 0.17.2, hub-janitor 0.2.2; the review kit
 decides no stop itself: its failed fetches, groundwork and measurements go to the
 supervisor, whose stop declares its own need):
 

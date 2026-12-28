@@ -294,7 +294,7 @@ describe("an executor the runner does not serve", () => {
     expect(driven.last.action.type).toBe("stop");
     expect(driven.jobs).toEqual([]);
     expect(stop.reason).toContain("hubMaintenance.allowUnrestricted");
-    expect(stop.needs).toBe("authority");
+    expect((stop as { needs?: string }).needs).toBe("authority");
     expect(stop.reason).not.toContain("allowWrites");
     expect(stop.blocker).toContain("Set hubMaintenance.allowUnrestricted to true in the runner config (runner.json). A hub pins runner.json");
     expect(stop.blocker).toContain("pinned runtime configuration changed");
