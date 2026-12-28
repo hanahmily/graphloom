@@ -85,6 +85,28 @@ async function world(names: string[] = ["nightly"], over: Record<string, unknown
   };
 }
 
+describe("one live run per group (limits.maxLivePerGroup, issue 537)", () => {
+  const pr = (head: string) => `review:o/r#1@${head.repeat(40)}`;
+  const grouped = (...keys: string[]): EvaluateOutcome => ({ kind: "candidates", candidates: keys.map((key) => ({ key, taskArgs: [], group: "pr:o/r#1" })), transcript });
+
+  it("two trigger labels on two heads of one pull request: the second review starts only after the first has ended, whatever the loop's other limits allow", async () => {
+    const w = await world(["nightly"], { limits: { maxStartsPerTick: 5, maxLiveRuns: 5, maxStartsPerDay: 20, maxLivePerGroup: 1 } });
+    w.state.next = grouped(pr("a"));
+    expect(reasons((await w.tick()).decisions)).toEqual([[pr("a"), "start"]]);
+    w.state.next = grouped(pr("a"), pr("b"));
+    const waiting = await w.tick();
+    expect(reasons(waiting.decisions)).toEqual([[pr("a"), expect.stringMatching(/^live: already /)], [pr("b"), expect.stringMatching(/^waiting: 1 run of group "pr:o\/r#1" is live \(s-.* \((?:queued|running)\)\)/)]]);
+    expect(w.hub.lookupKey(`loop:nightly:${pr("b")}:0`, false)).toBeUndefined();
+    // The first review posts and ends; the next tick picks the newer head up.
+    expect((await w.end(`loop:nightly:${pr("a")}:0`, "succeeded")).state).toBe("succeeded");
+    const next = await w.tick();
+    expect(reasons(next.decisions)).toEqual([[pr("a"), "already succeeded; not restarted"], [pr("b"), "start"]]);
+    expect(w.hub.lookupKey(`loop:nightly:${pr("b")}:0`, false)).toBeDefined();
+    // The group is recorded with the older run (the record counts while the hub says its run is live).
+    expect((await w.peek()).submissions[`loop:nightly:${pr("a")}:0`]).toMatchObject({ group: "pr:o/r#1", settled: { bad: false } });
+  });
+});
+
 describe("stop the line (docs/design-loop.md section 8.1)", () => {
   it.each([
     ["failed", "failed", "failed"],

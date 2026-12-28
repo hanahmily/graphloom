@@ -13,6 +13,11 @@ describe("parseLoopDefinition", () => {
     expect(d.everyMs).toBe(900_000);
     expect(d.version).toBeUndefined();
   });
+  it("reads limits.maxLivePerGroup as a positive integer, absent by default, and refuses anything else", () => {
+    expect(parseLoopDefinition(good).limits.maxLivePerGroup).toBeUndefined();
+    expect(parseLoopDefinition({ ...good, limits: { ...good.limits, maxLivePerGroup: 1 } }).limits.maxLivePerGroup).toBe(1);
+    for (const bad of [0, -1, 1.5, "1"]) expect(() => parseLoopDefinition({ ...good, limits: { ...good.limits, maxLivePerGroup: bad } })).toThrow(/maxLivePerGroup must be a positive integer/);
+  });
   it.each([["60s", 60_000], ["2h", 7_200_000], ["1d", 86_400_000]])("every %s", (every, ms) => {
     expect(parseLoopDefinition({ ...good, every }).everyMs).toBe(ms);
   });

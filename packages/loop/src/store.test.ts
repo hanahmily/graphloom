@@ -25,6 +25,23 @@ describe("LoopStore", () => {
     expect((await readdir(dir)).sort()).toEqual(["state.json", "state.lock"]); // no .tmp leftovers; the lock file persists
   });
 
+  it("records a candidate's group with its intent, keeps it across a reopen and a replayed intent, and refuses a malformed one", async () => {
+    const s = await LoopStore.open(dir);
+    await s.intent("a", "loop:L:a:0", NOW, "pr:o/r#1");
+    await s.intent("b", "loop:L:b:0", NOW);
+    await s.intent("a", "loop:L:a:0", "2030-01-01T00:00:00Z", "other");
+    await s.close();
+    const r = await LoopStore.open(dir);
+    expect(r.snapshot().submissions["loop:L:a:0"]).toMatchObject({ group: "pr:o/r#1" });
+    expect(r.snapshot().submissions["loop:L:b:0"]).not.toHaveProperty("group");
+    await r.close();
+    const file = path.join(dir, "state.json");
+    const state = JSON.parse(await readFile(file, "utf8"));
+    state.submissions["loop:L:a:0"].group = 3;
+    await writeFile(file, JSON.stringify(state));
+    await expect(LoopStore.open(dir)).rejects.toThrow(/group/);
+  });
+
   it("recovers an intent without started, across a crash, without duplicating", async () => {
     const s = await LoopStore.open(dir);
     await s.intent("a", "loop:L:a:0", NOW);

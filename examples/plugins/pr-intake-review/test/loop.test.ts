@@ -44,11 +44,11 @@ describe("the intake review loop's selection", () => {
     ]));
     expect(reply).toEqual({
       candidates: [
-        { key: `design:apache/skywalking-banyandb#1@${sha("1")}`, taskArgs: [`apache/skywalking-banyandb#1 at ${sha("1")}`] },
-        { key: `design:apache/skywalking-banyandb#7@${sha("7")}`, taskArgs: [`apache/skywalking-banyandb#7 at ${sha("7")}`] },
-        { key: `design:apache/skywalking-banyandb#8@${sha("8")}`, taskArgs: [`apache/skywalking-banyandb#8 at ${sha("8")}`] },
-        { key: `design:apache/skywalking-banyandb#9@${sha("9")}`, taskArgs: [`apache/skywalking-banyandb#9 at ${sha("9")}`] },
-        { key: `design:apache/skywalking-banyandb#10@${sha("0")}`, taskArgs: [`apache/skywalking-banyandb#10 at ${sha("0")}`] },
+        { key: `design:apache/skywalking-banyandb#1@${sha("1")}`, taskArgs: [`apache/skywalking-banyandb#1 at ${sha("1")}`], group: "pr:apache/skywalking-banyandb#1" },
+        { key: `design:apache/skywalking-banyandb#7@${sha("7")}`, taskArgs: [`apache/skywalking-banyandb#7 at ${sha("7")}`], group: "pr:apache/skywalking-banyandb#7" },
+        { key: `design:apache/skywalking-banyandb#8@${sha("8")}`, taskArgs: [`apache/skywalking-banyandb#8 at ${sha("8")}`], group: "pr:apache/skywalking-banyandb#8" },
+        { key: `design:apache/skywalking-banyandb#9@${sha("9")}`, taskArgs: [`apache/skywalking-banyandb#9 at ${sha("9")}`], group: "pr:apache/skywalking-banyandb#9" },
+        { key: `design:apache/skywalking-banyandb#10@${sha("0")}`, taskArgs: [`apache/skywalking-banyandb#10 at ${sha("0")}`], group: "pr:apache/skywalking-banyandb#10" },
       ],
       skipped: [
         { key: `design:apache/skywalking-banyandb#3@${sha("3")}`, reason: "ambiguous stage labels: gl:intake-review, gl:awaiting-author" },
@@ -62,7 +62,7 @@ describe("the intake review loop's selection", () => {
 
   it("reviews the maintainer's own pull requests with loop.includeAuthor", () => {
     const reply = loopCandidates(round1({ ...PLAIN, loop: { author: "maint", includeAuthor: true } }, [pull(5, { author: "maint" })]));
-    expect(reply).toEqual({ candidates: [{ key: `design:apache/skywalking-banyandb#5@${sha("5")}`, taskArgs: [`apache/skywalking-banyandb#5 at ${sha("5")}`] }] });
+    expect(reply).toEqual({ candidates: [{ key: `design:apache/skywalking-banyandb#5@${sha("5")}`, taskArgs: [`apache/skywalking-banyandb#5 at ${sha("5")}`], group: "pr:apache/skywalking-banyandb#5" }] });
   });
 
   it("a candidate's request parses as the intake review's request, at the head the hook saw", () => {

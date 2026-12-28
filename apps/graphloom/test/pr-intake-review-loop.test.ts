@@ -12,7 +12,7 @@ const json = (file: string): Record<string, unknown> => JSON.parse(readFileSync(
 describe("the shipped intake-review loop", () => {
   it("is the documented definition, over the shipped profile, and the plugin publishes loops/", () => {
     const definition = json("loops/banyandb-intake-review.json");
-    expect(definition).toMatchObject({ name: "banyandb-intake-review", graph: "pr-intake-review", profile: "banyandb", sink: "hub", limits: { maxStartsPerTick: 1, maxLiveRuns: 1 }, hold: "subject", task: { request: "Intake review on {args}." } });
+    expect(definition).toMatchObject({ name: "banyandb-intake-review", graph: "pr-intake-review", profile: "banyandb", sink: "hub", limits: { maxStartsPerTick: 1, maxLiveRuns: 1, maxLivePerGroup: 1 }, hold: "subject", task: { request: "Intake review on {args}." } });
     expect((definition.limits as Record<string, unknown>).maxStartsPerDay).toBeUndefined();
     expect((json("package.json") as { files: string[] }).files).toContain("loops");
   });

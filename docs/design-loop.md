@@ -172,6 +172,7 @@ limits:
   maxStartsPerTick: 1
   maxLiveRuns: 2
   maxStartsPerDay: 5            # optional: omit it for no daily cap (section 8)
+  maxLivePerGroup: 1            # optional: live runs of one candidate group (section 14.2); omit it for no group limit
 version: ">=0.17 <0.18"          # optional guard on the bundle (parsed, not checked yet; section 11)
 task:                           # how a tick builds a submission's task
   request: "Fix {key} ({args})"  # 1 to 2000 characters; one line; {key} and {args} only
@@ -764,7 +765,7 @@ Reuse the hub's semantics: the same key and task returns the same submission.
   rule), supplied by the loop definition's `task.grants` (a task plan cannot set
   grants).
 - A new loop starts **disabled**; `loop enable --dry-run` records decisions only, and a plain `loop enable` makes it live (its ticks submit runs).
-- Hard caps: `maxStartsPerTick` and `maxLiveRuns` (required), and `maxStartsPerDay` (**optional**); also a global
+- Hard caps: `maxStartsPerTick` and `maxLiveRuns` (required), `maxStartsPerDay` (**optional**) and `maxLivePerGroup` (**optional**, a per-group live limit, section 14.2); also a global
   kill switch (`loop disable --all`: it does not interrupt a tick in flight). A loop that omits `maxStartsPerDay` has no daily
   cap and `loop status` shows only `starts today: n`; a loop that declares it behaves as before. The daily cap protects an
   unattended loop that picks its own work (issue-fix, pr-maintain, the housekeeping loop) from burning through everything it
@@ -1231,7 +1232,7 @@ type LoopCandidatesReply =
 
 interface LoopRead { id: string; executor: string; input: Record<string, unknown> }
 interface LoopReadResult { id: string; ok: boolean; output?: unknown; error?: string }
-interface LoopCandidate { key: string; taskArgs: string[]; observedState?: string; exclusive?: string }
+interface LoopCandidate { key: string; taskArgs: string[]; observedState?: string; exclusive?: string; group?: string }
 interface LoopSkipped { key: string; reason: string }
 ```
 
@@ -1242,6 +1243,7 @@ interface LoopSkipped { key: string; reason: string }
   passed to `prepareTask`, which cannot serve a graph that needs no repository.
 - `observedState`: reserved, ignored in v1 (section 7).
 - `exclusive`: an exclusivity group name. At most one candidate of a group starts per tick, in candidate order, and only one that can start (a key the hub already knows, a held subject or a cap does not use the slot); the others are skipped as `deferred: one "<group>" start per tick (<subject> started first); offered again next tick`, not stopped. The loop compares the name and knows nothing else about it (pr-maintain puts its real merges in one group, so a repository that requires up-to-date branches gets one merge per tick).
+- `group`: an opaque group name of 1 to 200 characters from the key alphabet (the review graphs use `pr:<owner>/<repo>#<N>`), naming the one resource several subjects share. With the definition's `limits.maxLivePerGroup: n`, the loop starts no candidate while `n` runs of its group are live or queued **for this loop**, counting the starts of the same tick; the candidate is skipped, not stopped, as `waiting: 1 run of group "<group>" is live (<submission> (<state>)); maxLivePerGroup 1; offered again when it has ended`, and the next tick offers it again once the older run has ended. The loop records the group with the intent (`state.json`, `group`), so the runs that count are found across ticks and restarts: a record counts while the hub knows its key as queued, running or waiting (or while its submit has not landed yet); a blocked run waits for the operator and holds nothing (as in `maxLiveRuns` under `hold: "subject"`), and an ended or archived one is over (a recorded settlement does not matter: a blocked run the operator resumed is live again). The check comes after a held loop and a held subject and before the exclusivity group and the caps, so a waiting candidate uses no slot. The loop compares the name and knows nothing else about it: the plugin's hook supplies it as data, the hub learns nothing (a submission still has its one subject, [run hub §3.4](design-run-hub.md)). The limit is **per loop**, not across loops: each review graph has its own loop, and the rule wanted is one live review per pull request *and graph* (a pull request's intake review and code review are different graphs and may run side by side, as may a branch update, [PR triage §6.3](design-pr-triage-loop.md#63-several-loops-on-one-pull-request)); a limit across loops would need the hub to relate submissions of different graphs, which is exactly the plugin notion the hub must not have. Without `maxLivePerGroup` a candidate's group is ignored.
 - **Order is priority.** The engine starts the first survivors up to
   `maxStartsPerTick`; the hook should return the oldest work first.
 - At most 500 candidates per reply. Beyond that, the reply is refused as

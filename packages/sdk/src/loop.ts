@@ -26,6 +26,13 @@ export interface LoopCandidate {
    * deferred, not stopped, and are offered again next tick. The loop reads the name only to compare it.
    */
   exclusive?: string;
+  /**
+   * A group of subjects that share one resource (an opaque name such as `pr:<owner>/<repo>#<N>`). With the loop's
+   * `limits.maxLivePerGroup`, the loop starts no candidate while that many runs of the group are live or queued for the loop
+   * (checked across ticks, and within one tick); the candidate is skipped as `waiting` and offered again once an older run has
+   * ended. The loop reads the name only to compare it.
+   */
+  group?: string;
 }
 /**
  * A subject the hook looked at and does not offer this tick, with its reason (docs/design-loop.md section 14.2). The loop
@@ -87,7 +94,7 @@ function validateRead(read: unknown, index: number, ids: Set<string>): void {
 function validateCandidate(candidate: unknown, index: number, keys: Set<string>): void {
   const where = `candidates[${index}]`;
   if (!plain(candidate)) throw new LoopReplyError(`${where}: must be an object`);
-  extras(where, candidate, ["key", "taskArgs", "observedState", "exclusive"]);
+  extras(where, candidate, ["key", "taskArgs", "observedState", "exclusive", "group"]);
   if (typeof candidate.key !== "string" || !KEY.test(candidate.key)) throw new LoopReplyError(`${where}: key must be 1 to 200 characters from [A-Za-z0-9:._#/@-]`);
   if (keys.has(candidate.key)) throw new LoopReplyError(`${where}: duplicate candidate key ${JSON.stringify(candidate.key)}`);
   keys.add(candidate.key);
@@ -97,6 +104,7 @@ function validateCandidate(candidate: unknown, index: number, keys: Set<string>)
   if (args.some((a: string) => a.length > MAX_TASK_ARG_LENGTH)) throw new LoopReplyError(`${where}: a taskArgs string is longer than ${MAX_TASK_ARG_LENGTH} characters`);
   if (candidate.observedState !== undefined && typeof candidate.observedState !== "string") throw new LoopReplyError(`${where}: observedState must be a string`);
   if (candidate.exclusive !== undefined && (typeof candidate.exclusive !== "string" || !KEY.test(candidate.exclusive))) throw new LoopReplyError(`${where}: exclusive must be 1 to 200 characters from [A-Za-z0-9:._#/@-]`);
+  if (candidate.group !== undefined && (typeof candidate.group !== "string" || !KEY.test(candidate.group))) throw new LoopReplyError(`${where}: group must be 1 to 200 characters from [A-Za-z0-9:._#/@-]`);
 }
 
 function validateSkipped(skipped: unknown, index: number, keys: Set<string>, candidates: Set<string>): void {

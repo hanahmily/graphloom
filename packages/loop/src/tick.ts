@@ -65,7 +65,7 @@ export function succeededLabel(outcome: string): string | undefined {
 /** A loop's run records as the outcome scan needs them (the loop store's `LoopState`). */
 export interface ScanState {
   generations: Readonly<Record<string, number>>;
-  submissions: Readonly<Record<string, { subject: string; key: string; generation: number; intentAt: string; runId?: string; abandonedAt?: string; settled?: unknown }>>;
+  submissions: Readonly<Record<string, { subject: string; key: string; generation: number; intentAt: string; runId?: string; group?: string; abandonedAt?: string; settled?: unknown }>>;
 }
 
 /**
@@ -162,6 +162,41 @@ export interface TickDecisionsInput {
   lookupSubject?: (subject: string) => SubjectView | undefined;
   /** The loop is held (docs/design-loop.md section 8.1): nothing starts. */
   held?: { subject: string; outcome: string };
+  /**
+   * The loop's recorded submissions (its store's), read only when the definition sets `limits.maxLivePerGroup`: a record with a
+   * `group` that has not ended counts toward its group while the hub says its key is live or queued.
+   */
+  submissions?: ScanState["submissions"];
+}
+
+/**
+ * Pure: the runs of this loop that are live or queued now, by group. A record counts while the hub knows its key as queued,
+ * running or waiting, or while its submit is still unresolved (an intent with no run id that was not abandoned); a blocked run
+ * waits for the operator and holds nothing (as in `liveRunCount` under `hold: "subject"`), and an ended or archived one is over. A recorded settlement does not matter: a blocked run the operator resumed is live again.
+ */
+export function liveGroupRuns(submissions: ScanState["submissions"] | undefined, lookup: (key: string) => KeyView | undefined): Map<string, string[]> {
+  const live = new Map<string, string[]>();
+  if (submissions === undefined) return live;
+  const records = Object.values(submissions)
+    .filter((r) => r.group !== undefined && r.abandonedAt === undefined)
+    .sort((a, b) => (a.intentAt < b.intentAt ? -1 : a.intentAt > b.intentAt ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  for (const r of records) {
+    const view = lookup(r.key);
+    let holder: string;
+    if (view === undefined) {
+      if (r.runId !== undefined) continue;
+      holder = `${r.subject} (submit pending)`;
+    } else {
+      if (view.archived) continue;
+      const state = mapHubState(view.state, { archived: false });
+      if (state !== "queued" && state !== "running" && state !== "waiting") continue;
+      holder = `${view.id ?? r.subject} (${view.state ?? "live"})`;
+    }
+    const list = live.get(r.group!) ?? [];
+    list.push(holder);
+    live.set(r.group!, list);
+  }
+  return live;
 }
 
 function generationOf(generations: TickDecisionsInput["generations"], subject: string): number {
@@ -210,7 +245,9 @@ export function tickDecisions(input: TickDecisionsInput): TickResult {
   }
   const decided = decide({
     loop, now: input.now, candidates: rest, knownKeys, ...(input.generations !== undefined ? { generations: input.generations } : {}),
-    liveRunCount: input.liveRunCount, startsToday: input.startsToday, subjectLocks, ...(input.held !== undefined ? { held: input.held } : {}),
+    liveRunCount: input.liveRunCount, startsToday: input.startsToday, subjectLocks,
+    ...(loop.limits.maxLivePerGroup !== undefined && outcome.candidates.some((c) => c.group !== undefined) ? { liveGroups: liveGroupRuns(input.submissions, input.lookup) } : {}),
+    ...(input.held !== undefined ? { held: input.held } : {}),
   });
   let next = 0;
   const decisions = outcome.candidates.map((candidate, index): Decision => tooLong.has(index)

@@ -4,7 +4,7 @@
 import { checkTaskRequestTemplate, TaskRequestError } from "./task-request.js";
 
 /** `maxStartsPerDay` is optional: a loop that omits it has no daily cap (its starts are bounded by the other two). */
-export interface LoopLimits { maxStartsPerTick: number; maxLiveRuns: number; maxStartsPerDay?: number }
+export interface LoopLimits { maxStartsPerTick: number; maxLiveRuns: number; maxStartsPerDay?: number; maxLivePerGroup?: number }
 
 /** How a tick turns a candidate into a submission's task: the request text and the grants the task carries. */
 export interface LoopTask {
@@ -91,7 +91,7 @@ export const MAX_TOOLCHAIN_FROM = 200;
 export const MAX_TOOLCHAINS = 8;
 const GRANTS = ["sourceRepair", "validatorSubstitution"];
 export const MAX_REQUEST_CHARS = 2000;
-const LIMITS = ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay"];
+const LIMITS = ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay", "maxLivePerGroup"];
 
 function fail(rule: string): never {
   throw new LoopDefinitionError(`loop definition: ${rule}`);
@@ -210,6 +210,7 @@ export function parseLoopDefinition(value: unknown): LoopDefinition {
     },
   };
   if (l.maxStartsPerDay !== undefined) definition.limits.maxStartsPerDay = count(l, "maxStartsPerDay");
+  if (l.maxLivePerGroup !== undefined) definition.limits.maxLivePerGroup = count(l, "maxLivePerGroup");
   if (o.version !== undefined) definition.version = text(o, "version");
   if (o.repo !== undefined) definition.repo = text(o, "repo");
   if (o.task !== undefined) definition.task = parseTask(o.task);

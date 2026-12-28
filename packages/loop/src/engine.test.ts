@@ -44,6 +44,26 @@ describe("decide", () => {
     expect(next.map((d) => d.action)).toEqual(["skip", "start"]);
   });
 
+  it("limits live runs per group: a group at its limit waits with the holder named, other groups and ungrouped candidates start, and starts this tick count", () => {
+    const g = (key: string, group?: string) => ({ key, taskArgs: [], ...(group !== undefined ? { group } : {}) });
+    const live = new Map([["pr:o/r#1", ["s-1 (running)"]]]);
+    const ds = decide(input({ limits: { maxLivePerGroup: 1 }, liveGroups: live, candidates: [g("a", "pr:o/r#1"), g("b", "pr:o/r#2"), g("c", "pr:o/r#2"), g("d")] }));
+    expect(ds.map((d) => d.action)).toEqual(["skip", "start", "skip", "start"]);
+    expect((ds[0] as { reason: string }).reason).toBe('waiting: 1 run of group "pr:o/r#1" is live (s-1 (running)); maxLivePerGroup 1; offered again when it has ended');
+    expect((ds[2] as { reason: string }).reason).toMatch(/^waiting: 1 run of group "pr:o\/r#2" is live \(b \(starting this tick\)\)/);
+    expect(ds[1]).toMatchObject({ group: "pr:o/r#2" });
+    expect(ds[3]).not.toHaveProperty("group");
+    // A limit of 2 admits a second; without a limit the group is only data.
+    expect(decide(input({ limits: { maxLivePerGroup: 2 }, liveGroups: live, candidates: [g("a", "pr:o/r#1"), g("b", "pr:o/r#1")] })).map((d) => d.action)).toEqual(["start", "skip"]);
+    expect(decide(input({ liveGroups: live, candidates: [g("a", "pr:o/r#1")] })).map((d) => d.action)).toEqual(["start"]);
+  });
+
+  it("a group that waits uses no cap and no exclusivity slot", () => {
+    const live = new Map([["G", ["s-1 (queued)"]]]);
+    const ds = decide(input({ limits: { maxLivePerGroup: 1, maxStartsPerTick: 1 }, liveGroups: live, candidates: [{ key: "a", taskArgs: [], group: "G", exclusive: "x" }, { key: "b", taskArgs: [], exclusive: "x" }] }));
+    expect(ds.map((d) => d.action)).toEqual(["skip", "start"]);
+  });
+
   it("an absent maxStartsPerDay never limits; a declared one still does", () => {
     const withoutCap = parseLoopDefinition({ name: "L", every: "1m", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 100, maxLiveRuns: 100 } });
     expect(withoutCap.limits.maxStartsPerDay).toBeUndefined();

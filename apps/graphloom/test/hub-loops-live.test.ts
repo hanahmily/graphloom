@@ -226,6 +226,47 @@ describe("a live tick", () => {
   });
 });
 
+describe("one live run per group (limits.maxLivePerGroup, issue 537)", () => {
+  const grouped = (...pairs: Array<[string, string]>): EvaluateOutcome => ({ kind: "candidates", candidates: pairs.map(([key, group]): LoopCandidate => ({ key, taskArgs: ["arg"], group })), transcript });
+  const HEAD1 = "review:o/r#1@" + "a".repeat(40);
+  const HEAD2 = "review:o/r#1@" + "b".repeat(40);
+  const OTHER = "review:o/r#2@" + "c".repeat(40);
+
+  it("two heads of one pull request: one review runs, the newer waits with the older run named, and another pull request is not held", async () => {
+    const w = await world({ limits: { maxStartsPerTick: 5, maxLiveRuns: 5, maxStartsPerDay: 5, maxLivePerGroup: 1 } }, grouped([HEAD1, "pr:o/r#1"]));
+    await w.live();
+    const first = await w.tick();
+    expect(first.decisions).toMatchObject([{ subject: HEAD1, action: "start" }]);
+    const older = w.hub.lookupKey(KEY(HEAD1), false)!;
+    expect((await w.peek()).submissions[KEY(HEAD1)]).toMatchObject({ group: "pr:o/r#1" });
+    // The pull request has a new head and the label is applied again, with another pull request's review beside it.
+    w.state.next = grouped([HEAD2, "pr:o/r#1"], [OTHER, "pr:o/r#2"]);
+    const second = await w.tick();
+    expect(second.decisions.map((d) => [d.subject, d.action])).toEqual([[HEAD2, "skip"], [OTHER, "start"]]);
+    expect(second.decisions[0]!.reason).toBe(`waiting: 1 run of group "pr:o/r#1" is live (${older.id} (queued)); maxLivePerGroup 1; offered again when it has ended`);
+    // The dry run and the loop's decisions show the same reason.
+    expect((await w.dry()).decisions[0]).toMatchObject({ subject: HEAD2, action: "skip", reason: expect.stringMatching(/^waiting: 1 run of group "pr:o\/r#1" is live/) });
+    expect((await w.loops.decisions("nightly", 5)).entries.length).toBeGreaterThan(0);
+    expect(w.state.submitted).toEqual([KEY(HEAD1), KEY(OTHER)]);
+  });
+
+  it("a branch update and a review of the same pull request run at once: a loop with no group limit never waits for a review", async () => {
+    const w = await world({ limits: { maxStartsPerTick: 5, maxLiveRuns: 5, maxStartsPerDay: 5, maxLivePerGroup: 1 } }, grouped([HEAD1, "pr:o/r#1"]));
+    await w.live();
+    await w.tick();
+    const other = path.join(w.work, "maintain.json");
+    await writeFile(other, JSON.stringify({ name: "maintain", every: "1d", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 5, maxLiveRuns: 5, maxStartsPerDay: 5 }, task: { request: "Update {args}." } }));
+    await w.loops.addLoop(other);
+    await w.loops.enableLoop("maintain", { dryRun: false });
+    // pr-maintain's subject names the pull request and head in its own words, and its candidate carries no group.
+    w.state.next = { kind: "candidates", candidates: [{ key: "github:o/r#1@" + "a".repeat(12), taskArgs: ["o/r 1"] }], transcript };
+    const update = await w.loops.tickLoop("maintain", { dryRun: false });
+    expect(update.decisions).toMatchObject([{ action: "start" }]);
+    expect(w.hub.lookupKey(KEY(HEAD1), false)).toMatchObject({ state: "queued" });
+    expect(w.hub.lookupKey("loop:maintain:github:o/r#1@" + "a".repeat(12) + ":0", false)).toMatchObject({ state: "queued" });
+  });
+});
+
 describe("task building", () => {
   it("skips a candidate with a control character as unsafe and starts the rest; nothing for it is written", async () => {
     const w = await world({}, { kind: "candidates", candidates: [{ key: "bad\nkey", taskArgs: [] }, { key: "ok", taskArgs: ["x"] }, { key: "arg", taskArgs: ["line\nbreak"] }], transcript });

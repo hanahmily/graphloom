@@ -6,7 +6,7 @@ import path from "node:path";
 import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
 import { afterAll, describe, expect, it } from "vitest";
 import { LEDGER_MOVED } from "../src/kit/constants.js";
-import { ledgerRead, oldValue, parseSectionRecord, priorChunkText, priorState, readBaselines, reviewLedgerWriteCommands, reviewMigrationOf, writtenReviewLedger } from "../src/kit/ledger.js";
+import { ledgerRead, ledgerWriteCommands, oldValue, parseSectionRecord, priorChunkText, priorState, readBaselines, reviewLedgerWriteCommands, reviewMigrationOf, writtenReviewLedger } from "../src/kit/ledger.js";
 import { blobId, DESIGN_SCHEMA, migratedDesignMarkdown, migratedTrees, migrateV1, MOVED_REASON, reviewMarkdown, REVIEW_SCHEMA, SKIPPED_NOTE, SUPERSEDED_REASON, topLedgerJson, treeId } from "../src/kit/ledgerv2.js";
 import { registryOf } from "../src/prior.js";
 import { ledgerPatch, ledgerPublishedCommand, planReview } from "../src/publish.js";
@@ -356,6 +356,31 @@ describe("writing the review section, against a real repository (design-pr-revie
     await chmod(path.join(bin, "git"), 0o755);
     return { PATH: `${bin}:${process.env.PATH ?? ""}`, REAL_GIT: real, RACE_REF: LEDGER_REF, RACE_TIMES: String(n), RACE_COUNT: path.join(repo.dir, ".git", "race-count") };
   }
+
+  it("keeps both sections when the intake review and the code review write at the same time, from real concurrent processes (issue 537)", async () => {
+    const repo = await repoOf();
+    await v2Ledger(repo.dir, { design: DESIGN, review: REVIEW });
+    // The files the design section's write commits beside its ledger.json, as the intake review's worktree holds them.
+    await mkdir(path.join(repo.dir, ".graphloom", "review"), { recursive: true });
+    for (const f of ["qa.json", "report.json", "necessity.json"]) await writeFile(path.join(repo.dir, ".graphloom", "review", f), "{}\n");
+    for (let round = 0; round < 8; round++) {
+      // Both runs read the ledger at the same value, as two Fetch stages would, then write at once.
+      const { evidence } = await repo.reads();
+      const read = ledgerRead(evidence)!;
+      const prior = priorState(evidence, oldValue(read.ledger));
+      const baselines = readBaselines(read.ledger, prior, PR)!;
+      const reviewJson = JSON.stringify({ schema: REVIEW_SCHEMA, heads: [{ sha: PR.head }], tag: `review-${round}`, findings: [] });
+      const designJson = JSON.stringify({ ...DESIGN, tag: `design-${round}` });
+      const reviewWrite = reviewLedgerWriteCommands(PR, oldValue(read.ledger), baselines.review, reviewJson, reviewMarkdown(LEDGER_PULL), reviewMigrationOf(prior, PR), MESSAGE);
+      const designWrite = ledgerWriteCommands(PR, oldValue(read.ledger), baselines.design, designJson, "# design\n");
+      const outcomes = await Promise.allSettled([run(repo, reviewWrite), run(repo, designWrite)]);
+      expect(outcomes.map((o) => o.status)).toEqual(["fulfilled", "fulfilled"]);
+      const now = await repo.git("rev-parse", LEDGER_REF);
+      expect(JSON.parse(await repo.git("show", `${now}:review/ledger.json`))).toMatchObject({ tag: `review-${round}` });
+      expect(JSON.parse(await repo.git("show", `${now}:design/ledger.json`))).toMatchObject({ tag: `design-${round}` });
+      expect(await repo.git("show", `${now}:ledger.json`)).toBe(TOP);
+    }
+  });
 
   it("starts again from the ref's new value when it loses the update-ref race, at most three times, then stops \"ledger moved\"", async () => {
     const repo = await repoOf();
