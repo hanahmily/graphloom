@@ -24,7 +24,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "cfa9a71206e601baf0f3a750229b29610225cd2ab6ff67401475601c5661ad2d",
+    "sourceTree": "7bcd7ef1e0927e98314b23cdc986e69bb9bbb4f18bde688e8819982a7938d13f",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
       "package.json": "5b0ce2c4f08528b007d24d50a8b22ea034e725f76238f9adf7f5809730eda9cc",
@@ -66,7 +66,7 @@
       "src/kit/bounds.ts": "22951122d81178bbb988d2f45837e0f0408a11100aa7fa66273ff19a48e77abb",
       "src/kit/briefing.ts": "97a662e80b15ab72a9488ab908c060f70297a1ca62f7780d1c526aed80d8cd3c",
       "src/kit/cards.ts": "004c0ca285feb33b7d98986a26ca3910636ac334f46c184e1e48f9321a0a8b9e",
-      "src/kit/catchup.ts": "142f835e2cc203ddeee408079c0850774308f65a05c0ccffa5c87f1a86771fc9",
+      "src/kit/catchup.ts": "ae5f1cb9521b086edd94299a9258744da804554e625ed6e7d393b77fb3ea7005",
       "src/kit/changelog.ts": "92ebbc6358682cffc8e6c512e5d795d39d2b71e79a1d154bc04346cc09f8e902",
       "src/kit/cites.ts": "aac861a7321fb094c1e6a199b1c53c34dddb98df29bc2e9812ca4d4ad6f28725",
       "src/kit/claimrecord.ts": "90c59b0282bd4632f588af77a3f51c669c2e9d2a13fc5f4ee6338651930dab08",
@@ -184,7 +184,7 @@
       "test/delivery-acceptance.test.ts": "659c8ad13398577423675fc9a878973161713d8d1636011a13766ade1f0e79d5",
       "test/fit-assignment.test.ts": "fbf7f6103b4f42e3b3c124aa35c4ff30f4ad7ad68fa011766c92bf565ba9144e",
       "test/fresh-session.test.ts": "ec42617d2a697a9d73a9db415fa12d3588f70f22afd87ecfa574d85a1152c037",
-      "test/issue-fix.test.ts": "ea413b77e1932903e844a994347aacc95a8f8d4052e2ccaaac092d5d2f05620d",
+      "test/issue-fix.test.ts": "e4b77f57f14167ad759ea0d87594e8ae9596bb4ad40a62db4909e1a28d6ebd50",
       "test/issues.test.ts": "2002cb4156c8ee5902a90667735a5c506c9d1bb73733023e2b33f5b9ac06c82f",
       "test/kit-drift.test.ts": "a5288353181a83d1aed4e6b0adb330c4a8044f7e3ed7ae10d9a149a8210ef0b3",
       "test/loop.test.ts": "8b71f920df87f7a02d39fa1e3f42e21106adb319c1f947e3cbbb910f98cc7286",

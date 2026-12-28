@@ -146,7 +146,7 @@ export function validItems(output: unknown, delta: Delta): { items: CatchUpItem[
   const items: CatchUpItem[] = [];
   const seen = new Set<string>();
   for (const raw of list) {
-    if (!isObject(raw) || typeof raw.path !== "string" || !Number.isInteger(raw.line) || (raw.line as number) < 1 || typeof raw.text !== "string") continue;
+    if (!isObject(raw) || typeof raw.path !== "string" || typeof raw.line !== "number" || !Number.isInteger(raw.line) || raw.line < 1 || typeof raw.text !== "string") continue;
     const f = delta.files.find((x) => x.path === raw.path);
     const body = raw.text.replace(/\s+/g, " ").trim();
     if (f === undefined || body === "" || !f.parsed.lines.some((l) => l.kind === "add" && l.line === raw.line)) continue;
