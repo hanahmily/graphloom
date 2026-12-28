@@ -52,7 +52,7 @@ describe("approval decisions", () => {
     const next = await applyApproval(state, { approvalId: "publish", decision: "approve", operator: "maintainer" });
     expect(next.stateRevision).toBe(8);
     const evidence = next.evidence.at(-1)!;
-    expect(evidence).toMatchObject({ kind: "other", generation: 3 });
+    expect(evidence).toMatchObject({ kind: "other", generation: 3, origin: { by: "operator" } });
     expect(evidence.payload as OperatorApprovalPayload).toMatchObject({
       type: "operator-approval",
       approvalId: "publish",

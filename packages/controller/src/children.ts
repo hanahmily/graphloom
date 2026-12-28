@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import {
   assertBoundedJson,
+  type EvidenceOrigin,
   type EvidenceRecord,
   type JobSpec,
   type ModelCallRefusal,
@@ -14,7 +15,7 @@ import {
 import type { ChildOperationPort, JobConfinement, JobResult, Runner } from "@graphloom/runner";
 import { newEvidenceRef, type EvidenceProducer } from "./admit.js";
 import { externalizeRecord, markExternalized } from "./evidence.js";
-import { continuedOperations, earlierToolCallRefusal } from "./agent-sessions.js";
+import { continuedOperations, dispatchKey, earlierToolCallRefusal } from "./agent-sessions.js";
 import { resolveExecutorPin } from "./executor-catalog.js";
 import { boundedRetryAfter, recordExecutorFailure } from "./executor-failure.js";
 import { withDirectoryLock } from "./lock.js";
@@ -229,11 +230,15 @@ export function createChildPort(parent: ParentJob, deps: ChildPortDeps): Control
         parentOperationId: record.parentOperationId,
         toolCallId: record.toolCallId,
       };
+      // A tool call belongs to the agent job that made it: its origin and dispatch key are the parent job's.
+      const parent = working.pendingDispatch?.operationId === record.parentOperationId ? working.pendingDispatch : undefined;
+      const origin: EvidenceOrigin | undefined = parent?.origin !== undefined ? { by: parent.origin, dispatchKey: dispatchKey(parent.job) } : undefined;
       const added: EvidenceRecord[] = (result.evidence ?? []).map((item) =>
         externalizeRecord(working.stateDir, {
           ref: newEvidenceRef(working),
           kind: item.kind,
           generation: working.generation,
+          ...(origin !== undefined ? { origin } : {}),
           payload:
             item.payload !== null && typeof item.payload === "object" && !Array.isArray(item.payload)
               ? { ...(item.payload as Record<string, unknown>), producer }
@@ -253,6 +258,7 @@ export function createChildPort(parent: ParentJob, deps: ChildPortDeps): Control
       if (result.status !== "ok") {
         next = recordExecutorFailure(next, {
           producer,
+          origin,
           stageId: record.stageId,
           attempt: record.attempt,
           executor: job.executor,

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { MAX_APPROVAL_FILE_BYTES, MAX_APPROVAL_INPUT_CHARS, type ApprovalDeclaration, type ApprovalInputDeclaration } from "@graphloom/sdk";
-import { newEvidenceRef } from "./admit.js";
+import { OPERATOR_ORIGIN, newEvidenceRef } from "./admit.js";
 import type { DurableRunState } from "./state.js";
 
 /** `graphloom resume <run> --approve <id>` or `--decline <id> [--reason <text>]`. */
@@ -179,7 +179,7 @@ export async function applyApproval(state: DurableRunState, request: ApprovalReq
   const ref = newEvidenceRef(state);
   return {
     ...state,
-    evidence: [...state.evidence, { ref, kind: "other", generation: state.generation, payload }],
+    evidence: [...state.evidence, { ref, kind: "other", generation: state.generation, origin: OPERATOR_ORIGIN, payload }],
     stateRevision: state.stateRevision + 1,
   };
 }

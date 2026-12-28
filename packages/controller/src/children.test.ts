@@ -307,6 +307,8 @@ describe("agent tool calls as child operations (#40)", () => {
       parentOperationId: parentOp,
       toolCallId: "c1",
     });
+    // The tool call's record carries the parent job's origin and dispatch key.
+    expect(childEvidence?.origin).toMatchObject({ by: "graph", dispatchKey: expect.any(String) });
     // Parent + child + reviewer spend jobs; the agent's two model requests replace its flat invocation charge.
     expect(state.budgets.jobs).toBe(128 - 3);
     expect(state.budgets.agentInvocations).toBe(64 - 2 - 1);

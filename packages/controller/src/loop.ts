@@ -8,6 +8,8 @@ import path from "node:path";
 import { readStopRequest } from "./stop-request.js";
 import { promisify } from "node:util";
 import type {
+  EvidenceOrigin,
+  EvidenceOriginBy,
   CaseFinding,
   CaseFindingOutcome,
   EntryOffer,
@@ -95,7 +97,7 @@ import {
 } from "./owner.js";
 import { isUnsettled, reconcilePendingDispatch } from "./reconcile.js";
 import { createChildPort, reconcileChildOperations } from "./children.js";
-import { agentSessionViews, continuationRefusal, recordAgentSession, sessionForDispatch, wipeAgentSessions } from "./agent-sessions.js";
+import { agentSessionViews, continuationRefusal, dispatchKey, recordAgentSession, sessionForDispatch, wipeAgentSessions } from "./agent-sessions.js";
 import { batchProblem } from "@graphloom/sdk";
 import { citedEvidence, loadRunState, nextStageAttempt, pendingRecord, updatePendingRecord, type PendingBatchEntry, type ProbeRecord, NO_PROGRESS_STOP_REASON, MAX_HOST_CHANGE_RECORDS, recordRemedy, type DurableRunState, saveRunState } from "./state.js";
 import { stopMarkOf } from "./stop-class.js";
@@ -543,6 +545,7 @@ async function runNormalLoopSteps(
           limit: queuedRetry.limit,
           graphCorrectionTrial: queuedRetry.graphCorrectionTrial,
           supervisorWorkDispatch: queuedRetry.supervisorWorkDispatch,
+          ...(queuedRetry.origin !== undefined ? { origin: queuedRetry.origin } : {}),
           ...(queuedRetry.reason !== undefined ? { reason: queuedRetry.reason } : {}),
           ...(queuedRetry.timeoutChain !== undefined ? { timeoutChain: queuedRetry.timeoutChain } : {}),
         };
@@ -2983,6 +2986,8 @@ interface RetryFlags {
   limit: number;
   graphCorrectionTrial: boolean;
   supervisorWorkDispatch: boolean;
+  /** Who dispatched the job the first time, kept across its retries. */
+  origin?: EvidenceOriginBy;
   /** The dispatch reason, when the controller runs the job again for another cause than a declared-retryable failure. */
   reason?: string;
   /**
@@ -3157,6 +3162,7 @@ async function prepareDispatch(
       stageId: job.stageId,
       job,
       status: "waiting",
+      origin: admissionOrigin(state, retry, recheck),
       ...(job.executor !== undefined ? { executor: job.executor } : {}),
       ...(notBefore !== undefined ? { notBefore } : {}),
       ...(session !== undefined ? { session } : {}),
@@ -3841,6 +3847,8 @@ function applyDispatchResult(
 ): DurableRunState {
   const { job, operationId, generation, isCorrection, result, candidateDigest } = args;
   let next = state;
+  // Who dispatched the job, read before settling can change the run's mode (a failure enters recovery).
+  const origin = dispatchOrigin(state, job);
   /** A read-only command job, settled either way, is kept for a recheck to run again (recheck.ts). */
   const keepCheckJob = (s: DurableRunState, evidenceBefore: number): DurableRunState =>
     args.hostChange === true
@@ -3929,8 +3937,9 @@ function applyDispatchResult(
 
   const evidenceBefore = next.evidence.length;
   if (result.status !== "ok") {
-    next = recordExecutorFailure(recordJobEvidence(next, job, producer, result.evidence, candidateDigest), {
+    next = recordExecutorFailure(recordJobEvidence(next, job, producer, result.evidence, candidateDigest, origin), {
       producer,
+      origin,
       stageId: job.stageId,
       attempt: next.current.attempt,
       executor: job.executor,
@@ -3956,6 +3965,7 @@ function applyDispatchResult(
     const retryFlags = {
       graphCorrectionTrial: args.graphCorrectionTrial,
       supervisorWorkDispatch: args.supervisorWorkDispatch,
+      origin: origin.by,
       ...(timeoutChain !== undefined ? { timeoutChain } : {}),
     };
     if (result.failureKind === "quota") {
@@ -4013,7 +4023,7 @@ function applyDispatchResult(
     };
   }
 
-  next = clearRetryCount(recordJobEvidence(next, job, producer, result.evidence, candidateDigest), job);
+  next = clearRetryCount(recordJobEvidence(next, job, producer, result.evidence, candidateDigest, origin), job);
   next = keepCheckJob(next, evidenceBefore);
   next = recordContractStreak(next, job, result.evidence);
 
@@ -4296,12 +4306,31 @@ export function classifyAgentResult(definition: GraphDefinition, job: JobSpec, i
   };
 }
 
+/** Who dispatches a job admitted now (see `dispatchOrigin`), unless a retry carries the first dispatch's. */
+function admissionOrigin(state: DurableRunState, retry: RetryFlags | undefined, recheck: RecheckDispatch | undefined): EvidenceOriginBy {
+  return retry?.origin ?? recheck?.request.by ?? (state.mode === "recovery" ? "supervisor" : "graph");
+}
+
+/**
+ * Who dispatched the settling job, and under which dispatch key, as fixed at
+ * its admission (carried through retries and a resume): a recheck
+ * is its requester's (the supervisor's `validate` with `rerun`, or the
+ * operator's `resume --recheck`); anything else dispatched in recovery is the
+ * supervisor's; the rest is the graph's own.
+ */
+function dispatchOrigin(state: DurableRunState, job: JobSpec): EvidenceOrigin {
+  const pending = state.pendingDispatch;
+  const by = pending?.origin ?? pending?.retry?.origin ?? pending?.recheck?.by ?? (state.mode === "recovery" ? "supervisor" : "graph");
+  return { by, dispatchKey: dispatchKey(job) };
+}
+
 function recordJobEvidence(
   next: DurableRunState,
   job: JobSpec,
   producer: EvidenceProducer,
   evidence: Awaited<ReturnType<Runner["runJob"]>>["evidence"],
   candidateDigest?: string,
+  origin?: EvidenceOrigin,
 ): DurableRunState {
   if (evidence) {
     const added: EvidenceRecord[] = [];
@@ -4314,6 +4343,7 @@ function recordJobEvidence(
         kind: classified !== undefined ? classified.kind : claimed === undefined ? item.kind : "other",
         generation: next.generation,
         ...(candidateDigest !== undefined ? { candidateDigest } : {}),
+        ...(origin !== undefined ? { origin } : {}),
         ...(job.resultSchema !== undefined ? { resultSchema: job.resultSchema } : {}),
         ...(classified !== undefined ? { contract: classified.contract } : {}),
       };

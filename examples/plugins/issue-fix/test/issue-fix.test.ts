@@ -210,6 +210,8 @@ interface Scenario {
    * view from before sessions were kept); `contract` holds them to decision-record-v2, as those were; the last one
    * changes the candidate unless `keepCandidate`.
    */
+  /** Stamp every job's evidence with its origin (the controller's `EvidenceRecord.origin`), as a state recorded since 0.41.3 has it. */
+  origins?: boolean;
   supervisorRecords?: Array<{ afterWork: number; outputs: unknown[]; contract?: boolean; unlisted?: boolean; keepCandidate?: boolean }>;
   issueBody?: string;
   /** Fields the get-issue item carries beside the body (the executor's `bodyTruncated`, `bodyLength`). */
@@ -400,11 +402,12 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   const budgets = { agentInvocations: 32, jobs: 64, decisions: 128, corrections: scenario.corrections ?? 8 };
   const config = withReentries(scenario.profile ?? BANYANDB, scenario.graphReenters);
 
-  const record = (kind: EvidenceRecord["kind"], payload: Record<string, unknown>, job: JobSpec | undefined, op: string): EvidenceRecord => {
+  const record = (kind: EvidenceRecord["kind"], payload: Record<string, unknown>, job: JobSpec | undefined, op: string, by: "graph" | "supervisor" = "graph"): EvidenceRecord => {
     const e: EvidenceRecord = {
       ref: `ev-${++seq}`,
       kind,
       generation,
+      ...(scenario.origins === true && job !== undefined ? { origin: { by, dispatchKey: job.jobId ?? `${job.purpose}:${job.executor?.id ?? job.kind}` } } : {}),
       candidateDigest: digest,
       ...(job?.resultSchema !== undefined ? { resultSchema: job.resultSchema } : {}),
       payload: job === undefined ? payload : { ...payload, producer: { operationId: op, stageId: job.stageId, purpose: job.purpose, readOnly: job.readOnly === true, kind: job.kind, ...(job.executor ? { executorId: job.executor.id } : {}), ...(job.tag !== undefined ? { tag: job.tag } : {}) } },
@@ -677,7 +680,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         if (i === outputs.length - 1 && keepCandidate !== true) digest = `d${++changed}`;
         const free: JobSpec = { stageId: "fix", kind: "agent", purpose: "work", instruction: "supervisor work", readOnly: false, executor: { id: "graphloom.coding-agent/run" }, ...(contract === true ? { resultSchema: "decision-record-v2" } : {}) };
         const sop = `op-sup-${step}-${i}`;
-        record("other", { codingAgent: { harness: "claude-code", status: "completed", output } }, free, sop);
+        record("other", { codingAgent: { harness: "claude-code", status: "completed", output } }, free, sop, "supervisor");
         if (unlisted !== true) {
           sessions.push({ operationId: sop, stageId: "fix", attempt: 1, generation, dispatchKey: "work:graphloom.coding-agent/run", executorId: "graphloom.coding-agent/run", status: "ok", ...(i > 0 ? { continuedFrom: `op-sup-${step}-${i - 1}` } : {}) });
         }
@@ -5496,6 +5499,24 @@ describe("acceptance coverage on a record recovery work gave (0.41.1, live run h
       expect(works(jobs)).toHaveLength(4);
       expect(decisions.filter((d) => d.reason.includes(RESTATE))).toHaveLength(1);
     }
+  });
+
+  it("tells the supervisor's records by their origin, with or without the sessions listed (0.41.3)", () => {
+    for (const unlisted of [false, true]) {
+      for (const contract of [true, false]) {
+        const { decision, decisions, jobs } = live({ origins: true, supervisorRecords: [{ afterWork: 3, outputs: SUPERVISOR, contract, unlisted }] });
+        const shape = JSON.stringify({ unlisted, contract });
+        expect(decision.action, shape).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+        expect(works(jobs), shape).toHaveLength(4);
+        expect(decisions.filter((d) => d.reason.includes(RESTATE)), shape).toHaveLength(1);
+      }
+    }
+  });
+
+  it("trusts the origin over the sessions: a record stamped as the graph's own implementer job is not asked about", () => {
+    // Stamped records of the implementer's job; the sessions list it too.
+    const { decisions } = simulate({ plans: [PLANNED], implement: [PLANNED, COVERED], files: FILES, origins: true });
+    expect(decisions.some((d) => d.reason.includes(RESTATE))).toBe(false);
   });
 
   it("takes the old path when the restated record still lacks the coverage: the supervisor, after the spent corrections", () => {

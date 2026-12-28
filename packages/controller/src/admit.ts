@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isEvidenceUnavailable, stableHash as stableDigest } from "@graphloom/sdk";
 import { HostObservationError } from "./host-validators.js";
 import type {
+  EvidenceOrigin,
   EvidenceRecord,
   Receipt,
   ValidateSpec,
@@ -643,6 +644,9 @@ function assertSeparateReviewer(
 function bumpRevision(state: DurableRunState): DurableRunState {
   return { ...state, stateRevision: state.stateRevision + 1 };
 }
+
+/** Origin of the evidence an operator's own decision records (an answer, a decline, an approval). */
+export const OPERATOR_ORIGIN: EvidenceOrigin = Object.freeze({ by: "operator" as const });
 
 export function newEvidenceRef(state: DurableRunState): string {
   state.evidenceSeq += 1;

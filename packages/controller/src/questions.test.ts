@@ -227,6 +227,8 @@ describe("a supervisor stop that asks the operator a question (§19)", () => {
     const payload = answers[0]!.payload as OperatorAnswerPayload;
     expect(payload).toMatchObject({ questionId: "grain", decision: "answer", text: "Per row: batches are an implementation detail.", operator: "maintainer", stopReason: "needs maintainer decision", askedIn: before.recoveryEpisodeId });
     expect(answers[0]!.generation).toBeGreaterThan(before.generation);
+    // The operator's own decision: origin `operator`, no job and so no dispatch key.
+    expect(answers[0]!.origin).toEqual({ by: "operator" });
     expect(input.trigger.evidenceRefs?.[0]).toBe(answers[0]!.ref);
     // The receipt Write earned before the stop is the one the run completed on.
     expect(state.receipts.filter((r) => r.stageId === "write" && r.valid).map((r) => r.id)).toEqual(writeReceipts.map((r) => r.id));

@@ -85,7 +85,9 @@ export interface PendingDispatch {
    * declared retryable. A retry dropped before it reached the runner (Stop or
    * a crash during its backoff) is queued again on resume, not lost.
    */
-  retry?: { attempt: number; limit: number; graphCorrectionTrial: boolean; supervisorWorkDispatch: boolean; reason?: string; timeoutChain?: string };
+  retry?: { attempt: number; limit: number; graphCorrectionTrial: boolean; supervisorWorkDispatch: boolean; origin?: import("@graphloom/sdk").EvidenceOriginBy; reason?: string; timeoutChain?: string };
+  /** Who dispatched the job (`EvidenceRecord.origin.by`), fixed at admission so a retry or a resume keeps it. Absent on a dispatch recorded before it was kept. */
+  origin?: import("@graphloom/sdk").EvidenceOriginBy;
   /** Set when this dispatch re-runs a requirement's check (`PendingRecheck`); its stage is validated once it settles. */
   recheck?: RecheckRequest & { confined: boolean };
 }
@@ -669,6 +671,8 @@ export interface DurableRunState {
     limit: number;
     graphCorrectionTrial: boolean;
     supervisorWorkDispatch: boolean;
+    /** Who dispatched the failed job, kept for the run again (`EvidenceRecord.origin.by`). */
+    origin?: import("@graphloom/sdk").EvidenceOriginBy;
     /** Why the controller runs it again, when not a declared-retryable failure (a timed-out session continued). */
     reason?: string;
     /** The attempt whose timeout-continuation allowance this run shares (see `timeoutContinuations`). */

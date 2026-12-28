@@ -132,6 +132,7 @@ export function assertValidationInput(value: unknown): ValidationInput {
     requireString(e, "ref");
     requireString(e, "kind");
     requireNumber(e, "generation");
+    assertEvidenceOrigin(e["origin"]);
   }
   if (obj["candidateFingerprint"] !== undefined && typeof obj["candidateFingerprint"] !== "string") {
     throw new WireValidationError("malformed", "candidateFingerprint must be a string");
@@ -840,7 +841,7 @@ export function assertRunView(value: unknown): RunView {
   asObject(obj["task"], "task");
   asObject(obj["current"], "current");
   requireArray(obj, "receipts");
-  requireArray(obj, "evidence");
+  for (const item of requireArray(obj, "evidence")) assertEvidenceOrigin(asObject(item, "evidence")["origin"]);
   requireArray(obj, "outstanding");
   asObject(obj["budgets"], "budgets");
   requireArray(obj, "validatorBindings");
@@ -944,4 +945,16 @@ function requireArray(obj: Record<string, unknown>, key: string): unknown[] {
     throw new WireValidationError("malformed", `${key} must be an array`);
   }
   return v;
+}
+
+/** An evidence record's `origin`, when present: a known producer and an optional dispatch key. */
+function assertEvidenceOrigin(origin: unknown): void {
+  if (origin === undefined) return;
+  const o = asObject(origin, "evidence.origin");
+  if (o["by"] !== "graph" && o["by"] !== "supervisor" && o["by"] !== "operator") {
+    throw new WireValidationError("malformed", "evidence.origin.by must be graph, supervisor or operator");
+  }
+  if (o["dispatchKey"] !== undefined && typeof o["dispatchKey"] !== "string") {
+    throw new WireValidationError("malformed", "evidence.origin.dispatchKey must be a string");
+  }
 }
