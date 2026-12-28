@@ -17,6 +17,8 @@ export interface LoopSubmissionRecord {
   /** UTC instant the intent was written (the caller's clock). */
   intentAt: string;
   runId?: string;
+  /** The candidate's group (`LoopCandidate.group`), recorded with the intent so a later tick can count the group's live runs. */
+  group?: string;
   /**
    * Set when recovery found that the submit for this intent never landed in the hub (and so never will): the intent is
    * finished without a run. A later `intent` for the same key (a new attempt) clears it.
@@ -212,6 +214,7 @@ function parse(text: string): Data {
     if (typeof r.generation !== "number" || !Number.isSafeInteger(r.generation) || r.generation < 0) bad("needs a non-negative integer generation");
     if (!validInstant(r.intentAt)) bad("needs an intentAt that is a UTC instant ending in Z");
     if (r.runId !== undefined && typeof r.runId !== "string") bad("has a runId that is not a string");
+    if (r.group !== undefined && (typeof r.group !== "string" || r.group === "" || r.group.length > 200)) bad("has a group that is not a string of 1 to 200 characters");
     if (r.abandonedAt !== undefined && !validInstant(r.abandonedAt)) bad("needs an abandonedAt that is a UTC instant ending in Z");
     if (r.abandonedAt !== undefined && r.runId !== undefined) bad("is both abandoned and started");
     let settled: LoopSubmissionRecord["settled"];
@@ -227,6 +230,7 @@ function parse(text: string): Data {
       generation: r.generation as number,
       intentAt: r.intentAt as string,
       ...(r.runId === undefined ? {} : { runId: r.runId as string }),
+      ...(r.group === undefined ? {} : { group: r.group as string }),
       ...(r.abandonedAt === undefined ? {} : { abandonedAt: r.abandonedAt as string }),
       ...(settled === undefined ? {} : { settled }),
     });
@@ -330,17 +334,18 @@ export class LoopStore {
    * Write-ahead: record that `key` is about to be submitted. Idempotent for the same key. An abandoned intent for the key
    * is a finished attempt: a new intent revives it (its time becomes `now`, the abandonment is cleared).
    */
-  async intent(subject: string, key: string, now: string): Promise<void> {
+  async intent(subject: string, key: string, now: string, group?: string): Promise<void> {
     requireInstant(now, "now");
     await this.mutate((next) => {
       const old = next.submissions.get(key);
       if (old?.abandonedAt !== undefined) {
         delete old.abandonedAt;
         old.intentAt = now;
+        if (group !== undefined) old.group = group; else delete old.group;
         return true;
       }
       if (old) return "unchanged";
-      next.submissions.set(key, { subject, key, generation: next.generations.get(subject) ?? 0, intentAt: now });
+      next.submissions.set(key, { subject, key, generation: next.generations.get(subject) ?? 0, intentAt: now, ...(group !== undefined ? { group } : {}) });
       return true;
     });
   }

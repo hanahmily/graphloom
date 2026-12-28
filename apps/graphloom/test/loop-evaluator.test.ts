@@ -199,6 +199,12 @@ describe("parseEvaluatorResult", () => {
     for (const bad of ["", 3]) expect(() => parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [{ key: "a", taskArgs: [], exclusive: bad }] }) }))).toThrow(/malformed candidate/);
   });
 
+  it("keeps a candidate's group, checked, and refuses a malformed one", () => {
+    const candidates = [{ key: "a", taskArgs: [], group: "pr:o/r#1" }, { key: "b", taskArgs: [] }];
+    expect(parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates }) }))).toMatchObject({ candidates });
+    for (const bad of ["", 3]) expect(() => parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [{ key: "a", taskArgs: [], group: bad }] }) }))).toThrow(/malformed candidate/);
+  });
+
   it("keeps the plugin's skipped subjects with their reasons, checked", () => {
     const skipped = [{ key: "github:o/r#2", reason: "blocked by #20 (open)" }];
     expect(parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [], skipped }) }))).toMatchObject({ kind: "candidates", candidates: [], skipped });

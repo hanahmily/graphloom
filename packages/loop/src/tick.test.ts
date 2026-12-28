@@ -83,6 +83,55 @@ describe("tickDecisions", () => {
     expect(asked).toEqual(["loop:L:a:0"]);
   });
 
+  describe("one live run per group (limits.maxLivePerGroup)", () => {
+    const grouped = (key: string, group = "pr:o/r#1") => ({ key, taskArgs: [`arg-${key}`], group });
+    const record = (key: string, group: string | undefined, over: object = {}) => ({ subject: key, key: `loop:L:${key}:0`, generation: 0, intentAt: "2026-01-01T00:00:00Z", runId: `run-${key}`, ...(group !== undefined ? { group } : {}), ...over });
+    const submissions = (...records: Array<ReturnType<typeof record>>) => Object.fromEntries(records.map((r) => [r.key, r]));
+    const views: Record<string, KeyView> = { "loop:L:old:0": { state: "running", archived: false, id: "s-old" } };
+
+    it("skips the newer head's candidate while an older run of its group is live, naming the holder, and starts another group's", () => {
+      const result = tickDecisions(input({
+        limits: { maxLivePerGroup: 1 },
+        outcome: { kind: "candidates", candidates: [grouped("new"), grouped("other", "pr:o/r#2")] },
+        submissions: submissions(record("old", "pr:o/r#1")),
+        lookup: (key) => views[key],
+      }));
+      expect(reasons(result)).toEqual([
+        ["new", "skip", 'waiting: 1 run of group "pr:o/r#1" is live (s-old (running)); maxLivePerGroup 1; offered again when it has ended'],
+        ["other", "start", ""],
+      ]);
+    });
+
+    it("picks the candidate up once the older run has ended, was archived, or is blocked on the operator; queued and waiting runs hold the group", () => {
+      const at = (view: KeyView | undefined, over: object = {}) => reasons(tickDecisions(input({
+        limits: { maxLivePerGroup: 1 }, outcome: { kind: "candidates", candidates: [grouped("new")] },
+        submissions: submissions(record("old", "pr:o/r#1", over)), lookup: (key) => (key === "loop:L:old:0" ? view : undefined),
+      })))[0]![1];
+      expect(at({ state: "succeeded", archived: false })).toBe("start");
+      expect(at({ state: "failed", archived: false })).toBe("start");
+      expect(at({ state: "canceled", archived: false })).toBe("start");
+      expect(at({ state: "blocked", archived: false })).toBe("start");
+      expect(at({ state: "running", archived: true })).toBe("start");
+      expect(at({ state: "running", archived: false }, { settled: { outcome: "succeeded", bad: false, at: "2026-01-01T00:00:00Z" } })).toBe("start");
+      expect(at({ state: "queued", archived: false })).toBe("skip");
+      expect(at({ state: "paused", archived: false })).toBe("skip");
+      // An intent whose submit has not landed holds the group; an abandoned one, or a started run the hub forgot, does not.
+      expect(at(undefined, { runId: undefined })).toBe("skip");
+      expect(at(undefined, { runId: undefined, abandonedAt: "2026-01-01T00:01:00Z" })).toBe("start");
+      expect(at(undefined)).toBe("start");
+    });
+
+    it("counts only records of its group, and reads nothing of the records when the loop sets no group limit", () => {
+      const asked: string[] = [];
+      const outcome = { kind: "candidates" as const, candidates: [grouped("new")] };
+      const lookup = (key: string) => { asked.push(key); return views[key]; };
+      expect(reasons(tickDecisions(input({ limits: { maxLivePerGroup: 1 }, outcome, submissions: submissions(record("old", "pr:o/r#9")), lookup })))[0]![1]).toBe("start");
+      asked.length = 0;
+      expect(reasons(tickDecisions(input({ outcome, submissions: submissions(record("old", "pr:o/r#1")), lookup })))[0]![1]).toBe("start");
+      expect(asked).toEqual(["loop:L:new:0"]);
+    });
+  });
+
   it("looks a key up with the subject's current generation", () => {
     const asked: string[] = [];
     const result = tickDecisions(input({ generations: { a: 2 }, lookup: (key) => { asked.push(key); return key === "loop:L:a:1" ? { state: "failed", archived: false } : undefined; } }));

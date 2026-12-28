@@ -15,6 +15,11 @@
  * The subject is `<prefix>:<owner>/<repo>#<N>@<40-hex head>`: one review per head, a new head a new subject, and the stage in the
  * key so a succeeded run of another graph on the same head never holds it. The request names the head; Fetch fetches it itself
  * (kit/loopfetch.ts).
+ *
+ * Each candidate also names its group, `pr:<owner>/<repo>#<N>` (an opaque string to the loop): a loop whose definition sets
+ * `limits.maxLivePerGroup: 1` runs one review of a pull request at a time, so a second trigger on a newer head waits for the
+ * older head's review to end (docs/design-pr-triage-loop.md, "One live review per pull request"). The graph name is not in the
+ * group: the limit is per loop, and each review graph has its own loop.
  */
 import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 import { globToRegExp } from "./metrics/generated.js";
@@ -118,7 +123,7 @@ function select(owner: string, repo: string, loop: NonNullable<ReturnType<typeof
     // A rename's old path is not in the listing, so a listing with one never calls it documents-only.
     const documentsOnly = documents.length > 0 && p.fileRenames === 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
     if (documentsOnly) { skip("documents-only (loop.documents): no review graph reads it; the maintainer decides"); continue; }
-    if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
+    if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`], group: `pr:${ref}` });
   }
   return skipped.length > 0 ? { candidates, skipped } : { candidates };
 }

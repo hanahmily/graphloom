@@ -5,7 +5,7 @@
   "profile": "banyandb",
   "sink": "hub",
   "repo": "/mnt/d/banyandb-wt-14282",
-  "limits": { "maxStartsPerTick": 1, "maxLiveRuns": 1 },
+  "limits": { "maxStartsPerTick": 1, "maxLiveRuns": 1, "maxLivePerGroup": 1 },
   "hold": "subject",
   "task": { "request": "Review on {args}." }
 }

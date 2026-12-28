@@ -635,7 +635,7 @@ function replaceChanges(old: { record: CaptureRecord; definition: LoopDefinition
   if (changes.length === 0 && rest(a) !== rest(b)) widened("the definition");
   if (JSON.stringify(a.retick?.on) !== JSON.stringify(b.retick?.on) || a.retick?.afterMs !== b.retick?.afterMs) changes.push({ what: `retick ${a.retick === undefined ? "none" : `${a.retick.on.join(",")} after ${a.retick.after}`} -> ${b.retick === undefined ? "none" : `${b.retick.on.join(",")} after ${b.retick.after}`}`, keepsEnabled: true });
   if (a.everyMs !== b.everyMs) changes.push({ what: `every ${a.every} -> ${b.every}`, keepsEnabled: true });
-  for (const limit of ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay"] as const) {
+  for (const limit of ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay", "maxLivePerGroup"] as const) {
     if (b.limits[limit] !== a.limits[limit]) changes.push({ what: `${limit} ${a.limits[limit] ?? "none"} -> ${b.limits[limit] ?? "none"}`, keepsEnabled: true });
   }
   return changes;
@@ -1241,7 +1241,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       if (holder !== undefined) { out.push({ action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason: `held by ${holder.id} (${holder.state})` }); continue; }
       let submitted: { id: string; runId: string } | undefined;
       try {
-        await store.intent(d.subject, d.key, at);
+        await store.intent(d.subject, d.key, at, d.group);
         await step("intent", d.key);
         const file = await writeTask(name, definition, bundle, d.key, texts.get(d.key)!, rehearsal, record.repository);
         await step("task", d.key);
@@ -1481,7 +1481,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
             const decided: TickResult = tickDecisions({
               loop: definition, now: at, outcome,
               lookup: (key) => { const found = hub.lookupKey(key, rehearsal); return found === undefined ? undefined : keyView(found); },
-              generations: read.state.generations, liveRunCount: hub.countLive(`loop:${name}:`, rehearsal, { excludeBlocked: definition.hold === "subject" }), startsToday,
+              generations: read.state.generations, submissions: read.state.submissions, liveRunCount: hub.countLive(`loop:${name}:`, rehearsal, { excludeBlocked: definition.hold === "subject" }), startsToday,
               ...(hub.lookupSubject !== undefined ? { lookupSubject: (subject: string) => { const holder = hub.lookupSubject!(subject, rehearsal); return holder === undefined ? undefined : { id: holder.id, state: holder.state }; } } : {}),
               ...(held !== undefined ? { held } : {}),
             });

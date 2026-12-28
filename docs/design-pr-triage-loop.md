@@ -66,6 +66,7 @@ prepared and routed automatically, and a person only where a person is needed.
 | A documents-only pull request is never reviewed by a graph | Its files are all documents: it is labelled `documentation` and left to the maintainer (pr-maintain 0.13.0 applies no `gl:needs-maintainer`), and no review loop lists it. A design document needs the maintainer, and its content has no uniform policy a graph could check ([§4.5](#45-documents-only-pull-requests)) |
 | A subject key names its stage and the full head | `triage:…`, `design:…`, `review:…`, each `@<40-hex head>`; `pr-maintain` keeps its own key form. One stage's success never holds another stage's subject ([§2](#2-the-four-loops)) |
 | Hooks read GitHub, never the ledger | The state a hook needs (last reviewed head, graph and round) is in the posted review's markers; CI state is in check runs and statuses ([§7](#7-re-review)) |
+| No locks between loops; one live review per pull request and graph | A review loop's candidates carry the group `pr:<owner>/<repo>#<N>` and the loop limits live runs per group; branch updates never wait for a review ([§6.3](#63-several-loops-on-one-pull-request)) |
 | Every stage-label change is one guarded transition | One compare-and-set write, bound to the head the result is about ([§6](#6-outcome-labels-and-transitions)) |
 | Re-reviews converge | A re-review judges only the previous round's open items and never opens a new one ([§7](#7-re-review)) |
 | Approving CI runs only under an explicit trust policy | Off by default; a path exclusion is not the boundary ([§4.3](#43-approve-the-trust-policy)) |
@@ -601,6 +602,38 @@ the head still carries real information.
 - **No new node.** The head check and the catch-up are reads and one job inside Publish; the graphs' nodes, edges and outcomes are
   unchanged ([graph topology](design-graph-topology.md)).
 
+### 6.3 Several loops on one pull request
+
+*Decided 2026-12-28 (maintainer, #537; pr-review 1.8.0, pr-intake-review 0.18.0, pr-maintain 0.16.3, loop and SDK `group`).* Four loops act on one pull
+request (the intake review, the code review, `pr-maintain`'s update and its merge), each designed alone, one run per subject and a
+subject per head. The rule that joins them is **no locks between loops**: readers (the reviews) never block writers
+(`pr-maintain`), and what is left to coordinate is among readers of the same pull request.
+
+- **One live review per pull request and graph.** A review loop's hook gives each candidate the group `pr:<owner>/<repo>#<N>` (kit
+  `reviewloop.ts`; opaque to the loop and the hub), and the shipped loop definitions set `limits.maxLivePerGroup: 1`
+  ([loop §14.2](design-loop.md)). A second trigger label on a newer head, while the older head's review is queued or running,
+  is skipped as `waiting: 1 run of group "pr:o/r#7" is live (s-… (running)) …` in `loop decisions`, and is picked up by the first tick
+  after the older run has ended (its label is consumed when its review posts; a re-applied label on the newer head is the maintainer's
+  next trigger). It is per loop because each graph has its own loop and the wanted rule is per graph: the intake review and the code
+  review of one pull request are different graphs and may run together; a cross-loop limit would give the hub a notion of "the same pull
+  request" across graphs, which is plugin knowledge. `maxLiveRuns` still bounds the loop as a whole.
+- **Readers never block writers.** Nothing in `pr-maintain` waits for a review: since 0.16.0 `update.skipWhileLabels` defaults to `[]`, the
+  branch update, the changelog merge, Integrate, Check and Push do not read the trigger labels (an operator may opt in to the pause by listing them), and a review pins the commit it started
+  on ([§6.2](#62-a-review-pins-the-commit-it-started-on)). The one place `pr-maintain` looks at a pending review is Route's re-review
+  request ([§7](#7-re-review)): it does not ask for a second review while a first is pending, which writes nothing to the branch and waits
+  for nothing the review holds.
+- **Label transitions stay compare-and-set.** `transition-stage-label` takes `from`, `to` and `expectedHead`; a label someone else moved
+  or a head that moved is `stale` and nothing changes ([§6](#6-outcome-labels-and-transitions)). No change.
+- **A review never stands for a newer head.** A review is on the commit it covers (`commit_id`, §6.2), and Merge requires the maintainer's
+  approval **on the current head** (`headApproved` against the head Merge read, and the merge call carries `sha: expectedHead`, so GitHub
+  refuses a head that moved): a push after the approval withdraws it. No change.
+- **Ledger writes are per section and guarded.** The per-pull-request ledger is a Git ref in the review clone, with a section per graph
+  (`design/` for the intake review, `review/` for the code review). A write advances only its own section by compare-and-swap: under the
+  current ref value it checks that its section is exactly its baseline, carries the other section unchanged, and `update-ref`s with the
+  value it read as the expected old one; a lost race re-reads and retries (three times), and a section that moved exits `ledger moved`.
+  Two graphs writing at once therefore cannot lose each other's section (checked with real concurrent processes in
+  `pr-review/test/ledger-v2.test.ts`). No change was needed.
+
 ## 7. Re-review
 
 A pull request leaves the review stage with `gl:awaiting-author` when a review has
@@ -696,7 +729,7 @@ follow the repository's gate (the GitHub `test` check, squash).
 | 0c | `pr-maintain` later slices | Built: the changelog merge and its check (0.3.0, [§4.2](#42-branch-currency-and-changelog-conflicts)) and Approve with the trust policy (0.4.0, [§4.3](#43-approve-the-trust-policy)). Built in 0.5.0: `refresh_base { ref }` and fork integration (a fork's changelog-only conflict). **Not built**: the classifier. To deploy next: accept 0.4.0 on `banyandb-prs` (`loop add --replace`) with `ci.autoApprove` and `ci.trustedWorkflows` in the BanyanDB profile, after the token check on a scratch fork ([§4.7](#47-forks-pushing-and-untrusted-code)) |
 | 1 | Route in `pr-maintain` 0.8.0 (**built**, replaces the Route plugin) | Until the classifier lands, a pull request with no kind label waits (skipped, "waiting for pr-maintain") and the maintainer may label it by hand. The plugin, its hook and loop file, `transition-stage-label`, `list-commit-statuses`. The review loops stay off, so `gl:intake-review` and `gl:code-review` only accumulate |
 | 2 | `pr-intake-review` 0.3.0 (**built**) | Its hook (`loop.ts`, `loops/banyandb-intake-review.json`), its loop-compatible Fetch and request ([§2](#2-the-four-loops); [intake review §3.1](design-pr-intake-review.md#31-task)), the transition in its Publish (`stageLabels.transition`, kit `stagelabels.ts`; vendored, manifests regenerated). **Not built:** the stale sweep of [§6](#6-outcome-labels-and-transitions) in triage |
-| 3 | `pr-review` 1.4.0 (**built**) | The same for `pr-review`, on the maintainer-triggered terms of the update at the top: its hook and loop file (`loops/banyandb-pr-review.json`, `maxLiveRuns: 1`; it had `maxStartsPerDay: 4` until the cap became optional and the review loops dropped it, [loop design §8](design-loop.md#8-safety)), its loop-compatible Fetch, and `stageLabels.consume` in its Publish (the kit's hook and label steps are shared; edit the kit, run the vendor scripts and regenerate manifests, the drift tests check it). Deployed in dry run first |
+| 3 | `pr-review` 1.4.0 (**built**) | The same for `pr-review`, on the maintainer-triggered terms of the update at the top: its hook and loop file (`loops/banyandb-pr-review.json`, `maxLiveRuns: 1`, and since 1.8.0 `maxLivePerGroup: 1`, [§6.3](#63-several-loops-on-one-pull-request); it had `maxStartsPerDay: 4` until the cap became optional and the review loops dropped it, [loop design §8](design-loop.md#8-safety)), its loop-compatible Fetch, and `stageLabels.consume` in its Publish (the kit's hook and label steps are shared; edit the kit, run the vendor scripts and regenerate manifests, the drift tests check it). Deployed in dry run first |
 | 4 | Re-review | The timeline extension, the round marker, the re-request trigger in triage's hook, the no-new-item contract in both review graphs |
 
 **Gates for every stage** before the next:

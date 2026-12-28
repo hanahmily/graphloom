@@ -72,7 +72,7 @@ intake review's report, a report-only prelude, or, with `task new pr-review …
 --no-report`, the pull request alone; it always posts one `COMMENT` review whose
 first line is the verdict ([PR-review design](docs/design-pr-review-graph.md)). Both
 are **maintainer-triggered**: the maintainer's `gl:intake-review` or `gl:code-review` label starts one
-(each in its own loop, `pr-review`'s since 1.4.0), nothing sets those labels
+(each in its own loop, `pr-review`'s since 1.4.0; the loop limits one live review per pull request with the candidates' `group` and `limits.maxLivePerGroup: 1`, and no loop waits for another, [triage loop §6.3](docs/design-pr-triage-loop.md#63-several-loops-on-one-pull-request)), nothing sets those labels
 automatically (Route stays dry run for them, no review sets the next trigger) except
 pr-maintain's opt-in re-review (0.15.0, `route.reReview`: `gl:code-review` once the author
 answered a review's open items; [design §16](docs/design-pr-maintain.md)), and the run

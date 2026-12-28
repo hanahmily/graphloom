@@ -101,6 +101,8 @@ Version 0.41.4, 2026-12-28, carries the review kit change of pr-review 1.7.0 (a 
 
 Version 0.41.6, 2026-12-28, declares what its operator stops wait on (`StopSpec.needs`: `environment` for an unusable task, profile, delivery or base refresh, `decision` for `cannot reproduce`; [core §8.1](design-typescript-core.md#81-when-a-stop-is-the-operators-real-decisions-possible-defects-loops)); a stop it gives up on stays a possible defect.
 
+Version 0.41.7, 2026-12-28, carries the review kit change of pr-review 1.8.0 (the review loops' candidates name a group, [triage loop §6.3](design-pr-triage-loop.md#63-several-loops-on-one-pull-request)); issue-fix's behavior is unchanged, and a 0.41 run moves onto it with `--update-plugin`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
