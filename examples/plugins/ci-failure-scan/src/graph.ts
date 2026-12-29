@@ -246,7 +246,8 @@ function pagePublish(view: RunView, task: Task, clustered: ReturnType<typeof loa
   if (status.state === "published" || (status.state === "failed" && status.attempts >= 2)) return undefined;
   const plan = planPage(profile, task.window, clustered.summary, clustered.earlier);
   if (plan.state === "skip") return undefined;
-  if (view.budgets.jobs <= 0) return undefined;
+  // The ledger write after it is required: the page never takes the last job.
+  if (view.budgets.jobs < 2) return undefined;
   const job: JobSpec = { stageId: SUMMARIZE_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: `Publish the page of ${task.window.name.slice(0, 10)} to ${profile.report.repo}`, executor: PUBLISH_REPORT, input: plan.input };
   return dispatch(job, `publish the day's page of CI failures (${plan.path})`);
 }

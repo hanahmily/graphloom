@@ -146,7 +146,7 @@ export function parseProfile(config: unknown): Profile {
   const report = section(graph, where, "report", ["publish", "repo", "branch", "keep", "pagesBaseUrl"]);
   need(report.publish === undefined || typeof report.publish === "boolean", `${where}report.publish must be true or false`);
   need(report.repo === undefined || (typeof report.repo === "string" && PROJECT.test(report.repo)), `${where}report.repo must be the pages repository as owner/name`);
-  need(report.branch === undefined || (typeof report.branch === "string" && BRANCH.test(report.branch)), `${where}report.branch must be a branch name`);
+  need(report.branch === undefined || (typeof report.branch === "string" && /^[A-Za-z0-9_.-]{1,100}$/.test(report.branch)), `${where}report.branch must be a branch name without a slash`);
   need(report.pagesBaseUrl === undefined || (typeof report.pagesBaseUrl === "string" && /^https:\/\/[A-Za-z0-9.-]+(\/[A-Za-z0-9._~-]+)*$/.test(report.pagesBaseUrl)), `${where}report.pagesBaseUrl must be an https URL without a trailing slash`);
   need(report.publish !== true || typeof report.repo === "string", `${where}report.repo is required when report.publish is true`);
   const ledger = section(graph, where, "ledger", ["retainDays"]);

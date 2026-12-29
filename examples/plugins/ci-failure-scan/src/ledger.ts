@@ -39,7 +39,9 @@ if [ "$n" -gt "$max" ]; then echo "limit $n"; elif [ "$n" -gt 0 ]; then printf '
 fi
 if t=$(g rev-parse --verify --quiet "$cur:windows"); then g ls-tree --name-only "$t" | awk -v s="$since" '$0 >= s' | head -n 48 | sed 's/^/window /'; fi
 if h=$(g rev-parse --verify --quiet "$cur:hist"); then
-for d in $(g ls-tree --name-only "$h" | awk -v a="$histSince" -v b="$win" '$0 >= a && $0 < b'); do g ls-tree --name-only "$h:$d" | sed "s/^/$d /"; done | awk '{ split($2,a,"-"); fp=a[1]; f[fp]++; if (!((fp,a[2]) in r)) { r[fp,a[2]]=1; nr[fp]++ } if (!((fp,$1) in w)) { w[fp,$1]=1; nw[fp]++ } if (!(fp in first) || $1 < first[fp]) first[fp]=$1 } END { for (k in f) print "hist " k " " f[k] " " nr[k] " " nw[k] " " first[k] }' | sort -k3,3nr -k2,2 | head -n 400
+agg=$(for d in $(g ls-tree --name-only "$h" | awk -v a="$histSince" -v b="$win" '$0 >= a && $0 < b'); do g ls-tree --name-only "$h:$d" | sed "s/^/$d /"; done | awk '{ split($2,a,"-"); fp=a[1]; f[fp]++; if (!((fp,a[2]) in r)) { r[fp,a[2]]=1; nr[fp]++ } if (!((fp,$1) in w)) { w[fp,$1]=1; nw[fp]++ } if (!(fp in first) || $1 < first[fp]) first[fp]=$1 } END { for (k in f) print "hist " k " " f[k] " " nr[k] " " nw[k] " " first[k] }' | sort -k3,3nr -k2,2)
+hn=$(printf '%s\n' "$agg" | grep -c . || true); if [ "$hn" -gt 400 ]; then echo "histlimit $hn"; fi
+printf '%s\n' "$agg" | grep . | head -n 400 || true
 fi
 if t=$(g rev-parse --verify --quiet "$cur:windows"); then
 for d in $(g ls-tree --name-only "$t" | awk -v a="$dayStart" -v b="$win" '$0 >= a && $0 < b'); do printf 'headline %s %s\n' "$d" "$(g cat-file -p "$t:$d" | head -n 1 | tr -d '\r' | cut -c1-400)"; done
@@ -150,6 +152,8 @@ export interface LedgerState {
   windows: ReadonlySet<string>;
   /** Per cluster fingerprint, what the windows before this one (within `ledger.retainDays`) held: the recurrence. */
   history: ReadonlyMap<string, ClusterHistory>;
+  /** More fingerprints were held than the read prints: a cluster missing from `history` may still have recurred. */
+  historyTruncated: boolean;
   /** The headlines of the scans earlier the same UTC day, by window. */
   headlines: ReadonlyMap<string, string>;
 }
@@ -169,7 +173,12 @@ export function readLedger(evidence: readonly EvidenceRecord[]): Ledger {
   const windows = new Set<string>();
   const history = new Map<string, ClusterHistory>();
   const headlines = new Map<string, string>();
+  let historyTruncated = false;
   for (const line of lines.slice(1, -1)) {
+    if (/^histlimit \d+$/.test(line)) {
+      historyTruncated = true;
+      continue;
+    }
     const hist = /^hist ([0-9a-f]{12}) (\d{1,9}) (\d{1,9}) (\d{1,9}) ([0-9A-Za-z._-]{1,64})$/.exec(line);
     if (hist !== null) {
       history.set(hist[1]!, { failures: Number(hist[2]), runs: Number(hist[3]), windows: Number(hist[4]), first: hist[5]! });
@@ -186,5 +195,5 @@ export function readLedger(evidence: readonly EvidenceRecord[]): Ledger {
     if (m === null) return { ok: false, reason: `the ledger read printed an unexpected line: ${line.slice(0, 80)}`, failed: true };
     (m[1] === "seen" ? seen : windows).add(m[2]!);
   }
-  return { ok: true, value: { baseline: head[1]!, seen, windows, history, headlines }, record: run.record };
+  return { ok: true, value: { baseline: head[1]!, seen, windows, history, historyTruncated, headlines }, record: run.record };
 }

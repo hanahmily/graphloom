@@ -24,6 +24,7 @@ describe("the report profile", () => {
     expect(parseProfile(withReport({ keep: 3, pagesBaseUrl: "https://pages.example/x" })).report).toMatchObject({ publish: true, repo: "acme/pages", keep: 3 });
     expect(() => parseProfile(withReport({ pagesBaseUrl: "http://x" }))).toThrow(/https/);
     expect(() => parseProfile(withReport({ colour: 1 }))).toThrow(/colour/);
+    expect(() => parseProfile(withReport({ branch: "reports/ci" }))).toThrow(/branch/);
   });
 });
 
@@ -66,6 +67,16 @@ describe("the day's page", () => {
     expect(html.match(/<section id="c-/g)).toHaveLength(2);
     expect(pagePath(profile, WINDOW)).toBe("ci/acme-app/2026-12-28");
     expect(planPage(parseProfile(sampleConfig()), WINDOW, summary, new Map())).toMatchObject({ state: "skip" });
+  });
+
+  it("never takes the last job: the ledger write after it is required", () => {
+    const r = simulate({ config: withReport(), world: ONE_CLUSTER_WORLD, executors: granted, jobs: 9 });
+    const full = simulate({ config: withReport(), world: ONE_CLUSTER_WORLD, executors: granted });
+    const used = full.calls.length;
+    const tight = simulate({ config: withReport(), world: ONE_CLUSTER_WORLD, executors: granted, jobs: used - 1 });
+    expect(tight.calls).not.toContain(PUBLISH_REPORT.id);
+    expect(tight.calls.at(-1)).toBe("ledger-write");
+    void r;
   });
 
   it("counts a failed publication once although the executor's answer and the controller's failure are two records", () => {
@@ -117,6 +128,9 @@ describe("recurrence", () => {
     const out = sh(ledgerReadCommand(w15, 12, 14).argv).stdout;
     expect(out.split("\n").filter((l) => l.startsWith("hist ")).length).toBe(400);
     expect(Buffer.byteLength(out)).toBeLessThan(40_000);
+    expect(out).toContain("histlimit 600");
+    const l = readLedger([commandEvidence("e1", "ledger-read", { exitCode: 0, stdout: out })]);
+    expect(l.ok && l.value.historyTruncated).toBe(true);
   });
 
   it("marks a cluster new or recurring in the summary and its headline", () => {

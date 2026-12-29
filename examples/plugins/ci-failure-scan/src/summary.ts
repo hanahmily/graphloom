@@ -79,7 +79,7 @@ export const recurrenceOf = (history: ReadonlyMap<string, ClusterHistory>, finge
   return { priorWindows: h.windows, priorFailures: h.failures, priorRuns: h.runs, firstWindow: h.first };
 };
 
-export function headlineOf(w: Window, scan: Scan, clusters: readonly Cluster[], history: ReadonlyMap<string, ClusterHistory> = new Map()): string {
+export function headlineOf(w: Window, scan: Scan, clusters: readonly Cluster[], history: ReadonlyMap<string, ClusterHistory> = new Map(), truncated = false): string {
   const tag = `ci-failure-scan ${w.name}`;
   if (scan.failures.length === 0) return `${tag}: quiet${scan.complete ? "" : " (the listing was incomplete)"}, ${scan.runsListed} failing run(s) listed, none with a failed job in the window`;
   const repo = clusters.filter((c) => c.owner === "repo" && c.class !== "infra").length;
@@ -88,11 +88,12 @@ export function headlineOf(w: Window, scan: Scan, clusters: readonly Cluster[], 
   const flaky = clusters.filter((c) => c.class === "flaky").length;
   const parts = [`${repo} repository`, `${author} author-owned`, ...(infra > 0 ? [`${infra} infra`] : []), ...(flaky > 0 ? [`${flaky} flaky`] : [])];
   const recurring = clusters.filter((c) => recurrenceOf(history, c.fingerprint) !== null).length;
-  parts.push(`${clusters.length - recurring} new`, `${recurring} recurring`);
+  if (truncated) parts.push(`${recurring} recurring, the rest unknown: the history held more clusters than were read`);
+  else parts.push(`${clusters.length - recurring} new`, `${recurring} recurring`);
   return `${tag}: ${scan.failures.length} failed job(s) in ${clusters.length} cluster(s) (${parts.join(", ")})${scan.complete ? "" : "; INCOMPLETE: a bound cut the scan"}`;
 }
 
-export function buildSummary(profile: Profile, w: Window, scan: Scan, clusters: readonly Cluster[], ledger: Pick<LedgerState, "baseline" | "windows" | "history">): Summary {
+export function buildSummary(profile: Profile, w: Window, scan: Scan, clusters: readonly Cluster[], ledger: Pick<LedgerState, "baseline" | "windows" | "history" | "historyTruncated">): Summary {
   const known = ledger.windows;
   const ledgerPresent = ledger.baseline !== "absent";
   const recurrences = clusters.map((c) => recurrenceOf(ledger.history, c.fingerprint));
@@ -105,7 +106,7 @@ export function buildSummary(profile: Profile, w: Window, scan: Scan, clusters: 
     schema: SUMMARY_SCHEMA,
     window: scan.window,
     project: profile.project,
-    headline: headlineOf(w, scan, clusters, ledger.history),
+    headline: headlineOf(w, scan, clusters, ledger.history, ledger.historyTruncated),
     counts: {
       workflows: profile.scan.workflows.length,
       runsListed: scan.runsListed,
