@@ -83,7 +83,10 @@ export interface FakePull {
   headRef?: string;
   updatedAt?: string;
   closedAt?: string;
+  baseRef?: string;
   files?: string[];
+  /** The file list was cut by the page cap. */
+  filesCut?: boolean;
 }
 
 const stamp = (n: number): string => `2026-12-28T14:${String(Math.floor(n / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}.1234567Z`;
@@ -292,13 +295,13 @@ export function answer(world: World, id: string, input: Record<string, unknown>)
   }
   if (id === LIST_PULLS.id) {
     const state = String(input["state"] ?? "open");
-    const items = (world.pulls ?? []).filter((p) => p.state === state).map((p) => ({ number: p.number, title: p.title, state: p.state, url: `https://github.com/acme/app/pull/${p.number}`, author: "someone", labels: [], milestone: null, comments: 0, createdAt: "2026-12-20T10:00:00Z", updatedAt: p.updatedAt ?? "2026-12-28T12:00:00Z", closedAt: p.closedAt ?? null, draft: false, merged: p.merged === true, head: { ref: p.headRef ?? `feature/${p.number}`, sha: "a".repeat(40), label: null, repository: "acme/app" }, base: { ref: "main", sha: "b".repeat(40), label: null, repository: "acme/app" }, closes: [] }));
+    const items = (world.pulls ?? []).filter((p) => p.state === state).map((p) => ({ number: p.number, title: p.title, state: p.state, url: `https://github.com/acme/app/pull/${p.number}`, author: "someone", labels: [], milestone: null, comments: 0, createdAt: "2026-12-20T10:00:00Z", updatedAt: p.updatedAt ?? "2026-12-28T12:00:00Z", closedAt: p.closedAt ?? null, draft: false, merged: p.merged === true, head: { ref: p.headRef ?? `feature/${p.number}`, sha: "a".repeat(40), label: null, repository: "acme/app" }, base: { ref: p.baseRef ?? "main", sha: "b".repeat(40), label: null, repository: "acme/app" }, closes: [] }));
     return { operation: "list-pulls", query: { owner: input["owner"], repo: input["repo"], state, perPage: input["perPage"] }, items, page: { complete: world.pullsComplete !== false, nextCursor: null, startCursor: "1", pagesFetched: 1, perPage: 100 } };
   }
   if (id === LIST_PULL_FILES.id) {
     const pull = (world.pulls ?? []).find((p) => p.number === input["number"]);
     const items = (pull?.files ?? []).map((path) => ({ path, status: "modified", previousPath: null, additions: 1, deletions: 1, sha: null, patch: null, patchOmitted: false }));
-    return { operation: "list-pull-files", query: { owner: input["owner"], repo: input["repo"], number: input["number"], perPage: input["perPage"] }, items, page: { complete: true, nextCursor: null, startCursor: "1", pagesFetched: 1, perPage: 100 } };
+    return { operation: "list-pull-files", query: { owner: input["owner"], repo: input["repo"], number: input["number"], perPage: input["perPage"] }, items, page: { complete: pull?.filesCut !== true, nextCursor: null, startCursor: "1", pagesFetched: 1, perPage: 100 } };
   }
   if (id === PUBLISH_REPORT.id) {
     const base = `https://pages.example/${String(input["repo"])}/${String(input["path"])}`;

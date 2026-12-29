@@ -31,6 +31,7 @@ export interface Pull {
   draft: boolean;
   merged: boolean;
   headRef: string;
+  baseRef: string;
   updatedAt: string | null;
   closedAt: string | null;
   url: string | null;
@@ -43,6 +44,7 @@ function pullOf(v: unknown): Pull | undefined {
   const number = num(v["number"]);
   if (number === undefined || typeof v["title"] !== "string") return undefined;
   const head = isObject(v["head"]) ? v["head"] : {};
+  const base = isObject(v["base"]) ? v["base"] : {};
   return {
     number,
     title: v["title"],
@@ -50,6 +52,7 @@ function pullOf(v: unknown): Pull | undefined {
     draft: v["draft"] === true,
     merged: v["merged"] === true,
     headRef: typeof head["ref"] === "string" ? head["ref"] : "",
+    baseRef: typeof base["ref"] === "string" ? base["ref"] : "",
     updatedAt: typeof v["updatedAt"] === "string" ? v["updatedAt"] : null,
     closedAt: typeof v["closedAt"] === "string" ? v["closedAt"] : null,
     url: typeof v["url"] === "string" ? v["url"] : null,
@@ -96,14 +99,20 @@ const listingOf = (evidence: readonly EvidenceRecord[], state: "open" | "closed"
   return { pulls: items.flatMap((i) => pullOf(i) ?? []), complete: page["complete"] === true };
 };
 
-/** Paths each read `list-pull-files` returned, by pull request number. */
-const filesOf = (evidence: readonly EvidenceRecord[]): Map<number, string[]> => {
-  const out = new Map<number, string[]>();
+/** The files each read `list-pull-files` returned, by pull request number, and the pull requests whose listing was cut. */
+interface Files {
+  paths: Map<number, string[]>;
+  incomplete: Set<number>;
+}
+
+const filesOf = (evidence: readonly EvidenceRecord[]): Files => {
+  const out: Files = { paths: new Map(), incomplete: new Set() };
   for (const read of githubReads(evidence, LIST_PULL_FILES.id, COVERED_STAGE)) {
     const n = num(read.query["number"]);
     if (n === undefined) continue;
     const items = Array.isArray(read.github["items"]) ? read.github["items"] : [];
-    out.set(n, items.flatMap((i) => (isObject(i) && typeof i["path"] === "string" ? [i["path"], ...(typeof i["previousPath"] === "string" ? [i["previousPath"]] : [])] : [])));
+    out.paths.set(n, items.flatMap((i) => (isObject(i) && typeof i["path"] === "string" ? [i["path"], ...(typeof i["previousPath"] === "string" ? [i["previousPath"]] : [])] : [])));
+    if (!(isObject(read.github["page"]) && read.github["page"]["complete"] === true)) out.incomplete.add(n);
   }
   return out;
 };
@@ -117,6 +126,12 @@ const textMatch = (p: Pull, c: Cluster): boolean => {
 };
 const branchMatch = (p: Pull, c: Cluster): boolean => p.headRef !== "" && p.headRef.startsWith(BRANCH_PREFIX) && p.headRef.includes(c.fingerprint);
 const diffMatch = (files: readonly string[] | undefined, targets: readonly string[]): boolean => files !== undefined && targets.length > 0 && files.some((f) => targets.includes(f));
+
+/** The branches the scan watches as the base: the base workflows' branches, else `main`. */
+const baseBranches = (profile: Profile): Set<string> => {
+  const named = profile.scan.workflows.filter((w) => w.kind === "base").flatMap((w) => w.branches);
+  return new Set(named.length > 0 ? named : ["main"]);
+};
 
 const staleNote = (p: Pull, w: Window, days: number): string | undefined => {
   const updated = instantMs(p.updatedAt);
@@ -153,7 +168,7 @@ export function coverageState(profile: Profile, w: Window, est: readonly Establi
   if (!failed && open !== undefined && withTargets) {
     const budget = profile.covered.maxPullReads;
     const order = fileReadOrder(open, est).slice(0, budget);
-    const missing = order.filter((n) => !files.has(n));
+    const missing = order.filter((n) => !files.paths.has(n));
     if (missing.length > 0) {
       return {
         kind: "reads",
@@ -161,34 +176,38 @@ export function coverageState(profile: Profile, w: Window, est: readonly Establi
       };
     }
   }
-  return { kind: "done", verdicts: est.map((e) => verdictOf(profile, w, e, open, closed, files, failed)) };
+  return { kind: "done", verdicts: est.map((e) => verdictOf(profile, w, e, open, closed, files, failed, open === undefined ? [] : fileReadOrder(open, est).slice(0, profile.covered.maxPullReads))) };
 }
 
-function verdictOf(profile: Profile, w: Window, e: Established, open: Listing | undefined, closed: Listing | undefined, files: ReadonlyMap<number, string[]>, failed: boolean): CoverageVerdict {
+function verdictOf(profile: Profile, w: Window, e: Established, open: Listing | undefined, closed: Listing | undefined, files: Files, failed: boolean, planned: readonly number[]): CoverageVerdict {
   const { cluster: c } = e;
   const targets = e.analysis.targets ?? [];
   const fingerprint = c.fingerprint;
   if (open === undefined) return { fingerprint, verdict: "possibly-covered-by", why: "the open pull requests could not be listed" };
+  const bases = baseBranches(profile);
+  const onBase = (p: Pull): boolean => bases.has(p.baseRef);
   const stale = (p: Pull): { stale: string } | Record<string, never> => {
     const note = staleNote(p, w, profile.covered.staleDays);
     return note === undefined ? {} : { stale: note };
   };
   // 1. This graph's own pull request: its branch names the cluster.
   const own = open.pulls.find((p) => branchMatch(p, c));
+  if (own !== undefined && !onBase(own)) return { fingerprint, verdict: "possibly-covered-by", pull: own.number, why: `#${own.number} is on this graph's branch but targets ${own.baseRef}, not ${[...bases].join(", ")}`, ...stale(own) };
   if (own !== undefined) return { fingerprint, verdict: "covered-by", pull: own.number, why: `#${own.number} is on the branch ${own.headRef} (this graph's)`, ...stale(own) };
   // 2 and 3. The title names the failing unit and its files touch what the analysis cited: conclusive; either alone is a candidate.
-  const conclusive = open.pulls.find((p) => textMatch(p, c) && diffMatch(files.get(p.number), targets));
-  if (conclusive !== undefined) return { fingerprint, verdict: "covered-by", pull: conclusive.number, why: `#${conclusive.number}'s title names ${c.unit} and it changes ${targets.find((t) => files.get(conclusive.number)!.includes(t))}`, ...stale(conclusive) };
-  const candidate = open.pulls.find((p) => textMatch(p, c)) ?? open.pulls.find((p) => diffMatch(files.get(p.number), targets));
+  const conclusive = open.pulls.find((p) => onBase(p) && textMatch(p, c) && diffMatch(files.paths.get(p.number), targets));
+  if (conclusive !== undefined) return { fingerprint, verdict: "covered-by", pull: conclusive.number, why: `#${conclusive.number}'s title names ${c.unit} and it changes ${targets.find((t) => files.paths.get(conclusive.number)!.includes(t))}`, ...stale(conclusive) };
+  const candidate = open.pulls.find((p) => textMatch(p, c)) ?? open.pulls.find((p) => diffMatch(files.paths.get(p.number), targets));
   if (candidate !== undefined) {
     const signal = textMatch(candidate, c) ? `its title names ${c.unit}` : `it changes a file the analysis cited`;
     return { fingerprint, verdict: "possibly-covered-by", pull: candidate.number, why: `#${candidate.number} may fix it (${signal}), not conclusive`, ...stale(candidate) };
   }
   if (!open.complete) return { fingerprint, verdict: "possibly-covered-by", why: `the open pull request list was cut at ${profile.covered.maxPulls}: a pull request for it may not have been seen` };
-  if (failed && targets.length > 0 && files.size === 0) return { fingerprint, verdict: "possibly-covered-by", why: "a pull request read failed: the files of the open pull requests are unknown" };
+  if (targets.length > 0 && failed && planned.some((n) => !files.paths.has(n))) return { fingerprint, verdict: "possibly-covered-by", why: "a pull request read failed: the files of some open pull requests are unknown" };
+  if (targets.length > 0 && planned.some((n) => files.incomplete.has(n))) return { fingerprint, verdict: "possibly-covered-by", why: "the file list of an open pull request was cut: a file the analysis cited may be beyond it" };
   // The base: a merged pull request that names or is on the branch of the cluster, merged after the last failing run.
   const lastFailing = instantMs(c.lastSeen);
-  const merged = (closed?.pulls ?? []).filter((p) => p.merged && (branchMatch(p, c) || textMatch(p, c)));
+  const merged = (closed?.pulls ?? []).filter((p) => p.merged && onBase(p) && (branchMatch(p, c) || textMatch(p, c)));
   const fixed = merged.find((p) => lastFailing !== undefined && (instantMs(p.closedAt) ?? 0) > lastFailing);
   if (fixed !== undefined) return { fingerprint, verdict: "fixed-on-base", pull: fixed.number, why: `#${fixed.number} (${branchMatch(fixed, c) ? "this graph's branch" : `its title names ${c.unit}`}) merged ${fixed.closedAt}, after the last failing run` };
   const tried = (closed?.pulls ?? []).filter((p) => !p.merged && (branchMatch(p, c) || textMatch(p, c)) && w.endMs - (instantMs(p.closedAt) ?? 0) < profile.covered.cooldownDays * DAY_MS);

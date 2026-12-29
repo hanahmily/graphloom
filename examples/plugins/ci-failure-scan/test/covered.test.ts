@@ -77,6 +77,16 @@ describe("Already covered?", () => {
     expect(stopOf(old).blocker).toContain(`${FP}: uncovered`);
   });
 
+  it("does not call a cluster uncovered when a file list was cut or a pull request targets another branch", () => {
+    const cut = run([open(20, "Refactor", { files: ["README.md"], filesCut: true })]);
+    expect(stopOf(cut).blocker).toContain(`${FP}: possibly-covered-by`);
+    expect(stopOf(cut).blocker).toContain("file list of an open pull request was cut");
+    const other = run([open(21, "ci: fix", { headRef: `graphloom/ci-fix/${FP}`, baseRef: "release-0.9" })]);
+    expect(stopOf(other).blocker).toContain(`${FP}: possibly-covered-by #21`);
+    const merged = run([{ number: 22, title: "Fix TestMergeSeries", state: "closed", merged: true, closedAt: "2026-12-28T14:30:00Z", baseRef: "release-0.9" }]);
+    expect(stopOf(merged).blocker).toContain(`${FP}: uncovered`);
+  });
+
   it("reports a stale open pull request and still opens nothing", () => {
     const r = run([open(15, "ci: fix", { headRef: `graphloom/ci-fix/${FP}`, updatedAt: "2026-12-10T10:00:00Z" })]);
     expect(stopOf(r).blocker).toContain("stale: #15 is open and was last updated 2026-12-10T10:00:00Z");
