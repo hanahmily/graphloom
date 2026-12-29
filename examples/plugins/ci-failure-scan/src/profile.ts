@@ -190,7 +190,7 @@ export function parseProfile(config: unknown): Profile {
   const fixSection = section(graph, where, "fix", FIX_KEYS);
   need(fixSection.enabled === undefined || typeof fixSection.enabled === "boolean", `${where}fix.enabled must be true or false`);
   need(fixSection.enabled !== true || analyze.enabled === true, `${where}fix.enabled needs analyze.enabled: a fix starts from an established cause`);
-  need(fixSection.harness === undefined || (typeof fixSection.harness === "string" && HARNESSES.includes(fixSection.harness)), `${where}fix.harness must be one of ${HARNESSES.join(", ")}`);
+  need(fixSection.harness === undefined || (typeof fixSection.harness === "string" && ["claude-code", "pi"].includes(fixSection.harness)), `${where}fix.harness must be claude-code or pi (the implementer writes files; codex cannot)`);
   for (const key of ["model", "effort"]) need(fixSection[key] === undefined || (typeof fixSection[key] === "string" && /^[A-Za-z0-9._:\/-]{1,80}$/.test(fixSection[key] as string)), `${where}fix.${key} must be a model or effort name`);
   const checks: Profile["fix"]["checks"] = [];
   if (fixSection.checks !== undefined) {

@@ -81,7 +81,7 @@ export function parseReview(output: unknown): ReviewResult | { problem: string }
 // ---------------------------------------------------------------------------
 // Scripts (commands run in the run's worktree)
 
-const GIT = 'g() { git -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"; }';
+const GIT = 'g() { git -c core.quotePath=false -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"; }';
 const IDENTITY = "export GIT_AUTHOR_NAME=graphloom GIT_AUTHOR_EMAIL=graphloom@localhost GIT_COMMITTER_NAME=graphloom GIT_COMMITTER_EMAIL=graphloom@localhost";
 
 /** Stages the change (never `.graphloom/`) and lists what it changes against the base head: `<status>\t<path>` lines. */
@@ -314,6 +314,7 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (Number(total[1]) > MAX_CHANGED_FILES) return { kind: "unfixed", at: "fix", reason: `the change touches ${total[1]} files, more than ${MAX_CHANGED_FILES}; the graph cannot check a list that long for protected paths` };
   if (files.length !== Number(total[1])) return { kind: "problem", problem: `the status list holds ${files.length} of ${total[1]} files` };
   if (files.length === 0) return { kind: "unfixed", at: "fix", reason: "the implementer changed nothing" };
+  if (files.some(([, p]) => p.startsWith('"'))) return { kind: "unfixed", at: "fix", reason: "the change has a path with a tab, a quote or a control character, which the graph cannot check" };
   const protectedHit = files.find(([, p]) => isProtectedPath(p));
   if (protectedHit !== undefined) return { kind: "unfixed", at: "fix", reason: `the change touches ${protectedHit[1]}, a path the graph never lets a fix change` };
   const paths = files.map(([, p]) => p);
