@@ -33,6 +33,8 @@ interface World {
   logs?: Record<number, string | undefined>;
   files?: Array<Record<string, unknown>>;
   baseRuns?: Array<Record<string, unknown>>;
+  /** What each successive read of the reviews answers (the last one again after that); a string is a read that failed. */
+  reviews?: Array<Array<Record<string, unknown>> | string | { partial: Array<Record<string, unknown>> }>;
   rerun?: (input: Record<string, unknown>) => { github: Record<string, unknown>; failure?: string };
   head?: string;
 }
@@ -51,7 +53,7 @@ function drive(profile: ReturnType<typeof profileWith>, world: World, evidence: 
     if (step.kind !== "job") return { step, jobs, evidence };
     const { executorId, input } = step.job;
     jobs.push({ executorId, input });
-    const reply = answer(executorId, input, world);
+    const reply = answer(executorId, input, world, jobs.filter((j) => j.executorId === executorId).length);
     seq += 1;
     const operationId = `op-${seq}`;
     const producer = { operationId, stageId: "triage", purpose: "diagnostic", readOnly: step.job.effect === "read", kind: "command", executorId };
@@ -61,10 +63,14 @@ function drive(profile: ReturnType<typeof profileWith>, world: World, evidence: 
   throw new Error("the machine did not settle");
 }
 
-function answer(executorId: string, input: Record<string, unknown>, w: World): { github?: Record<string, unknown>; failure?: string } {
+function answer(executorId: string, input: Record<string, unknown>, w: World, nth = 1): { github?: Record<string, unknown>; failure?: string } {
   const page = { complete: true };
   switch (executorId) {
     case "graphloom.github/get-pull": return { github: { item: { state: "open", draft: false, merged: false, head: { sha: w.head ?? HEAD }, labels: w.labels ?? ["bug"] } } };
+    case "graphloom.github/list-pull-reviews": {
+      const r = (w.reviews ?? [[]])[Math.min(nth, (w.reviews ?? [[]]).length) - 1]!;
+      return typeof r === "string" ? { failure: r } : Array.isArray(r) ? { github: { items: r, page } } : { github: { items: r.partial, page: { complete: false } } };
+    }
     case "graphloom.github/list-check-suites": return { github: { items: w.suites ?? [{ status: "completed", conclusion: "failure" }], page } };
     case "graphloom.github/list-commit-statuses": return { github: { state: "success", totalCount: 0, items: [], complete: true } };
     case "graphloom.github/list-workflow-runs": return { github: { items: input.branch === undefined ? (w.runs ?? []) : (w.baseRuns ?? []), page } };
@@ -215,5 +221,102 @@ describe("CI triage: the base branch's failure (a flaky test)", () => {
 
   it("the base has no such failure: the test is the pull request's (it also changes go.mod, so no untouched-package row)", () => {
     expect(drive(live, world(false)).step).toMatchObject({ kind: "route" });
+  });
+});
+
+describe('CI triage with ci.triage.scope "approved" (§18.7)', () => {
+  const scoped = (triage: Record<string, unknown> = {}) =>
+    parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge: { enabled: true, selfApproval: "committer" }, route: { enabled: true, includeAuthor: false }, ci: { triage: { enabled: true, scope: "approved", ...triage } } }));
+  const only = scoped();
+  const review = (user: string, state = "approved", commitId = HEAD) => ({ user, association: "MEMBER", state, commitId });
+  const APPROVED = [review("maintainer")];
+  const ids = (out: ReturnType<typeof drive>) => out.jobs.map((j) => j.executorId.replace("graphloom.github/", ""));
+  const wrote = (out: ReturnType<typeof drive>) => ids(out).filter((id) => ["rerun-failed-jobs", "create-issue-comment"].includes(id));
+  const RELATED: World = { ...WORLD, jobs: { 501: [failedJob(7001, "unit", "Run tests")] }, logs: { 7001: ASSERT_LOG }, files: [{ path: "pkg/queue/queue.go", status: "modified", patch: "@@\n+x", patchOmitted: false }] };
+  const fingerprint = (): string => /graphloom-ci-rerun: [0-9a-f]{12} ([0-9a-f]{12})/.exec(String(drive(live, WORLD).jobs.find((j) => j.executorId.endsWith("create-issue-comment"))!.input.body))![1]!;
+
+  it("an approved head: the reviews are read first and again right before the rerun, whatever stage label it carries", () => {
+    for (const labels of [["bug"], ["bug", "gl:review-passed"], ["bug", "gl:awaiting-author"]]) {
+      const out = drive(only, { ...WORLD, labels, reviews: [APPROVED] });
+      expect(out.step, labels.join()).toMatchObject({ kind: "done", outcome: "ci-rerun" });
+      expect(ids(out)).toEqual(["get-pull", "list-pull-reviews", "list-check-suites", "list-commit-statuses", "list-workflow-runs", "list-issue-comments", "list-jobs", "get-job-log", "list-pull-files", "list-pull-reviews", "rerun-failed-jobs", "create-issue-comment"]);
+      const body = String(out.jobs.at(-1)!.input.body);
+      expect(body).toContain("treated as real and is not re-run again");
+      expect(body).not.toContain("goes back to its author");
+    }
+  });
+
+  it("approved is what Merge counts: the maintainer on this head, or another committer for the maintainer's own", () => {
+    const cases: Array<[string, Array<Record<string, unknown>>, boolean]> = [
+      ["contributor", [review("maintainer")], true],
+      ["contributor", [review("carol")], false],
+      ["contributor", [review("maintainer", "approved", "b".repeat(40))], false],
+      ["contributor", [review("maintainer"), review("maintainer", "dismissed")], false],
+      ["maintainer", [review("carol")], true],
+      ["maintainer", [], false],
+    ];
+    for (const [author, reviews, yes] of cases) {
+      const out = drive(only, { ...WORLD, reviews: [reviews] }, [], pull({ author }));
+      expect(out.step, `${author} ${JSON.stringify(reviews)}`).toMatchObject({ kind: "done", outcome: yes ? "ci-rerun" : "triage-waiting" });
+      expect(wrote(out)).toEqual(yes ? ["rerun-failed-jobs", "create-issue-comment"] : []);
+    }
+  });
+
+  it("an approval gone, or that cannot be told, right before the rerun: nothing is rerun, and it is not routed", () => {
+    for (const [second, why] of [[[review("maintainer", "dismissed")], "is gone"], ["403", "could not be read"], [{ partial: APPROVED }, "not all read"]] as const) {
+      const out = drive(only, { ...WORLD, reviews: [APPROVED, second as never] });
+      expect(out.step).toMatchObject({ kind: "done", outcome: "triage-waiting", reason: expect.stringContaining(why) });
+      expect(wrote(out)).toEqual([]);
+    }
+  });
+
+  it("reviews that cannot be told at the start: neither rerun nor routed, for the pull request may be approved", () => {
+    for (const first of ["403", { partial: APPROVED }]) {
+      const out = drive(only, { ...WORLD, reviews: [first] });
+      expect(out.step).toMatchObject({ kind: "done", outcome: "triage-waiting", reason: expect.stringContaining("could not be told") });
+      expect(ids(out)).toEqual(["get-pull", "list-pull-reviews"]);
+    }
+  });
+
+  it("an approved pull request never goes on to Route: related, repeated, past the cap, green, unjudgeable", () => {
+    const at = "2026-12-29T01:03:00Z";
+    const cases: Array<[string, World, ReturnType<typeof scoped>?]> = [
+      ["looks related", RELATED],
+      ["failed the same way", { ...WORLD, runs: [failedRun(501, { runAttempt: 2 })], comments: [{ body: rerunMarker(HEAD12, fingerprint()), createdAt: at }] }],
+      ["daily cap is reached", { ...WORLD, comments: [{ body: rerunMarker("c".repeat(12), "1".repeat(12)), createdAt: "2026-12-28T23:00:00Z" }] }, scoped({ maxRerunsPerDay: 1 })],
+      ["is green", { ...WORLD, suites: [{ status: "completed", conclusion: "success" }] }],
+      ["nothing to rerun", { ...WORLD, runs: [] }],
+    ];
+    for (const [why, world, profile] of cases) {
+      const out = drive(profile ?? only, { ...world, reviews: [APPROVED] });
+      expect(out.step, why).toMatchObject({ kind: "done", outcome: "triage-waiting", reason: expect.stringContaining(why) });
+      expect(out.step, why).toMatchObject({ reason: expect.stringContaining("nothing was written") });
+      expect(wrote(out), why).toEqual([]);
+    }
+  });
+
+  it("one that is not approved: an unrelated failure ends the run, a related or repeated one and a stage label go on to Route as before", () => {
+    for (const profile of [only, scoped({ dryRun: true })]) {
+      const out = drive(profile, WORLD);
+      expect(out.step).toMatchObject({ kind: "done", outcome: "triage-waiting", reason: expect.stringContaining("not approved") });
+      expect(wrote(out)).toEqual([]);
+    }
+    expect(drive(only, RELATED).step).toMatchObject({ kind: "route", reason: expect.stringContaining("looks related") });
+    expect(drive(only, { ...WORLD, comments: [{ body: rerunMarker(HEAD12, fingerprint()), createdAt: "2026-12-29T01:03:00Z" }] }).step).toMatchObject({ kind: "route", reason: expect.stringContaining("failed the same way") });
+    expect(drive(only, { ...WORLD, labels: ["bug", "gl:code-review"] }).step).toMatchObject({ kind: "route", reason: expect.stringContaining("stage label") });
+  });
+
+  it("dry run writes nothing; without the write grant the run stops before the second read of the reviews", () => {
+    const out = drive(scoped({ dryRun: true }), { ...WORLD, reviews: [APPROVED] });
+    expect(out.step).toMatchObject({ kind: "done", outcome: "ci-triage-dry-run" });
+    expect(wrote(out)).toEqual([]);
+    const all = drive(only, { ...WORLD, reviews: [APPROVED] }).evidence;
+    const second = Math.max(...all.map((r, i) => (JSON.stringify(r).includes("list-pull-reviews") ? i : -1)));
+    expect(triaging(all.slice(0, second), pull(), only, undefined, false)).toMatchObject({ kind: "not-enabled" });
+    expect(triaging(all.slice(0, second), pull(), only)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-pull-reviews" } });
+  });
+
+  it('"all" is the default: no review is read', () => {
+    for (const profile of [live, profileWith({ enabled: true, scope: "all" })]) expect(ids(drive(profile, WORLD))).not.toContain("list-pull-reviews");
   });
 });

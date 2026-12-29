@@ -90,11 +90,18 @@ export interface MaintainSection {
   route?: { enabled: boolean; dryRun: boolean; /** 0.17.0 (§17): a fix goes to `gl:intake-review` first too. */ intakeFirst?: boolean; /** 0.17.0 (§17.2): a clean review of the head advances the pull request to the next stage. */ advance?: AdvanceConfig; reReview?: ReReviewConfig; /** 0.20.0 (§15.7): what Route does with a pull request Describe left without a kind label. */ unknownKind?: UnknownKind; /** 0.21.0 (§15.8): false keeps `loop.author`'s own pull requests out of intake and code review, not out of CI triage (absent: true). */ includeAuthor?: boolean };
 }
 
+/**
+ * `ci.triage.scope` (0.23.0, §18.7): whose unrelated failures are rerun. `"all"` (absent: the same): every prepared pull request's.
+ * `"approved"`: only one whose head is approved, as `update.scope: "approved"` and Merge count it.
+ */
+export type TriageScope = "all" | "approved";
+
 /** `ci.triage` (§18): off unless `enabled`; `dryRun` classifies and records "would rerun" without writing; at most `maxRerunsPerDay` reruns per pull request per 24 hours. */
 export interface TriageConfig {
   enabled: boolean;
   dryRun: boolean;
   maxRerunsPerDay: number;
+  scope?: TriageScope;
 }
 
 /** `route.advance` (§17.2): off unless `enabled`; `dryRun` records "would move it to ..." without writing. */
@@ -285,12 +292,13 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
     if (c.triage !== undefined) {
       need(isObject(c.triage), `${where("ci.triage")} must be { "enabled": true, "dryRun": true, "maxRerunsPerDay": 5 }`);
       const t = c.triage as Record<string, unknown>;
-      onlyKeys(t, where("ci.triage"), ["enabled", "dryRun", "maxRerunsPerDay"]);
+      onlyKeys(t, where("ci.triage"), ["enabled", "dryRun", "maxRerunsPerDay", "scope"]);
+      need(t.scope === undefined || t.scope === "all" || t.scope === "approved", `${where("ci.triage.scope")} must be "all" (the default: any prepared pull request's unrelated failure is rerun) or "approved" (only one whose head is approved)`);
       need(t.enabled === undefined || typeof t.enabled === "boolean", `${where("ci.triage.enabled")} must be true or false (false, the default: a red check goes to gl:awaiting-author as before)`);
       need(t.dryRun === undefined || typeof t.dryRun === "boolean", `${where("ci.triage.dryRun")} must be true or false (true: classify a failed check and record it, rerun nothing)`);
       need(t.maxRerunsPerDay === undefined || (Number.isSafeInteger(t.maxRerunsPerDay) && (t.maxRerunsPerDay as number) >= 1 && (t.maxRerunsPerDay as number) <= 50), `${where("ci.triage.maxRerunsPerDay")} must be a whole number from 1 to 50 (default 5): the most reruns one pull request gets in 24 hours`);
       need(t.enabled !== true || out.holds === "label", `${where("ci.triage")} needs holds "label": only the contributor loop triages a failed check`);
-      out.ci.triage = { enabled: t.enabled === true, dryRun: t.dryRun === true, maxRerunsPerDay: (t.maxRerunsPerDay as number | undefined) ?? 5 };
+      out.ci.triage = { enabled: t.enabled === true, dryRun: t.dryRun === true, maxRerunsPerDay: (t.maxRerunsPerDay as number | undefined) ?? 5, ...(t.scope !== undefined ? { scope: t.scope as TriageScope } : {}) };
     }
     if (c.protectedPaths !== undefined) {
       const pp = c.protectedPaths;

@@ -53,6 +53,8 @@ describe("the profile", () => {
     expect(() => parseMaintainProfile(profileSet({ ...base, ci: { triage: { enabled: "yes" } } }))).toThrow(/ci.triage.enabled must be true or false/);
     expect(() => parseMaintainProfile(profileSet({ ...base, ci: { triage: { dryRun: 1 } } }))).toThrow(/ci.triage.dryRun must be true or false/);
     for (const bad of [0, -1, 51, 2.5, "5"]) expect(() => parseMaintainProfile(profileSet({ ...base, ci: { triage: { maxRerunsPerDay: bad } } })), String(bad)).toThrow(/ci.triage.maxRerunsPerDay must be a whole number from 1 to 50/);
+    for (const scope of ["all", "approved"]) expect(parseMaintainProfile(profileSet({ ...base, ci: { triage: { enabled: true, scope } } })).maintain.ci?.triage).toEqual({ enabled: true, dryRun: false, maxRerunsPerDay: 5, scope });
+    expect(() => parseMaintainProfile(profileSet({ ...base, ci: { triage: { scope: "mine" } } }))).toThrow(/ci.triage.scope must be "all" .* or "approved"/);
     expect(() => parseMaintainProfile(profileSet({ ...base, ci: { triage: { auto: true } } }))).toThrow(/ci.triage.auto is not a field/);
     expect(() => parseMaintainProfile(profileSet({ ...base, ci: { triage: [] } }))).toThrow(/ci.triage must be/);
     // It needs the contributor loop and Route, where the red path it stands before is.

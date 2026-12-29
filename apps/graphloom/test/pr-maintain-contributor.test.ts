@@ -1374,4 +1374,97 @@ describe("pr-maintain's CI triage: rerun an unrelated failure once (docs/design-
     expect(`${report.stopReason} ${report.blocker}`).toMatch(/refused|Actions: write/);
     expect(markers(github)).toHaveLength(0);
   }, 240_000);
+
+  describe('ci.triage.scope "approved": only an approved pull request\'s failure is rerun (§18.7)', () => {
+    type Who = keyof typeof APPROVERS;
+    const WHO = Object.keys(APPROVERS) as Who[];
+    const FIRST = WHO[0]!;
+    const only = (who: Who, more: Case = {}): Case => ({
+      ...base(),
+      ci: { triage: { enabled: true, scope: "approved" } },
+      route: { enabled: true, includeAuthor: false },
+      maintain: { loop: { author: "maintainer", includeAuthor: APPROVERS[who].includeAuthor }, merge: { enabled: false, selfApproval: "committer" } },
+      pull: { ...redPull(), author: APPROVERS[who].author },
+      reviews: lostReviews(who, HEAD),
+      ...more,
+    });
+    const related = (): Case => ({ files: ["pkg/queue/queue.go"], setup: seed(ASSERT_LOG, "Run tests"), workflowRuns: [{ ...failedRun(), name: "CI", path: ".github/workflows/ci.yml" }] });
+    /** Nothing was written on the pull request: no rerun, no comment, no label. */
+    const untouched = (out: Awaited<ReturnType<typeof run>>, why: string): void => {
+      expect(out.report, `${out.report.stopReason}: ${out.report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(out.report.outcome).toMatchObject({ label: "route-waiting" });
+      expect(out.report.blocker).toContain(why);
+      expect(writes(out.github)).toEqual([]);
+    };
+
+    it.each(WHO.flatMap((who) => [[who, []], [who, ["gl:review-passed"]]] as Array<[Who, string[]]>))("%s, labels %j: an unrelated red check is rerun once; the same failure again writes nothing; green, Merge takes it", async (who, stage) => {
+      const labels = ["bug", ...stage];
+      const first = await run("prc-only-1", only(who, { pull: { ...redPull(), author: APPROVERS[who].author, labels } }));
+      expect(first.report, `${first.report.stopReason}: ${first.report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(first.report.outcome).toMatchObject({ label: "ci-rerun" });
+      expect(reruns(first.github)).toHaveLength(1);
+      expect(markers(first.github)).toHaveLength(1);
+      expect(stageOf(first.github)).toEqual(stage);
+      // The reviews were read again after the failure was judged, before the rerun.
+      const paths = first.github.requests.map((r) => r.path.split("?")[0]!);
+      expect(paths.lastIndexOf(REVIEWS_PATH)).toBeGreaterThan(Math.max(...paths.map((x, i) => (x.includes("/logs") ? i : -1))));
+      expect(paths.lastIndexOf(REVIEWS_PATH)).toBeLessThan(paths.findIndex((x) => x.endsWith("/rerun-failed-jobs")));
+
+      Object.assign(first.github.workflowRuns[0]!, { status: "completed", conclusion: "failure" });
+      pr(first.github).checkSuites = [{ ...red, updatedAt: "2026-12-29T01:20:00Z" }];
+      const before = writes(first.github).length;
+      const again = await run("prc-only-2", only(who), first.github);
+      expect(again.report.outcome).toMatchObject({ label: "route-waiting" });
+      expect(again.report.blocker).toContain("failed the same way");
+      expect(writes(first.github)).toHaveLength(before);
+
+      Object.assign(first.github.workflowRuns[0]!, { status: "completed", conclusion: "success" });
+      Object.assign(pr(first.github), { checkSuites: [{ status: "completed", conclusion: "success" }], commitStatuses: [{ context: "ci/legacy", state: "success" }], mergeable: "MERGEABLE", mergeState: "CLEAN" });
+      const green = await run("prc-only-3", only(who), first.github);
+      expect(green.report.outcome, green.report.blocker).toMatchObject({ label: "merge-ready" });
+    }, 360_000);
+
+    it.each(LOST)("an approval %s right before the rerun: nothing is rerun, labelled or commented", async (lost) => {
+      let judged = false;
+      const out = await run("prc-only-lost", only(FIRST, { setup: (g) => { seed(NPM_LOG)(g); losesApproval(g, lost, () => judged || (judged = g.requests.some((r) => r.path.includes("/logs")))); } }));
+      untouched(out, "right before the rerun");
+    }, 240_000);
+
+    it("not approved, the same failure: not rerun, and its author is not asked to fix it", async () => {
+      untouched(await run("prc-only-unapproved", only(FIRST, { reviews: [] })), "not approved");
+      // Another committer's approval of a contributor's pull request is not the maintainer's.
+      untouched(await run("prc-only-committer", only(FIRST, { reviews: lostReviews(WHO[1]!, HEAD) })), "not approved");
+    }, 240_000);
+
+    it("a related failure: nothing is written on an approved one, with and without gl:review-passed; one that is not approved takes the red path", async () => {
+      for (const labels of [["bug"], ["bug", "gl:review-passed"]]) untouched(await run("prc-only-related", only(FIRST, { ...related(), pull: { ...redPull(), labels } })), "looks related");
+      const { report, github } = await run("prc-only-related-unapproved", only(FIRST, { ...related(), reviews: [] }));
+      expect(report.outcome).toMatchObject({ label: "routed" });
+      expect(stageOf(github)).toEqual(["gl:awaiting-author"]);
+      expect(reruns(github)).toHaveLength(0);
+    }, 360_000);
+
+    it("the daily cap holds: past it an approved one is not rerun, and nothing is written", async () => {
+      // The fake serves every comment as of 2026-09-03T00:00:00Z: another head's rerun, an hour before this failure.
+      const marker = { id: 900, body: `<!-- graphloom-ci-rerun: ${"c".repeat(12)} ${"1".repeat(12)} -->` };
+      const out = await run("prc-only-cap", only(FIRST, { ci: { triage: { enabled: true, scope: "approved", maxRerunsPerDay: 1 } }, workflowRuns: [{ ...failedRun(), createdAt: "2026-09-03T00:55:00Z", updatedAt: "2026-09-03T01:00:00Z" }], setup: (g) => { seed(NPM_LOG)(g); g.comments.set(7, [marker]); } }));
+      untouched(out, "daily cap is reached");
+    }, 240_000);
+
+    it("an approved documents-only pull request is triaged like any other, and one whose approval was gone reaches Route, which leaves documents alone", async () => {
+      const docs = (more: Case = {}): Case => only(FIRST, { files: ["docs/a.md"], ...more });
+      const withDocs = (c: Case): Case => ({ ...c, maintain: { ...c.maintain, documents: ["docs/**"] } });
+      const live = await run("prc-only-docs", withDocs(docs()));
+      expect(live.report.outcome, live.report.blocker).toMatchObject({ label: "ci-rerun" });
+      // Approved when Describe read the reviews, dismissed when Triage did: the log is unreadable, so the failure counts as related.
+      let described = 0;
+      const gone = await run("prc-only-docs-gone", withDocs(docs({ setup: (g) => { seed("exit 1")(g); losesApproval(g, "dismissed", () => (described = g.requests.filter((r) => r.path.startsWith(REVIEWS_PATH)).length) >= 2); } })));
+      expect(described).toBeGreaterThan(0);
+      expect(gone.report, `${gone.report.stopReason}: ${gone.report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(gone.report.outcome).toMatchObject({ label: "route-waiting" });
+      expect(gone.report.blocker).toContain("changes documents only");
+      expect(reruns(gone.github)).toHaveLength(0);
+      expect(stageOf(gone.github)).toEqual([]);
+    }, 360_000);
+  });
 });
