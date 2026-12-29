@@ -1,0 +1,58 @@
+# ci-failure-scan
+
+The hourly scan of a repository's CI failures ([design](../../../docs/design-ci-failure-graph.md), phase 1). One run
+scans one UTC hour: it lists the failed workflow runs, reads the failing piece of each failed job's log, groups the
+failures by fingerprint and records one summary as the run's result. It is deterministic: **no model, no GitHub write, no
+fixing**. Every dispatched job is a read (`list-workflow-runs`, `list-jobs`, `get-job-log` of `executors/github`) or a
+command in the run's clone (the ledger and the summary record).
+
+| Node | What it does |
+|---|---|
+| Scan | The ledger read, then the window's listings (each profile workflow, each failing conclusion), then the jobs of the failing runs still active in the window. A failure belongs to the window its failing job completed in; a job that failed while its run went on belongs to the window the run ended in (unless the ledger already holds it). A window with none ends the run `quiet` here, at zero model cost |
+| Extract | One bounded, scrubbed excerpt per failed job (around the first error and the last lines) within `extract.maxBytesPerJob` |
+| Cluster | Fingerprints (`kind|unit|signature`, 12 hex), a class (`infra`, `flaky`, `consistent`, `unknown`) and an owner (`repo`, or the pull request's `author`) per cluster |
+| Summarize | The summary recorded as the result (at most 11,500 bytes), then the ledger advanced. Outcome `scanned` |
+
+The ledger of failed jobs already read is the Git ref `refs/graphloom/ci-failures` in the run's clone, advanced by
+compare-and-swap, one directory per window, trimmed to `ledger.retainDays`. A window scanned again drops what it holds.
+
+## Profile
+
+A profile set: the top-level `project` (`owner/repo`) and `graphs["ci-failure-scan"]` ([`profiles/example.json`](profiles/example.json)).
+Read the repository's `.github/workflows` once and list the workflows to watch.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `ci.scan.workflows[]` | required, 1 to 12 | `{ path: ".github/workflows/<file>.yml", kind: pull_request \| base \| scheduled \| flaky, branches?: [..] }` (`branches`: a base workflow's branches, default `main`, one listing each plus one for its merge queue; on a `pull_request` workflow that also runs on push, the branches whose pushes count as base failures) |
+| `ci.scan.conclusions` | `failure`, `timed_out`, `startup_failure` | Conclusions listed |
+| `ci.scan.window.maxWindows` | 3 | The lookback cap: a tick offers at most this many windows |
+| `ci.scan.window.settleMinutes` | 5 | A window is offered when its end plus this has passed |
+| `ci.scan.createdMarginHours` | 12 | How far before the window a run may have been created and still fail in it |
+| `ci.scan.maxRuns`, `maxJobs` | 300, 60 | Bounds on runs read for jobs and failed jobs read; a cut is counted and the summary says incomplete |
+| `extract.maxBytesPerJob` | 6000 | Excerpt bound |
+| `cluster.crossPullThreshold` | 3 | Pull requests (and at least 2 authors) that make a pull request failure the repository's |
+| `cluster.similarity` | 0.85 | Parsed, reserved for a later phase |
+| `ledger.retainDays` | 14 | |
+| `loop` | absent | `{}` marks the profile loopable (the schedule is the loop file's) |
+
+The later phases' sections (`report`, `analyze`, `covered`, `fix`, `deliver`) are accepted only in their off state.
+
+## The loop
+
+[`loops/banyandb-ci-scan.json`](loops/banyandb-ci-scan.json): `every: "1h"`, `hold: "subject"`, `maxStartsPerTick: 1`,
+`maxLiveRuns: 3`, no `maxStartsPerDay`, a `retick` after a `quiet` or `scanned` run. `loopCandidates` offers the last
+`maxWindows` settled windows as the subjects `window:<yyyy-mm-ddThhZ>` (oldest first), so a hub that was down catches up
+three windows and no more; the hub's one-submission-per-subject rule is the watermark. Enable it by the usual steps:
+`graphloom loop add`, `loop enable --dry-run`, `loop enable`.
+
+## By hand
+
+`graphloom hub submit` a task whose request names the window, for example `Scan CI failures for window:2026-12-28T14Z.`, with
+`config:` the profile set and `repo:` a clone of the project. The runner config needs `github.tokenEnv` (a token that reads the
+repository's Actions); the graph stops before any job, naming that key, when it is not set.
+
+## Rehearsal
+
+`graphloom rehearse` with `--scenario` `quiet`, `happy`, `flaky`, `pr-caused`, `repo-wide`, `mixed` or
+`no-run-twice`, on the shipped example profile and the request above. The scenarios are recorded by driving the graph against
+sample worlds (`src/samples.ts`), so the replayed reads are what the executors would answer.

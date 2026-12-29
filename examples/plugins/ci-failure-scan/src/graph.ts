@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import {
+  dispatch,
+  dispatchBatch,
+  executorFailureOf,
+  isStaleFailure,
+  jsonSchemaProblem,
+  stop,
+  supervise,
+  validate,
+  type EvidenceRecord,
+  type ExecutorPin,
+  type GraphDecision,
+  type GraphDefinition,
+  type GraphPlugin,
+  type JobSpec,
+  type RunView,
+  type ValidationResult,
+} from "@graphloom/sdk";
+import {
+  CLUSTER_STAGE,
+  COMMAND,
+  EXTRACT_STAGE,
+  GRAPH_ID,
+  GRAPH_VERSION,
+  PRIVATE_STATE_SCHEMA,
+  QUIET_OUTCOME,
+  READ_EXECUTORS,
+  READ_GRANT,
+  REQUIREMENT_CLUSTERS,
+  REQUIREMENT_EXCERPTS,
+  REQUIREMENT_SUMMARY,
+  REQUIREMENT_WINDOW,
+  SCANNED_OUTCOME,
+  SCAN_STAGE,
+  STAGE_ORDER,
+  SUMMARIZE_STAGE,
+} from "./constants.js";
+import { commandRuns, isObject } from "./evidence.js";
+import { extractState } from "./extraction.js";
+import { ledgerReadCommand, ledgerWriteCommand, recordCommand } from "./ledger.js";
+import { loopCandidates } from "./loop.js";
+import { ProfileError, parseProfile, type Profile } from "./profile.js";
+import { listings, scanState, type PlannedRead } from "./scan.js";
+import { loadClustered, loadExtracted, loadScan, loadTask, ledgerEntries, recordedSummary, type Scanned, type Task } from "./run-data.js";
+import { resultText } from "./summary.js";
+import { clustersRecordedValidator, excerptsRecordedValidator, summaryRecordedValidator, windowListedValidator } from "./validators.js";
+
+const stages: GraphDefinition["stages"] = [
+  { id: SCAN_STAGE, name: "Scan", requirementIds: [REQUIREMENT_WINDOW] },
+  { id: EXTRACT_STAGE, name: "Extract", requirementIds: [REQUIREMENT_EXCERPTS] },
+  { id: CLUSTER_STAGE, name: "Cluster", requirementIds: [REQUIREMENT_CLUSTERS] },
+  { id: SUMMARIZE_STAGE, name: "Summarize", requirementIds: [REQUIREMENT_SUMMARY] },
+];
+
+const REQUIREMENTS: GraphDefinition["requirements"] = [
+  {
+    id: REQUIREMENT_WINDOW,
+    statement:
+      "The window's failures were listed: every workflow, base branch and failing conclusion the profile names was read for runs created up to the window's end, the jobs of every failing run still active in the window were read, and the failed jobs that completed inside the window and that the ledger does not already hold are recorded, bounded, with what any bound cut counted. A window with none of them ends the run quiet.",
+    evidenceSchema: "ci-window-v1",
+  },
+  {
+    id: REQUIREMENT_EXCERPTS,
+    statement: "One bounded excerpt per failed job: the failing piece of its log (around the first error and the failure markers, and the last lines), scrubbed of secret shapes and within the profile's byte bound. An expired log or a run that never started is a recorded result.",
+    evidenceSchema: "ci-excerpts-v1",
+  },
+  {
+    id: REQUIREMENT_CLUSTERS,
+    statement: "The failures grouped by fingerprint (kind, unit, signature), each cluster with its class (infra, flaky, consistent, unknown) and owner (repository or pull request author), recomputed from the excerpts: every failure is in exactly one cluster.",
+    evidenceSchema: "ci-clusters-v1",
+  },
+  {
+    id: REQUIREMENT_SUMMARY,
+    statement: "The summary recorded as the run's result is the one recomputed from the evidence, within its byte bound, the ledger now holds the window's failed jobs, and the graph made no GitHub write of any kind.",
+    evidenceSchema: "ci-summary-v1",
+  },
+];
+
+/** The jobs the longest run needs: the ledger read, the listings, the job reads (one per attempt read, at most `maxRuns`), the log reads, the two commands of Summarize, with room for retries. */
+export function jobsBudget(profile: Profile, w = { startMs: 0, endMs: 0, key: "", name: "", start: "", end: "" }): number {
+  const reads = listings(profile, w).length + profile.scan.maxRuns + profile.scan.maxJobs + 4;
+  return Math.ceil(reads * 1.25) + 8;
+}
+
+function definitionFor(profile: Profile): GraphDefinition {
+  return {
+    graphId: GRAPH_ID,
+    version: GRAPH_VERSION,
+    privateStateSchema: PRIVATE_STATE_SCHEMA,
+    stages: stages.map((s) => ({ ...s, requirementIds: [...s.requirementIds] })),
+    // scan -> extract -> cluster -> summarize. A window with no failure ends at Scan, so Scan is a terminal node too (docs/design-ci-failure-graph.md §3.1).
+    edges: [
+      { from: SCAN_STAGE, to: EXTRACT_STAGE },
+      { from: EXTRACT_STAGE, to: CLUSTER_STAGE },
+      { from: CLUSTER_STAGE, to: SUMMARIZE_STAGE },
+    ],
+    start: SCAN_STAGE,
+    terminal: [SCAN_STAGE, SUMMARIZE_STAGE],
+    requirements: REQUIREMENTS.map((r) => ({ ...r })),
+    defaultValidators: [
+      { requirementId: REQUIREMENT_WINDOW, validatorId: "window-listed", version: "1" },
+      { requirementId: REQUIREMENT_EXCERPTS, validatorId: "excerpts-recorded", version: "1" },
+      { requirementId: REQUIREMENT_CLUSTERS, validatorId: "clusters-recorded", version: "1" },
+      { requirementId: REQUIREMENT_SUMMARY, validatorId: "summary-recorded", version: "1" },
+    ],
+    // No agent job exists, so the allowance is the smallest legal declaration; the jobs budget is sized from the profile's bounds.
+    defaultBudgets: { agentInvocations: 2, recoveryReserve: 1, jobs: jobsBudget(profile) },
+  };
+}
+
+export function createGraph(): GraphPlugin {
+  return {
+    // A profile that is not valid is refused here, at intake, with its message.
+    describe: (config?: unknown) => definitionFor(parseProfile(config)),
+    advance: advanceScanGraph,
+    loopCandidates,
+  };
+}
+
+const refs = (view: RunView): string[] => view.evidence.slice(-5).map((e) => e.ref);
+const clip = (s: string, max = 300): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+
+function check(view: RunView, requirementId: string): ValidationResult {
+  const requirement = REQUIREMENTS.find((r) => r.id === requirementId)!;
+  const input = { requirementId, statement: requirement.statement, evidence: view.evidence, config: view.config, request: view.task.request };
+  switch (requirementId) {
+    case REQUIREMENT_WINDOW:
+      return windowListedValidator.evaluate(input) as ValidationResult;
+    case REQUIREMENT_EXCERPTS:
+      return excerptsRecordedValidator.evaluate(input) as ValidationResult;
+    case REQUIREMENT_CLUSTERS:
+      return clustersRecordedValidator.evaluate(input) as ValidationResult;
+    default:
+      return summaryRecordedValidator.evaluate(input) as ValidationResult;
+  }
+}
+
+/** Validate the stage when its requirement holds on the evidence so far, else hand the run to the supervisor: never a silent loop. */
+function settle(view: RunView, stageId: string, requirementId: string): GraphDecision {
+  const result = check(view, requirementId);
+  if (result.status !== "passed") return supervise({ reason: `${requirementId} ${result.status}: ${result.reason}`, evidenceRefs: refs(view) }, `escalate ${stageId}: ${requirementId} ${result.status}`);
+  return validate({ stageId, requirementIds: [requirementId] }, `${requirementId}: ${clip(result.reason, 200)}`);
+}
+
+const accepted = (view: RunView, stageId: string): boolean => {
+  const stage = stages.find((s) => s.id === stageId)!;
+  return stage.requirementIds.every((id) => view.receipts.some((r) => r.stageId === stageId && r.requirementId === id && r.valid)) && view.openAttempt?.[stageId] !== true;
+};
+
+export function advanceScanGraph(view: RunView): GraphDecision {
+  const task = loadTask(view.config, view.task.request);
+  if (!task.ok) return stop({ needs: "environment", reason: "incompatible task", blocker: task.reason, retryable: false }, "reject a task without a usable profile and window");
+
+  const unserved = unservedStop(view);
+  if (unserved !== undefined) return unserved;
+  const failed = lastFailure(view);
+  if (failed !== undefined) return supervise({ reason: `a ${failed.stageId} job failed: ${clip(failed.summary)}`, evidenceRefs: [failed.record.ref] }, `escalate a failed ${failed.stageId} job`);
+
+  if (!accepted(view, SCAN_STAGE)) return advanceScan(view, task.value);
+  const scanned = loadScan(task.value, view.evidence);
+  if (!scanned.ok) return supervise({ reason: `Scan was accepted but its evidence does not complete the scan: ${scanned.reason}`, evidenceRefs: refs(view) }, "escalate a scan that no longer holds");
+  const scan = scanned.value.scan;
+  if (scan.failures.length === 0 && scan.complete) {
+    const quiet = loadClustered({ ...scanned.value, excerpts: new Map() }).summary;
+    // The window is recorded as scanned (no entries: the ledger's gap check must not read a quiet hour as a missed one), by a
+    // command in the clone; still no model and no GitHub call.
+    const ledger = commandRuns(view.evidence, COMMAND.ledgerWrite).at(-1);
+    if (ledger === undefined || (!ledger.ok && staleCommand(view, COMMAND.ledgerWrite))) {
+      return commandJob(view, SCAN_STAGE, `Record ${task.value.window.name} as scanned: nothing failed in it`, ledgerWriteCommand(task.value.window, [], quiet.headline, task.value.profile.ledger.retainDays));
+    }
+    if (!ledger.ok || !/^advanced [0-9a-f]{40,64}$/m.test(ledger.text)) return supervise({ reason: `the ledger write did not advance the ref (exit ${ledger.exitCode ?? "none"}): ${ledger.text.trim().slice(-200)}`, evidenceRefs: [ledger.record.ref] }, "escalate a ledger write that failed");
+    // A gap the ledger shows (a downtime longer than the lookback) is part of the result even when nothing failed.
+    const gap = quiet.unscanned.length > 0 ? `. ${quiet.unscanned.length} earlier window(s) have no scan in the ledger (${quiet.unscanned.slice(0, 3).join(", ")}${quiet.unscanned.length > 3 ? ", ..." : ""}): scan one by hand with a task whose request names window:<name>` : "";
+    const text = `${quiet.headline}${gap}`.slice(0, 1_000);
+    return stop({ reason: "complete", blocker: text, outcome: QUIET_OUTCOME, nothingToDeliver: true }, text);
+  }
+  if (!accepted(view, EXTRACT_STAGE)) return advanceExtract(view, scanned.value);
+  if (!accepted(view, CLUSTER_STAGE)) return settle(view, CLUSTER_STAGE, REQUIREMENT_CLUSTERS);
+  if (!accepted(view, SUMMARIZE_STAGE)) return advanceSummarize(view);
+  const extracted = loadExtracted(scanned.value, view.evidence);
+  if (!extracted.ok) return supervise({ reason: `the run is accepted but its evidence does not complete the extraction: ${extracted.reason}`, evidenceRefs: refs(view) }, "escalate an extraction that no longer holds");
+  const summary = loadClustered(extracted.value).summary;
+  const text = resultText(summary);
+  return stop({ reason: "complete", blocker: text, outcome: SCANNED_OUTCOME, nothingToDeliver: true }, text);
+}
+
+// ---------------------------------------------------------------------------
+// Nodes
+
+function advanceScan(view: RunView, task: Task): GraphDecision {
+  const state = scanState(task.profile, task.window, view.evidence);
+  switch (state.kind) {
+    case "problem":
+      return supervise({ reason: `the scan evidence does not fit the node: ${state.problem}`, evidenceRefs: refs(view) }, "escalate unexpected scan evidence");
+    case "ledger":
+      return commandJob(view, SCAN_STAGE, "Read the ledger: the failed jobs of this window a scan already read", ledgerReadCommand(task.window, task.profile.scan.createdMarginHours));
+    case "reads":
+      return sendReads(view, SCAN_STAGE, state.reads);
+    default:
+      return settle(view, SCAN_STAGE, REQUIREMENT_WINDOW);
+  }
+}
+
+function advanceExtract(view: RunView, scanned: Scanned): GraphDecision {
+  const state = extractState(scanned.profile, scanned.scan, view.evidence);
+  if (state.kind === "problem") return supervise({ reason: `the extraction evidence does not fit the node: ${state.problem}`, evidenceRefs: refs(view) }, "escalate unexpected extraction evidence");
+  if (state.kind === "reads") return sendReads(view, EXTRACT_STAGE, state.reads);
+  return settle(view, EXTRACT_STAGE, REQUIREMENT_EXCERPTS);
+}
+
+function advanceSummarize(view: RunView): GraphDecision {
+  const task = loadTask(view.config, view.task.request);
+  if (!task.ok) return supervise({ reason: task.reason, evidenceRefs: refs(view) }, "escalate an unusable task");
+  const scanned = loadScan(task.value, view.evidence);
+  const extracted = scanned.ok ? loadExtracted(scanned.value, view.evidence) : scanned;
+  if (!extracted.ok) return supervise({ reason: `cannot summarize: ${extracted.reason}`, evidenceRefs: refs(view) }, "escalate a summary with no usable scan");
+  const clustered = loadClustered(extracted.value);
+
+  const recorded = recordedSummary(view.evidence);
+  if (!recorded.found || (!recorded.ok && staleCommand(view, COMMAND.summaryRecord))) {
+    return commandJob(view, SUMMARIZE_STAGE, `Record the summary: ${clustered.summary.headline}`, recordCommand(COMMAND.summaryRecord, JSON.stringify(clustered.summary)));
+  }
+  const ledger = commandRuns(view.evidence, COMMAND.ledgerWrite).at(-1);
+  if (recorded.ok && (ledger === undefined || (!ledger.ok && staleCommand(view, COMMAND.ledgerWrite)))) {
+    const entries = ledgerEntries(clustered.scan);
+    return commandJob(view, SUMMARIZE_STAGE, `Advance the ledger with ${entries.length} failed job(s) of ${task.value.window.name}`, ledgerWriteCommand(task.value.window, entries, clustered.summary.headline, task.value.profile.ledger.retainDays));
+  }
+  return settle(view, SUMMARIZE_STAGE, REQUIREMENT_SUMMARY);
+}
+
+/** The newest run of the command failed, and the operator has resumed since: it is tried again. */
+function staleCommand(view: RunView, id: string): boolean {
+  const run = commandRuns(view.evidence, id).at(-1);
+  return run !== undefined && !run.ok && isStaleFailure(run.record, view);
+}
+
+// ---------------------------------------------------------------------------
+// Jobs
+
+function commandJob(view: RunView, stageId: string, instruction: string, command: { id: string; argv: string[]; timeoutMs?: number }): GraphDecision {
+  if (view.budgets.jobs <= 0) return stop({ reason: "budgets exhausted", blocker: "no jobs left", retryable: false }, `cannot ${instruction}`);
+  const job: JobSpec = { stageId, kind: "command", purpose: "diagnostic", readOnly: true, instruction, input: { commands: [command] } };
+  return dispatch(job, instruction);
+}
+
+function readJob(stageId: string, read: PlannedRead): JobSpec {
+  const effect = "read" as const;
+  return { stageId, kind: "command", purpose: "diagnostic", readOnly: true, effect, instruction: read.label.charAt(0).toUpperCase() + read.label.slice(1), executor: read.executor, input: read.input };
+}
+
+/** Dispatches the reads (one batch of at most eight), or says why it cannot: no jobs left, or an input the executor's declared shape refuses. */
+function sendReads(view: RunView, stageId: string, reads: PlannedRead[]): GraphDecision {
+  if (view.budgets.jobs < reads.length) return stop({ reason: "budgets exhausted", blocker: `no jobs left for ${reads.length} read(s)`, retryable: false }, `cannot ${reads[0]!.label}`);
+  for (const read of reads) {
+    const known = view.executors?.find((e) => e.id === read.executor.id);
+    const problem = known?.inputShape !== undefined ? jsonSchemaProblem(known.inputShape.schema, read.input) : undefined;
+    if (problem !== undefined) return supervise({ reason: `the input to ${read.label} does not fit what ${read.executor.id} declares: ${problem}`, evidenceRefs: refs(view) }, `escalate: the input to ${read.label} does not fit`);
+  }
+  const jobs = reads.map((r) => readJob(stageId, r));
+  const what = reads.length === 1 ? reads[0]!.label : `${reads[0]!.label} and ${reads.length - 1} more`;
+  return jobs.length === 1 ? dispatch(jobs[0]!, what) : dispatchBatch(jobs, what);
+}
+
+// ---------------------------------------------------------------------------
+// Failures and grants
+
+/** The newest failed job of a node's, unless a later job of the node settled or the operator has resumed since. */
+function lastFailure(view: RunView): { record: EvidenceRecord; stageId: string; summary: string } | undefined {
+  for (let i = view.evidence.length - 1; i >= 0; i -= 1) {
+    const record = view.evidence[i]!;
+    const failure = executorFailureOf(record);
+    if (failure !== undefined && (STAGE_ORDER as readonly string[]).includes(failure.stageId ?? "")) {
+      return isStaleFailure(record, view) ? undefined : { record, stageId: failure.stageId!, summary: failure.summary };
+    }
+    const producer = isObject(record.payload) ? record.payload["producer"] : undefined;
+    if (isObject(producer) && (STAGE_ORDER as readonly string[]).includes(String(producer["stageId"]))) return undefined;
+  }
+  return undefined;
+}
+
+/** The runner does not serve a read the profile needs: stop before any job, naming the config key. Final: a hub pins runner.json at submission. */
+function unservedStop(view: RunView): GraphDecision | undefined {
+  if (view.executors === undefined) return undefined;
+  const missing = READ_EXECUTORS.filter((pin: ExecutorPin) => {
+    const found = view.executors!.find((e) => e.id === pin.id);
+    return found === undefined || found.effectGranted === false;
+  });
+  if (missing.length === 0) return undefined;
+  return stop(
+    {
+      needs: "authority",
+      reason: `the runner config does not serve the GitHub reads this graph needs: ${READ_GRANT} (a token that reads Actions) is not set`,
+      blocker: `Set ${READ_GRANT} in the runner config (runner.json) to the name of an environment variable holding a token with read access to the repository's Actions. A hub pins runner.json when it accepts a submission, so cancel this run and submit a new one after the change. Not served: ${missing.map((m) => m.id.replace("graphloom.github/", "")).join(", ")}.`,
+      retryable: false,
+    },
+    `stop before any job: ${READ_GRANT} not granted`,
+  );
+}
+
+export { advanceScanGraph as advance };

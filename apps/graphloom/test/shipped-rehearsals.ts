@@ -7,7 +7,7 @@
  * profile's fixture module and its issue, pr-intake-review and pr-review on the
  * banyandb profile and the pull request their scenarios replay, hub-janitor on
  * its shipped default profile and a task with no `repo:` (it declares
- * `repository: "none"`). Each task runs
+ * `repository: "none"`), ci-failure-scan on its shipped example profile set and the window its scenarios replay. Each task runs
  * as the operator runs it, through the compiled CLI in its own process, on a
  * temporary HOME, with no GitHub at all: `--offline` replays every read the
  * scenario recorded (docs/design-graph-rehearsal.md §4.6).
@@ -35,7 +35,7 @@ export interface ShippedTask {
   scenarios: string[];
 }
 
-export const SHIPPED_GRAPHS = ["hello", "release", "issue-fix", "pr-intake-review", "pr-review", "hub-janitor", "pr-maintain"] as const;
+export const SHIPPED_GRAPHS = ["hello", "release", "issue-fix", "pr-intake-review", "pr-review", "hub-janitor", "pr-maintain", "ci-failure-scan"] as const;
 export type ShippedGraph = (typeof SHIPPED_GRAPHS)[number];
 
 /** The environment without GraphLoom or Claude settings, on `home`, with `bins` first on PATH. */
@@ -120,6 +120,14 @@ export async function shippedTask(scope: TestScope, graph: ShippedGraph): Promis
     taskPath = path.join(dir, "task.yaml");
     const request = graph === "hello" ? "Create GREETING.txt." : "Release version 1.0.0: record it in VERSION and add a CHANGELOG.md entry.";
     await writeFile(taskPath, `graph: ${graph}\nrepo: ./repo\nrequest: ${JSON.stringify(request)}\n`);
+  } else if (graph === "ci-failure-scan") {
+    // An empty repository (the ledger ref lives in it), the shipped example profile set, and the window the scenarios replay.
+    // Its GitHub reads replay from the scenario; its three commands are stubbed.
+    config = JSON.parse(await readFile(path.join(exampleBundle(graph), "profiles", "example.json"), "utf8"));
+    const plugin = (await import(pathToFileURL(path.join(exampleBundle(graph), "dist", "rehearsal.js")).href)) as { REHEARSAL_REQUEST: string };
+    const env = await createTaskWorkspace(scope, { graph, repoName: "widget", files: { "README.md": "widget\n" }, config: { name: "profile.json", value: config }, request: plugin.REHEARSAL_REQUEST });
+    dir = env.dir;
+    taskPath = env.taskPath;
   } else if (graph === "hub-janitor") {
     // A repo-less task: the graph declares `repository: "none"`, so the task names no `repo:`. The shipped default
     // profile (report-only), beside the task, and the bundle linked as the plugin a task directory carries.

@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import type { ExecutorPin } from "@graphloom/sdk";
+
+export const GRAPH_ID = "ci-failure-scan";
+export const GRAPH_VERSION = "0.1.0";
+export const PRIVATE_STATE_SCHEMA = "ci-failure-scan-private-v1";
+
+/** The nodes, in order: scan -> extract -> cluster -> summarize (docs/design-ci-failure-graph.md §3.1). Scan and Summarize are terminal. */
+export const SCAN_STAGE = "scan";
+export const EXTRACT_STAGE = "extract";
+export const CLUSTER_STAGE = "cluster";
+export const SUMMARIZE_STAGE = "summarize";
+export const STAGE_ORDER = [SCAN_STAGE, EXTRACT_STAGE, CLUSTER_STAGE, SUMMARIZE_STAGE] as const;
+
+export const REQUIREMENT_WINDOW = "window-listed";
+export const REQUIREMENT_EXCERPTS = "excerpts-recorded";
+export const REQUIREMENT_CLUSTERS = "clusters-recorded";
+export const REQUIREMENT_SUMMARY = "summary-recorded";
+
+/** `StopSpec.outcome` labels: `quiet` ends the run at Scan with no failure, `scanned` ends it at Summarize. */
+export const QUIET_OUTCOME = "quiet";
+export const SCANNED_OUTCOME = "scanned";
+
+/** The executors the graph reads with (a plugin cannot import the package; the ids and the version are the contract). */
+export const LIST_WORKFLOW_RUNS: ExecutorPin = { id: "graphloom.github/list-workflow-runs", version: "1" };
+export const LIST_JOBS: ExecutorPin = { id: "graphloom.github/list-jobs", version: "1" };
+export const GET_JOB_LOG: ExecutorPin = { id: "graphloom.github/get-job-log", version: "1" };
+export const READ_EXECUTORS: readonly ExecutorPin[] = [LIST_WORKFLOW_RUNS, LIST_JOBS, GET_JOB_LOG];
+/** The runner config key that serves the reads (the GitHub token of `github.tokenEnv`; the plugin never sees it). */
+export const READ_GRANT = "github.tokenEnv";
+
+/** The ledger: a Git ref in the run's repository, advanced by compare-and-swap (design §2.4). */
+export const LEDGER_REF = "refs/graphloom/ci-failures";
+export const COMMAND = { ledgerRead: "ledger-read", ledgerWrite: "ledger-write", summaryRecord: "summary-record" } as const;
+/** `ledger-write` exits with this code when the compare-and-swap lost three races. */
+export const LEDGER_MOVED = 75;
+
+/** What one `list-workflow-runs` call may read: a page of 100, up to this many pages (the executor takes 10). */
+export const RUNS_PER_PAGE = 100;
+/** The log bytes a `get-job-log` call returns (a tenth of the executor's cap), and its error windows. */
+export const LOG_FETCH_BYTES = 65_536;
+export const LOG_WINDOWS = 5;
+export const LOG_BEFORE_LINES = 40;
+export const LOG_AFTER_LINES = 20;
+/** Earlier attempts of a run read besides its latest, to see a job that failed and later passed. */
+export const MAX_EARLIER_ATTEMPTS = 3;
+
+/** The summary record is at most this many bytes (the janitor's record bound; a command report holds 65,536). */
+export const MAX_SUMMARY_BYTES = 11_500;
+export const SUMMARY_SCHEMA = "ci-failure-scan-summary-v1";
+
+export const HOUR_MS = 3_600_000;
+export const DAY_MS = 86_400_000;
