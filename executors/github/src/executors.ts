@@ -661,6 +661,7 @@ export const createPull = defineExecutor<CreatePullInput, JobOutput>({
           status: "conflict",
           summary: `open pull request #${foreign.number} for ${head} -> ${input.base} lacks this operation's marker; not creating a duplicate`,
           evidence: [evidence("write", { outcome: "conflict", pull: summarizePull(foreign) })],
+          effects: "none",
         };
       }
       return undefined;

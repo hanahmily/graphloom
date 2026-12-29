@@ -71,7 +71,7 @@ export function publishState(plan: PublishPlan, evidence: readonly EvidenceRecor
   const upstream = split(plan.project);
   const live = (rs: WriteResult[]): WriteResult[] => rs.filter((r) => r.outcome !== "failed" || !stale(r.record));
   const pushes = live(writeResults(evidence, PUBLISH_BRANCH, "publish-branch"));
-  const pushed = pushes.filter((r) => PUBLISHED.has(r.outcome) && r.github["commit"] === plan.commit && r.github["branch"] === plan.branch).at(-1);
+  const pushed = pushes.filter((r) => PUBLISHED.has(r.outcome) && r.github["commit"] === plan.commit && r.github["branch"] === plan.branch && r.github["repository"] === plan.pushRepo).at(-1);
   if (pushed === undefined) {
     const last = pushes.at(-1);
     if (last !== undefined && (last.outcome === "refused" || last.outcome === "rejected")) return { kind: "ended", reason: `pushing ${plan.branch} to ${plan.pushRepo} was ${last.outcome}: ${last.summary.slice(0, 300)}` };
@@ -81,6 +81,7 @@ export function publishState(plan: PublishPlan, evidence: readonly EvidenceRecor
   const pulls = live(writeResults(evidence, CREATE_PULL, "create-pull"));
   const opened = pulls.filter((r) => r.outcome === "created" || r.outcome === "reconciled").at(-1);
   const pull = opened !== undefined && isObject(opened.github["pull"]) ? opened.github["pull"] : undefined;
+  if (pull !== undefined && typeof pull["number"] === "number" && pull["draft"] !== true) return { kind: "ended", reason: `pull request #${pull["number"]} is not a draft (it was marked ready, or opened as one): the run claims no draft` };
   if (pull !== undefined && typeof pull["number"] === "number" && typeof pull["url"] === "string") return { kind: "done", pull: { number: pull["number"], url: pull["url"] }, pushed: plan.commit };
   const last = pulls.at(-1);
   if (last !== undefined && last.outcome === "conflict") return { kind: "ended", reason: `an open pull request for ${plan.pushRepo.split("/")[0]}:${plan.branch} already exists and this run did not open it: ${last.summary.slice(0, 200)}` };

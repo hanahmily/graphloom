@@ -575,6 +575,7 @@ describe("graphloom.github writes", () => {
 
     const foreign = await run(r, "create-pull", { ...pull, head: "manual" });
     expect(foreign.status).toBe("conflict");
+    expect((foreign as { effects?: string }).effects).toBe("none");
     expect(foreign.summary).toMatch(/open pull request #1 .* lacks this operation's marker/);
 
     const created = await run(r, "create-pull", { ...pull, head: "graphloom/fix-1" });

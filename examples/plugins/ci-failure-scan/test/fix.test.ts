@@ -260,6 +260,8 @@ describe("deliver.mode draft-pr", () => {
     const conflict = go({ override: (job: { executor?: { id: string } }) => (job.executor?.id === CREATE_PULL.id ? { github: { operation: "create-pull", outcome: "conflict", pull: { number: 7, url: "u", draft: false } } } : undefined) });
     expect(stopOf(conflict).stop.blocker).toContain("already exists");
     expect(stopOf(conflict).stop.outcome).toBe("proposed");
+    const ready = go({ override: (job: { executor?: { id: string } }) => (job.executor?.id === CREATE_PULL.id ? { github: { operation: "create-pull", outcome: "reconciled", pull: { number: 7, url: "u", draft: false } } } : undefined) });
+    expect(stopOf(ready).stop.blocker).toContain("is not a draft");
   });
 
   it("is judged by delivery-whole: a push elsewhere, or a pull request that is not a draft, fails it", () => {
