@@ -7,7 +7,7 @@
  */
 import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
 import { pullSnapshot } from "./evidence.js";
-import { approvalGate, approving, describing, holding, updatedPull, updating, type ApprovePath, type HoldReason } from "./contributor.js";
+import { approvalGate, approving, ciApprovalWritten, describing, holding, updatedPull, updating, type ApprovePath, type HoldReason } from "./contributor.js";
 import { checking, inspection, integration, pushedPull, pushHold, pushing } from "./flow.js";
 import { routing } from "./route.js";
 import { rereviewing } from "./rereview.js";
@@ -216,7 +216,11 @@ export const approvedValidator: Validator = {
       const re = path === "push" && t.profile.maintain.merge?.reapproveAfterUpdate === true ? reapproving(t.all, after!, t.profile) : undefined;
       const before = re?.kind === "done" && re.outcome === "reapproved" ? { inForce: true, read: true, text: "the maintainer's approval was re-approved after the push" } : d.approval;
       const gate = approvalGate(t.all, after ?? c.pull, t.profile, path, before);
-      if (gate.kind === "closed") return failed(`CI may not be approved: no maintainer approval (${gate.text})`, gate.refs);
+      if (gate.kind === "closed") {
+        // Not approving is an outcome only on the reviews Approve itself read after the branch write, and only when nothing was approved (#578).
+        if (gate.refs.length > 0 && !ciApprovalWritten(t.all)) return passed(`CI was not approved: no maintainer approval (${gate.text})`, gate.refs);
+        return failed(`CI may not be approved: no maintainer approval (${gate.text})`, gate.refs);
+      }
       if (gate.kind === "job") return failed("the maintainer's approval was not read again after the branch write, so CI may not be approved");
     }
     const s = approving(t.all, after ?? c.pull, t.profile, undefined, false, after !== undefined);

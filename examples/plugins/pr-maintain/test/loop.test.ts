@@ -351,7 +351,7 @@ describe("the contributor loop's selection (holds: label)", () => {
     ];
     const reply = loopCandidates(round1(set({ enabled: true, dryRun: true }), items)) as { candidates: { key: string }[]; skipped: { key: string; reason: string }[] };
     // #7 lacks a kind label and #9 has runs awaiting approval: Describe's and Approve's work, under the head's own subject, as before.
-    expect(reply.candidates.map((c) => c.key)).toEqual([`${key(1)}-route-ok`, `${key(2)}-route-red`, `${key(6)}-route-ok`, key(7), key(9), `${key(0)}-route-docs`]);
+    expect(reply.candidates.map((c) => c.key)).toEqual([`${key(1)}-route-ok`, `${key(2)}-route-red`, `${key(6)}-route-ok`, key(7), `${key(8)}-route-ok`, key(9), `${key(0)}-route-docs`]);
     expect(reply.skipped.find((s) => s.key === key(3))!.reason).toBe("ready to route, waiting for CI (GitHub's rollup: pending)");
     expect(reply.skipped.find((s) => s.key === key(4))!.reason).toBe("ready to route, waiting for CI (GitHub's rollup: no checks yet)");
     expect(reply.skipped.find((s) => s.key === key(5))!.reason).toMatch(/nothing to prepare/);
@@ -359,6 +359,65 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(live.candidates.map((c) => c.key)).toEqual([`${key(1)}-route-ok-live`, `${key(2)}-route-red-live`]);
     const off = loopCandidates(round1(set({ enabled: false }), [items[0]!])) as { skipped?: { reason: string }[] };
     expect(off.skipped?.[0]?.reason).toMatch(/nothing to prepare/);
+  });
+
+  describe("a pull request behind its base (#579)", () => {
+    const set = (update: Record<string, unknown> | undefined, route: Record<string, unknown> = {}, more: Record<string, unknown> = {}) =>
+      profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, ...(update !== undefined ? { update } : {}), route: { enabled: true, ...route }, ...more });
+    const behind = { ...ok, mergeState: "behind", ciState: "success" };
+    const select = (profile: unknown, ...items: unknown[]) => {
+      const r = loopCandidates(round1(profile, items)) as { candidates: { key: string }[]; skipped?: { key: string; reason: string }[] };
+      return { keys: r.candidates.map((c) => c.key), skipped: r.skipped ?? [] };
+    };
+    const reviewed = (state: string, commit: string) => ({ reviews: [{ user: "maintainer", state, commit }] });
+
+    it.each([["scope approved", { scope: "approved" }], ["the default scope", undefined]] as const)("%s: a green one with no update due is routed, live or dry; an approval of an older head makes no update due", (_, update) => {
+      expect(select(set(update), pull(1, behind)).keys).toEqual([`${key(1)}-route-ok-live`]);
+      expect(select(set(update, { dryRun: true }), pull(1, behind)).keys).toEqual([`${key(1)}-route-ok`]);
+      expect(select(set(update), pull(1, { ...behind, ...reviewed("approved", sha("9")) })).keys).toEqual([`${key(1)}-route-ok-live`]);
+      expect(select(set(update), pull(1, { ...behind, labels: ["bug", "gl:awaiting-author"] })).keys).toEqual([`${key(1)}-route-ok-live`]);
+    });
+
+    it("a red one stays unrouted, with why; a pending one waits for CI", () => {
+      for (const ciState of ["failure", "error"]) {
+        for (const more of [{}, { ci: { triage: { enabled: true } } }]) {
+          const { keys, skipped } = select(set({ scope: "approved" }, {}, more), pull(1, { ...behind, ciState }));
+          expect(keys).toEqual([]);
+          expect(skipped[0]!.reason).toMatch(/CI is red on a head behind its base/);
+        }
+        // Its other work keeps the head's own subject.
+        expect(select(set({ scope: "approved" }), pull(1, { ...behind, ciState, milestone: null })).keys).toEqual([key(1)]);
+      }
+      expect(select(set({ scope: "approved" }), pull(1, { ...behind, ciState: "pending" })).skipped[0]!.reason).toMatch(/ready to route, waiting for CI/);
+    });
+
+    it("an update that is due comes first, under its own subject: gl:review-passed, or approved on its head; one paused by a pending review is not routed either", () => {
+      const approvedScope = set({ scope: "approved" });
+      expect(select(approvedScope, pull(1, { ...behind, labels: ["bug", "gl:review-passed"] })).keys).toEqual([key(1, "b")]);
+      expect(select(approvedScope, pull(1, { ...behind, ...reviewed("approved", sha("1")) })).keys).toEqual([key(1, "b")]);
+      const paused = select(set({ scope: "all", skipWhileLabels: ["waiting"] }), pull(1, { ...behind, labels: ["bug", "waiting"] }));
+      expect(paused.keys).toEqual([]);
+      expect(paused.skipped[0]!.reason).toMatch(/not updated: a review is pending/);
+    });
+
+    it("scope all: selection and keys are unchanged, green or red: the update, never the route", () => {
+      for (const ciState of ["success", "failure", "pending"]) expect(select(set({ scope: "all" }), pull(1, { ...behind, ciState })).keys).toEqual([key(1, "b")]);
+    });
+
+    it("a conflicting one, one with runs awaiting approval, one with another stage label, one without a kind label and a draft are not routed", () => {
+      const p = set({ scope: "approved" });
+      expect(select(p, pull(1, { ...behind, mergeable: "conflicting" })).keys).toEqual([key(1, "b")]);
+      expect(select(p, pull(1, { ...behind, checkSuites: [{ status: "completed", conclusion: "action_required" }] })).keys).toEqual([key(1)]);
+      expect(select(p, pull(1, { ...behind, labels: ["bug", "gl:code-review"] })).keys).toEqual([]);
+      expect(select(p, pull(1, { ...behind, labels: [] })).keys).toEqual([key(1)]);
+      expect(select(p, pull(1, { ...behind, draft: true })).keys).toEqual([]);
+    });
+
+    it("route.includeAuthor false keeps the maintainer's own out; without it theirs is routed like any other", () => {
+      const loop = { loop: { author: "maintainer", includeAuthor: true } };
+      expect(select(set({ scope: "approved" }, { includeAuthor: false }, loop), pull(1, { ...behind, author: "maintainer" })).keys).toEqual([]);
+      expect(select(set({ scope: "approved" }, {}, loop), pull(1, { ...behind, author: "maintainer" })).keys).toEqual([`${key(1)}-route-ok-live`]);
+    });
   });
 
   it("ci.triage (§18): a red CI's subject names when the head's check suites last changed, so a rerun that fails again lists the head once more; off, the subject is unchanged", () => {
@@ -455,6 +514,16 @@ describe("the contributor loop's selection (holds: label)", () => {
       expect(at("2026-12-06T08:30:00Z", set({ quietMinutes: 15 }))).toMatchObject({ candidates: [{ key: rrKey(1, true) }] });
     });
 
+    it("a behind head is re-reviewed the same way under update.scope approved, and not routed meanwhile (#579)", () => {
+      const scoped = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { scope: "approved" }, route: { enabled: true, reReview: { enabled: true } } });
+      const behind = { ...commented, mergeState: "behind" };
+      expect((loopCandidates(round1(scoped, [pull(1, behind)])) as { reads: { id: string }[] }).reads.map((r) => r.id)).toEqual(["pulls-again", "rr-reviews-1", "rr-commits-1"]);
+      const keys = (commits: unknown[]) => (loopCandidates(round2(scoped, [pull(1, behind)], { 1: { reviews: [review()], commits } }, "2026-12-07T00:00:00Z")) as { candidates: { key: string }[] }).candidates.map((c) => c.key);
+      expect(keys(responded(1))).toEqual([rrKey(1, true)]);
+      // No commit by the author since: still reviewed, so Route leaves it alone.
+      expect(keys([commit(REVIEWED), commit(head(1), { parents: [REVIEWED, sha("b")] })])).toEqual([]);
+    });
+
     it("a new author commit is a new subject", () => {
       const a = loopCandidates(round2(set(), [pull(1, commented)], { 1: { reviews: [review()], commits: responded(1) } }, "2026-12-07T00:00:00Z")) as { candidates: { key: string }[] };
       const next = sha("7");
@@ -525,6 +594,14 @@ describe("the contributor loop's selection (holds: label)", () => {
         const reply = loopCandidates(round2(adv(), [atHead(1)], { 1: { reviews: [clean(1)], commits: [commit(head(1))] } }, later)) as { candidates: { key: string; taskArgs: string[] }[] };
         expect(reply.candidates).toEqual([{ key: `${key(1)}-advance-intake-${head(1).slice(0, 12)}-live`, taskArgs: [`acme/widget#1 at ${head(1)} (re-review check)`] }]);
         expect((loopCandidates(round2(adv({ dryRun: true }), [atHead(1)], { 1: { reviews: [clean(1, "code")], commits: [commit(head(1))] } }, later)) as { candidates: { key: string }[] }).candidates[0]!.key).toBe(`${key(1)}-advance-code-${head(1).slice(0, 12)}`);
+      });
+
+      it("a behind head advances the same way under update.scope approved, and is not routed again (#579)", () => {
+        const scoped = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { scope: "approved" }, route: { enabled: true, intakeFirst: true, advance: { enabled: true } } });
+        for (const graph of ["intake", "code"] as const) {
+          const reply = loopCandidates(round2(scoped, [atHead(1, { mergeState: "behind" })], { 1: { reviews: [clean(1, graph)], commits: [commit(head(1))] } }, later)) as { candidates: { key: string }[] };
+          expect(reply.candidates.map((c) => c.key)).toEqual([`${key(1)}-advance-${graph}-${head(1).slice(0, 12)}-live`]);
+        }
       });
 
       it("a clean review of an older head advances only when merges of the base moved it; an author commit routes it from the start", () => {
