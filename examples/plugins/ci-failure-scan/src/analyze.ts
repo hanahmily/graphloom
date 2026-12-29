@@ -103,7 +103,7 @@ export function parseRootCause(output: unknown): RootCause | { problem: string }
 
 export interface Candidate {
   cluster: Cluster;
-  /** Failed jobs and distinct runs of the cluster in this scan and the history the ledger read. */
+  /** Failed jobs of the cluster in this scan and the history the ledger read, and the fewest distinct runs they can be in. */
   failures: number;
   runs: number;
 }
@@ -121,7 +121,8 @@ export function candidatesOf(profile: Profile, clusters: readonly Cluster[], led
     if (cluster.owner !== "repo" || !classOk(profile, cluster) || ledger.claims.has(cluster.fingerprint)) continue;
     const prior = recurrenceOf(ledger.history, cluster.fingerprint);
     const failures = cluster.failures + (prior?.priorFailures ?? 0);
-    const runs = cluster.runs + (prior?.priorRuns ?? 0);
+    // A run whose attempts failed in two windows is in both counts and the ids are not kept: the lower bound is the safe one.
+    const runs = Math.max(cluster.runs, prior?.priorRuns ?? 0);
     if (failures >= profile.analyze.minFailures && runs >= profile.analyze.minRuns) out.push({ cluster, failures, runs });
   }
   return out.sort((a, b) => b.failures - a.failures || a.cluster.fingerprint.localeCompare(b.cluster.fingerprint));
@@ -189,7 +190,7 @@ export function givenFor(profile: Profile, w: Window, candidate: Candidate, clus
 // ---------------------------------------------------------------------------
 // Citations
 
-const PATH = /^[A-Za-z0-9_@+][A-Za-z0-9_./@+-]{0,198}$/;
+const PATH = /^[A-Za-z0-9_@+.][A-Za-z0-9_./@+-]{0,198}$/;
 const MAX_CITE_SPECS = 12;
 export const repoSpec = (c: Citation): string => `${c.path}:${c.line}`;
 const validRepoCitation = (c: Citation): boolean => PATH.test(c.path) && !c.path.split("/").includes("..") && Number.isInteger(c.line) && c.line >= 1 && c.line <= 1_000_000;

@@ -42,6 +42,8 @@ describe("the analyze profile", () => {
     expect(() => parseProfile(on({ horizonDays: 30 }))).toThrow(/retainDays/);
     expect(() => parseProfile(on({ harness: "gpt" }))).toThrow(/harness/);
     expect(() => parseProfile(on({ colour: 1 }))).toThrow(/colour/);
+    // A scan-only profile with a short retention is still valid: the horizon binds only when Analyze is on.
+    expect(parseProfile(sampleConfig({ ledger: { retainDays: 7 } })).analyze.enabled).toBe(false);
     expect(parseProfile(on({ horizonDays: 30, harness: "codex" }) && sampleConfig({ ledger: { retainDays: 30 }, analyze: { enabled: true, horizonDays: 30, harness: "codex" } })).analyze.harness).toBe("codex");
   });
 });
@@ -54,8 +56,10 @@ describe("the clusters that qualify", () => {
     expect(candidatesOf(profile, [cluster({ failures: 2, runs: 2 })], none)).toHaveLength(0);
     expect(candidatesOf(profile, [cluster({ failures: 3, runs: 1 })], none)).toHaveLength(0);
     expect(candidatesOf(profile, [cluster({ failures: 3, runs: 2 })], none)).toHaveLength(1);
-    const history = new Map([[FP, { failures: 2, runs: 1, windows: 1, first: "2026-12-27T10Z" }]]);
+    const history = new Map([[FP, { failures: 2, runs: 2, windows: 1, first: "2026-12-27T10Z" }]]);
     expect(candidatesOf(profile, [cluster({ failures: 1, runs: 1 })], { history, claims: new Map() })).toHaveLength(1);
+    // A run is not counted twice when its attempts failed in two windows: the runs are the larger of the two counts.
+    expect(candidatesOf(profile, [cluster({ failures: 1, runs: 1 })], { history: new Map([[FP, { failures: 3, runs: 1, windows: 1, first: "2026-12-27T10Z" }]]), claims: new Map() })).toHaveLength(0);
   });
   it("are the repository's and consistent or flaky, not infra, unknown or claimed", () => {
     const big = { failures: 5, runs: 4 };
@@ -107,6 +111,16 @@ describe("the analysis of a cluster that recurs", () => {
       expect(stopOf(r).blocker, text).toContain("unverified");
       expect(stopOf(r).blocker, text).toContain(text);
     }
+  });
+
+  it("cites a file under a dot directory, and gives Pi its model as modelId", () => {
+    const cited = answer({ claims: [{ statement: "x", citations: [{ source: "repo", fingerprint: "", path: ".github/workflows/ci.yml", line: 2, quote: "runs-on: ubuntu" }] }] });
+    const r = run({ repo: { ".github/workflows/ci.yml": ["name: ci", "    runs-on: ubuntu-latest"] }, agent: () => ({ output: cited }) });
+    expect(stopOf(r).blocker).toContain(`${FP}: established`);
+    const pi = run({ config: on({ harness: "pi", model: "kimi-k2", effort: "high" }) });
+    expect(pi.jobs.find((j) => j.kind === "agent")!.input).toMatchObject({ harness: "pi", harnessOptions: { modelId: "kimi-k2" } });
+    const cc = run({ config: on({ model: "haiku", effort: "low" }) });
+    expect(cc.jobs.find((j) => j.kind === "agent")!.input).toMatchObject({ harness: "claude-code", harnessOptions: { model: "haiku", effort: "low" } });
   });
 
   it("keeps an unknown answer unknown and a likely one likely when its citations hold", () => {

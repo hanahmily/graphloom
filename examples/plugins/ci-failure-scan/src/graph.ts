@@ -237,7 +237,9 @@ function advanceAnalyze(view: RunView, clustered: ReturnType<typeof loadClustere
   if (state.kind === "cite") return commandJob(view, ANALYZE_STAGE, `Check ${state.specs.length} repository citation(s) of the analysis of ${fp} against the base head`, citeCommand(fp, state.specs));
   if (view.budgets.jobs <= 0 || view.budgets.agentInvocations <= 0) return stop({ reason: "budgets exhausted", blocker: "no job or agent invocation left for the analysis", retryable: false }, "cannot analyse: budgets");
   const given = givenFor(profile, clustered.window, state.candidate, clustered.clusters, clustered.excerpts, clustered.ledger);
-  const harnessOptions = profile.analyze.model !== null || profile.analyze.effort !== null ? { ...(profile.analyze.model !== null ? { model: profile.analyze.model } : {}), ...(profile.analyze.effort !== null ? { effort: profile.analyze.effort } : {}) } : undefined;
+  // Claude Code and Codex take `model` and `effort`; Pi takes `modelId` and has no effort.
+  const { model, effort, harness } = profile.analyze;
+  const harnessOptions = harness === "pi" ? (model !== null ? { modelId: model } : undefined) : model !== null || effort !== null ? { ...(model !== null ? { model } : {}), ...(effort !== null ? { effort } : {}) } : undefined;
   const job: JobSpec = {
     jobId: agentJobId(fp),
     stageId: ANALYZE_STAGE,

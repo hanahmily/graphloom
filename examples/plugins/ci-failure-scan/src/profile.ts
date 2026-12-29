@@ -167,7 +167,7 @@ export function parseProfile(config: unknown): Profile {
   for (const key of ["model", "effort"]) need(analyze[key] === undefined || (typeof analyze[key] === "string" && /^[A-Za-z0-9._:\/-]{1,80}$/.test(analyze[key] as string)), `${where}analyze.${key} must be a model or effort name`);
   const horizonDays = integer(`${where}analyze.horizonDays`, analyze.horizonDays, 14, 1, 90);
   const retainDays = integer(`${where}ledger.retainDays`, ledger.retainDays, 14, 1, 90);
-  need(horizonDays <= retainDays, `${where}analyze.horizonDays (${horizonDays}) is more than ledger.retainDays (${retainDays}): the ledger keeps no longer history than that`);
+  need(analyze.enabled !== true || horizonDays <= retainDays, `${where}analyze.horizonDays (${horizonDays}) is more than ledger.retainDays (${retainDays}): the ledger keeps no longer history than that`);
   const report = section(graph, where, "report", ["publish", "repo", "branch", "keep", "pagesBaseUrl"]);
   need(report.publish === undefined || typeof report.publish === "boolean", `${where}report.publish must be true or false`);
   need(report.repo === undefined || (typeof report.repo === "string" && PROJECT.test(report.repo)), `${where}report.repo must be the pages repository as owner/name`);
