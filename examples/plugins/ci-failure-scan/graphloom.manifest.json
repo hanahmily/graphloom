@@ -21,7 +21,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "8ff46142c6a559b9779453b99b27eb0ddc2591a23d933e9b38f24cf075d633ad",
+    "sourceTree": "0d83d08b7b5141dd4d0abcacf9887dd55363dd94f100c69b0b61ec3533793e9c",
     "packageLock": "f6223ff6bc6a29a252169be4b961dd5ce52a35948ba67602025468ddfc876613",
     "files": {
       "package.json": "2f8e1b0d43c2dfb136897745905ad6b64f312e5c25e597fa9205cba8b295d16d",
@@ -36,7 +36,7 @@
       "src/extract.ts": "1c311ac52a2f6c9ced57ddd466b18144e6e266244d8a6b37a9bc0df49588d2f2",
       "src/extraction.ts": "a0de0841e0ff1f24bc8062326120abf85bae1e4309db030a43d9f21834d05aef",
       "src/fingerprint.ts": "52376915fa57946d81a2d508008b6fbc5d07c0970db6226834021b20a795f7ef",
-      "src/fix.ts": "440c5054bcdc4c1e27eb351f564e433f8213f5fcfceda3ff83ac13745ebd73b7",
+      "src/fix.ts": "712f20bb0382442eebc445ead7c74121a212d17d427ea7666ff40ffbed51071c",
       "src/graph.ts": "5738d693a569969bee5830c7a3e018b1620cc8d89d4397cf7289668795609ef9",
       "src/index.ts": "f1fe8cb73e0b90017d74b27be2b21c8f94485cf9b66dcc19ae2e79112d2e100e",
       "src/ledger.ts": "9a2f5276f1f206f8cca2c7d4ae619ede73044658631d2747fa74f92c1a8f270c",

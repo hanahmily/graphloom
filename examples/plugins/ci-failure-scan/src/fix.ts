@@ -109,20 +109,29 @@ if [ "$n" -gt "$1" ]; then h=$(printf 'diff cut %s of %s %s' "$1" "$n" "$tree");
 printf '%s\n' "$h"`;
 
 /**
- * Runs a check on a clean checkout of the base head with only the new test files applied; the tail of its output is printed
- * before the `base <id> <exit>` line so the reviewer can see how it failed (an assertion, or only a build error).
+ * Runs a check in the run's own worktree (its dependencies and build outputs are there) with the production part of the change
+ * taken out and only the new test files left in: the patch of every staged file that is not a new test is reverse-applied, the
+ * check runs, and the patch is applied again. The tail of the output is printed before the `base <id> <exit>` line so the reviewer
+ * can see how it failed. A tree that does not come back the same fails the tree check of the diff step.
  */
 export const BASE_SCRIPT = String.raw`set -u
 ${GIT}
 id="$1"; files="$2
 "; base="$3"; shift 3
-root=$(g rev-parse --show-toplevel); tmp=$(mktemp -d)
-if ! g worktree add --detach -q "$tmp/w" "$base" >/dev/null 2>&1; then echo "base $id error"; rm -rf "$tmp"; exit 0; fi
-printf '%s' "$files" | while IFS= read -r f; do if [ -n "$f" ] && [ -f "$root/$f" ]; then mkdir -p "$tmp/w/$(dirname "$f")"; cp "$root/$f" "$tmp/w/$f"; fi; done
-( cd "$tmp/w" && "$@" ) >"$tmp/out" 2>&1; code=$?
+tmp=$(mktemp -d)
+printf '%s' "$files" > "$tmp/tests"
+g diff --cached --name-only "$base" | { grep -vxF -f "$tmp/tests" || true; } > "$tmp/prod"
+if [ -s "$tmp/prod" ]; then
+tr '\n' '\0' < "$tmp/prod" | xargs -0 git -c core.hooksPath=/dev/null diff --cached --binary "$base" -- > "$tmp/production.patch"
+if ! g apply -R --index "$tmp/production.patch" >/dev/null 2>&1; then echo "base $id error"; rm -rf "$tmp"; exit 0; fi
+fi
+( "$@" ) >"$tmp/out" 2>&1; code=$?
 tail -n 12 "$tmp/out" | cut -c1-300 | sed 's/^/  /'
-g worktree remove --force "$tmp/w" >/dev/null 2>&1; g worktree prune >/dev/null 2>&1; rm -rf "$tmp"
-printf 'base %s %s\n' "$id" "$code"`;
+if [ -s "$tmp/prod" ]; then
+if ! g apply --index "$tmp/production.patch" >/dev/null 2>&1; then echo "base $id error"; rm -rf "$tmp"; exit 0; fi
+fi
+rm -rf "$tmp"
+printf 'base %s %s\\n' "$id" "$code"`;
 
 /** Runs a check in the worktree; its exit code is the result, the last lines are kept. */
 export const CHECK_SCRIPT = String.raw`set -u
