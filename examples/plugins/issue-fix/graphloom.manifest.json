@@ -1,6 +1,6 @@
 {
   "graphId": "issue-fix",
-  "version": "0.43.0",
+  "version": "0.43.1",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -24,10 +24,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "441b2e06a5be5eea0e1a874c4a7224adae15dfda7261094db5390f436558bcb6",
+    "sourceTree": "d3664c61c3c47e63b77c8d40401f34ce35acc17b1521f400c96673c42b637c37",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
-      "package.json": "e72f0375bebc130d59bfd4a81d8fc3e6c122be15f0bf82b7ef522d3aac25b890",
+      "package.json": "5144843c62faa4abeed2d5836c01343aac184a2ff5eeae81874ba68156680821",
       "package-lock.json": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
       "tsconfig.json": "3bafb75902b6084b621c996ae838dbfb87088cf095ce411be9809ce79bf3916b",
       "profiles/banyandb-ql.json": "04adc2de673a92724269946a40c78c4c4f3df068ef47a8e939ae88ed8e49bdde",
@@ -52,7 +52,7 @@
       "src/fit-assignment.ts": "af60d1ccdb5460a0799559b94badbce245e3977e9f00b46b1655f32f63c45f3f",
       "src/format.ts": "8a8c0ad43536e36912dc9d458cc4788d60464a6953fdf5f00128ebc231a2e496",
       "src/fresh-session.ts": "350bc3167c7d5e9728b6619e8b4d6f279e883cb6d89fac9127d76a6bed48592f",
-      "src/graph.ts": "b7171551b8ab1139c2f420fdf63866d4bfd511b6f7b528603d1a34b44bfd2ffe",
+      "src/graph.ts": "bb08dd2a90ca36ff10851b512275b29cc6e3c18c0e851eaae7911db32401a4e8",
       "src/handoff.ts": "17ecef39b956839bf06edfb2fdc3ff36d087d27e53811a20d819b082cb49eddf",
       "src/index.ts": "76ed1d5bc3cf1b3da6be4c9d4800c6d8af340c4932a47148c07d2c25d9086252",
       "src/integrate.ts": "3c49d0177f998616f2d8ec796a2eb83ce5de731182afc11e24cad2e168d87a43",
@@ -151,7 +151,7 @@
       "src/kit/treemap.ts": "bf92e7a65ccede1f6dc2a2ba719ec580d57b9ca6586a64b57ac68776e577d97e",
       "src/kit/treequotes.ts": "6bd09220894b486e1d11ed9e4520885c793f94a95b22f6d5eb3ccf4e7bbe8be7",
       "src/kit/write.ts": "e579d61e6e9654015e0114b9779d936cf3f1d398e97fbbb700e93f24f69d62d1",
-      "src/loop.ts": "00b44e6f9d84fbd19b01b44d3f2d7a996ec1884508ad1bcad949f0cc83e2e8cf",
+      "src/loop.ts": "8916846591b5e214f5150349487b84c975d4a1a966af862cc7d57163caf46e81",
       "src/metrics/tsmetrics-cli.ts": "410ec84f60f91b8507b7c2dd7a237f5f85c18e98d0ec635820e3f409b0b3ceb6",
       "src/ocr.ts": "d517c03af416364041fe455312b67857196b27f54104f61693b3fec9efe9075b",
       "src/pin-conflict.ts": "87f17a6f81d97ba53db572a9655fdb39a0e88f4d2265039c403d459b3aaa4c96",

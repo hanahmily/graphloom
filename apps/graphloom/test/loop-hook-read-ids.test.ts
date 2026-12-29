@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { evaluate, type EvaluateOutcome, type ReadOutcome } from "@graphloom/loop";
+import type { LoopCandidatesInput, LoopCandidatesReply, LoopRead } from "@graphloom/sdk";
+import { describe, expect, it } from "vitest";
+
+/**
+ * Every shipped loop hook, driven through the real evaluator (the path the hub uses) over several rounds: the evaluator
+ * blocks a tick that repeats a read id, which no direct call of the hook shows.
+ */
+const plugins = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../examples/plugins");
+const NOW = "2026-12-06T10:00:00.000Z";
+const sha = (c: string): string => c.repeat(40);
+
+type Hook = (input: LoopCandidatesInput) => LoopCandidatesReply;
+// A variable specifier: the plugins are outside this workspace's rootDir, and are loaded as the hub loads a bundle, by path.
+async function hook(plugin: string): Promise<Hook> {
+  const specifier = path.join(plugins, plugin, "src/loop.ts");
+  return ((await import(/* @vite-ignore */ specifier)) as { loopCandidates: Hook }).loopCandidates;
+}
+const allowed = (plugin: string): string[] => (JSON.parse(readFileSync(path.join(plugins, plugin, "graphloom.manifest.json"), "utf8")) as { loop: { reads: string[] } }).loop.reads;
+
+const page = (items: unknown[], complete = true): ReadOutcome => ({ status: "ok", summary: "", evidence: [{ payload: { github: { items, page: { complete, nextCursor: complete ? null : "2" } } } }] });
+
+async function run(plugin: string, profile: unknown, answer: (read: LoopRead) => ReadOutcome): Promise<EvaluateOutcome & { ids: string[] }> {
+  const candidates = await hook(plugin);
+  const ids: string[] = [];
+  const outcome = await evaluate(
+    { hook: async (input) => candidates(input), read: async (read) => { ids.push(read.id); return answer(read); } },
+    { protocol: 1, profile, now: NOW, allowedReads: allowed(plugin) },
+  );
+  return { ...outcome, ids };
+}
+
+const pull = (n: number): Record<string, unknown> => ({
+  number: n, author: "contributor", draft: false, labels: ["bug"], headRef: `fix/${n}`, headSha: sha(String(n)), headRepository: "acme/widget", crossRepository: false, baseRef: "main",
+  baseSha: sha("b"), mergeable: "mergeable", mergeState: "blocked", ciState: "success", milestone: { number: 1, title: "0.9.0" },
+  reviews: [{ user: "maintainer", state: "commented", commit: sha("e") }],
+});
+const noRepeats = (ids: string[]): void => expect(new Set(ids).size).toBe(ids.length);
+
+describe("a loop hook's read ids over a tick", () => {
+  it("pr-maintain with route.reReview and route.advance, holds: label and a plausible pull request: the second round re-reads the listing under its own id", async () => {
+    const { profileSet } = (await import(/* @vite-ignore */ path.join(plugins, "pr-maintain/test/fixture.ts"))) as { profileSet: (maintain: Record<string, unknown>) => unknown };
+    for (const route of [{ reReview: { enabled: true } }, { advance: { enabled: true } }, { reReview: { enabled: true }, advance: { enabled: true } }]) {
+      const profile = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, route });
+      const outcome = await run("pr-maintain", profile, (read) => (read.id === "pulls" || read.id.startsWith("pulls-") ? page([pull(1), pull(2)]) : page([])));
+      expect(outcome.kind, JSON.stringify(outcome)).not.toBe("blocked");
+      expect(outcome.ids).toContain("pulls");
+      expect(outcome.ids.some((id) => id.startsWith("rr-reviews-"))).toBe(true);
+      noRepeats(outcome.ids);
+    }
+  });
+
+  it("pr-maintain without the re-review rounds, the intake review loop: one listing read", async () => {
+    const { profileSet } = (await import(/* @vite-ignore */ path.join(plugins, "pr-maintain/test/fixture.ts"))) as { profileSet: (maintain: Record<string, unknown>) => unknown };
+    const outcome = await run("pr-maintain", profileSet({ loop: { author: "dev" } }), () => page([pull(1)]));
+    expect(outcome.kind).not.toBe("blocked");
+    noRepeats(outcome.ids);
+  });
+
+  it("issue-fix with a review backlog limit and a listing of several pages: the wide round re-reads the backlog under its own id", async () => {
+    const { shippedProfile } = (await import(/* @vite-ignore */ path.join(plugins, "issue-fix/src/index.ts"))) as { shippedProfile: (name: string) => Record<string, unknown> };
+    const profile = { ...shippedProfile("banyandb"), loop: { assignee: "hanahmily", maxAwaitingReview: 5 } };
+    const outcome = await run("issue-fix", profile, (read) => {
+      if (read.id === "first") return page([{ number: 1, labels: [], createdAt: "2026-10-01T00:00:00Z" }], false);
+      return page([]);
+    });
+    expect(outcome.ids.filter((id) => id.startsWith("wide")).length).toBeGreaterThan(0);
+    noRepeats(outcome.ids);
+    expect(outcome.kind, JSON.stringify(outcome)).not.toBe("blocked");
+  });
+});

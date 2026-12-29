@@ -373,7 +373,7 @@ describe("the contributor loop's selection (holds: label)", () => {
     const round2 = (profile: unknown, items: unknown[], reads: Record<number, { reviews?: unknown[]; commits?: unknown[] }>, now = NOW): LoopCandidatesInput => ({
       protocol: 1, profile, now, round: 2,
       results: [
-        { id: "pulls", ok: true, output: { github: { items, page: { complete: true } } } },
+        { id: "pulls-again", ok: true, output: { github: { items, page: { complete: true } } } },
         ...Object.entries(reads).flatMap(([n, r]) => [
           ...(r.reviews !== undefined ? [{ id: `rr-reviews-${n}`, ...ok2(r.reviews) }] : []),
           ...(r.commits !== undefined ? [{ id: `rr-commits-${n}`, ...ok2(r.commits) }] : []),
@@ -396,7 +396,7 @@ describe("the contributor loop's selection (holds: label)", () => {
       expect(validateLoopReply(reply, { maxReadsPerRound: 8, maxCandidates: 500 })).toBeTruthy();
       expect(reply).toEqual({
         reads: [
-          { id: "pulls", executor: "graphloom.github/list-pull-states", input: { owner: "acme", repo: "widget", perPage: 100, maxPages: 3 } },
+          { id: "pulls-again", executor: "graphloom.github/list-pull-states", input: { owner: "acme", repo: "widget", perPage: 100, maxPages: 3 } },
           { id: "rr-reviews-1", executor: "graphloom.github/list-pull-reviews", input: { owner: "acme", repo: "widget", number: 1, perPage: 100, maxPages: 3 } },
           { id: "rr-commits-1", executor: "graphloom.github/list-pull-commits", input: { owner: "acme", repo: "widget", number: 1, perPage: 100, maxPages: 3 } },
           { id: "rr-reviews-5", executor: "graphloom.github/list-pull-reviews", input: { owner: "acme", repo: "widget", number: 5, perPage: 100, maxPages: 3 } },
@@ -485,7 +485,7 @@ describe("the contributor loop's selection (holds: label)", () => {
 
       it("reads a review of the head with no stage label, and lists a clean one under its own subject", () => {
         const first = loopCandidates(round1(adv(), [atHead(1), atHead(2, { labels: ["bug", "gl:awaiting-author"] }), atHead(3, { labels: ["bug", "gl:code-review"] })]));
-        expect((first as { reads: { id: string }[] }).reads.map((r) => r.id)).toEqual(["pulls", "rr-reviews-1", "rr-commits-1"]);
+        expect((first as { reads: { id: string }[] }).reads.map((r) => r.id)).toEqual(["pulls-again", "rr-reviews-1", "rr-commits-1"]);
         const reply = loopCandidates(round2(adv(), [atHead(1)], { 1: { reviews: [clean(1)], commits: [commit(head(1))] } }, later)) as { candidates: { key: string; taskArgs: string[] }[] };
         expect(reply.candidates).toEqual([{ key: `${key(1)}-advance-intake-${head(1).slice(0, 12)}-live`, taskArgs: [`acme/widget#1 at ${head(1)} (re-review check)`] }]);
         expect((loopCandidates(round2(adv({ dryRun: true }), [atHead(1)], { 1: { reviews: [clean(1, "code")], commits: [commit(head(1))] } }, later)) as { candidates: { key: string }[] }).candidates[0]!.key).toBe(`${key(1)}-advance-code-${head(1).slice(0, 12)}`);

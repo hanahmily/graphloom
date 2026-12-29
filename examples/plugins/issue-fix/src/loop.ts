@@ -93,7 +93,7 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
     const first = listing(rest, 1);
     if (first.complete) return listed(parsed, loop, rules, first.items, pulls);
     // The pulls read is asked again: a round sees only the one before it, and the backlog is judged where the listing completes.
-    return { reads: [...Array.from({ length: WIDE_READS }, (_, i) => read(`wide${i + 1}`, parsed, loop, 1 + i * PAGES_PER_READ, PAGES_PER_READ)), ...backlogReads(parsed, loop)] };
+    return { reads: [...Array.from({ length: WIDE_READS }, (_, i) => read(`wide${i + 1}`, parsed, loop, 1 + i * PAGES_PER_READ, PAGES_PER_READ)), ...backlogReads(parsed, loop, BACKLOG_AGAIN_ID)] };
   }
 
   if (input.results[0]?.id.startsWith("rel") === true) return applyRules(parsed, loop, rules, input.results);
@@ -105,17 +105,19 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
 }
 
 const BACKLOG_ID = "pulls";
+/** The backlog read of round 1, asked again beside the wide reads: the evaluator forbids a read id repeated within a tick. */
+const BACKLOG_AGAIN_ID = "pulls-again";
 /** The executor's limit on closing references per pull request (MAX_CLOSING_REFERENCES). */
 const MAX_CLOSES = 50;
 
 /** The review-backlog rule's one read; none when `loop.maxAwaitingReview` is unset or 0 (0 holds the loop whatever is open). */
-function backlogReads(profile: Profile, loop: LoopSelection): LoopRead[] {
+function backlogReads(profile: Profile, loop: LoopSelection, id: string = BACKLOG_ID): LoopRead[] {
   if (loop.maxAwaitingReview === undefined || loop.maxAwaitingReview === 0) return [];
-  return [{ id: BACKLOG_ID, executor: LIST_PULLS, input: { ...pullsRepository(profile), state: "open", perPage: PER_PAGE, maxPages: PULLS_PAGES } }];
+  return [{ id, executor: LIST_PULLS, input: { ...pullsRepository(profile), state: "open", perPage: PER_PAGE, maxPages: PULLS_PAGES } }];
 }
 
 function splitBacklog(results: LoopReadResult[]): { pulls: LoopReadResult | undefined; rest: LoopReadResult[] } {
-  return { pulls: results.find((r) => r.id === BACKLOG_ID), rest: results.filter((r) => r.id !== BACKLOG_ID) };
+  return { pulls: results.find((r) => r.id === BACKLOG_AGAIN_ID) ?? results.find((r) => r.id === BACKLOG_ID), rest: results.filter((r) => r.id !== BACKLOG_ID && r.id !== BACKLOG_AGAIN_ID) };
 }
 
 /**
