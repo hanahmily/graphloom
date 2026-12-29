@@ -148,6 +148,12 @@ describe("Fix, Review and Deliver", () => {
     const input = (evidence: typeof r.evidence) => ({ requirementId: "delivery-whole", statement: "", evidence, config: config(), request: `Scan CI failures for ${WINDOW.key}.` }) as never;
     expect(validator.evaluate(input(r.evidence))).toMatchObject({ status: "passed" });
     expect(validator.evaluate(input(r.evidence.filter((e) => (e.payload as { command?: { id?: string } }).command?.id !== "deliver-branch")))).toMatchObject({ status: "inconclusive" });
+    // After the implementer's edits the controller hands everything before them as history, not as evidence.
+    const at = r.evidence.findIndex((e) => JSON.stringify(e.payload).includes("fix-status"));
+    expect(at).toBeGreaterThan(0);
+    const split = { ...input(r.evidence.slice(at)), history: r.evidence.slice(0, at) };
+    expect(validator.evaluate(split)).toMatchObject({ status: "passed" });
+    expect(validator.evaluate({ ...split, history: undefined })).not.toMatchObject({ status: "passed" });
     const stripped = r.evidence.map((e) => ((e.payload as { command?: { id?: string } }).command?.id === "deliver-branch" ? { ...e, payload: { command: { ...(e.payload as { command: object }).command, report: { text: `branch graphloom/ci-fix/${FP} ${"f".repeat(40)}\nno marker\n`, truncated: false } } } } : e));
     expect(validator.evaluate(input(stripped as never))).toMatchObject({ status: "failed" });
   });

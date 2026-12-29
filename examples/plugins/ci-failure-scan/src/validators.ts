@@ -158,12 +158,22 @@ export const coverageRecordedValidator: Validator = {
 
 const FIX_STEPS = new Set(["claim", "fix-agent", "status", "base", "check"]);
 
+/**
+ * The implementer's edits change the candidate, so the controller hands the observations of the earlier generations (the ledger
+ * read, the scan, the analysis, the coverage reads and the fix claim) as history. The fix validators recompute from both.
+ */
+const withHistory = (input: ValidationInput): EvidenceRecord[] => {
+  const seen = new Set(input.evidence.map((e) => String(e.ref)));
+  return [...(input.history ?? []).filter((e) => !seen.has(String(e.ref))), ...input.evidence];
+};
+
 function fixCheck(input: ValidationInput): { ctx: Extract<FixContext, { kind: "target" }> } | ValidationResult {
-  const loaded = loadAll(input.config, input.request, input.evidence);
+  const all = withHistory(input);
+  const loaded = loadAll(input.config, input.request, all);
   if (!loaded.ok) return { status: loaded.status, reason: loaded.reason };
-  const foreign = foreignExecutor(input.evidence);
+  const foreign = foreignExecutor(all);
   if (foreign !== undefined) return { status: "failed", reason: `${foreign} ran: this graph only reads GitHub`, evidenceRefs: refer(input) };
-  const ctx = fixContext(loaded.value, input.evidence, () => false);
+  const ctx = fixContext(loaded.value, all, () => false);
   if (ctx.kind === "unsettled") return { status: "inconclusive", reason: ctx.reason };
   if (ctx.kind === "none") return { status: "failed", reason: "no uncovered, consistent cluster to fix, yet the fix ran", evidenceRefs: refer(input) };
   if (ctx.progress.kind === "problem") return { status: "failed", reason: ctx.progress.problem, evidenceRefs: refer(input) };
@@ -209,7 +219,7 @@ export const deliveryWholeValidator: Validator = {
     const fp = r.ctx.target.cluster.fingerprint;
     if (p.branch === undefined || p.branch.name !== branchOf(fp)) return { status: "failed", reason: "the branch is not graphloom/ci-fix/<fingerprint>", evidenceRefs: refer(input) };
     if (!p.branch.body.includes(MARKER(fp))) return { status: "failed", reason: "the pull request text does not carry the cluster's marker", evidenceRefs: refer(input) };
-    const writes = input.evidence.some((e) => isObject(e.payload) && isObject(e.payload["producer"]) && typeof e.payload["producer"]["executorId"] === "string" && /^graphloom\.github\/(push|create|publish-branch)/.test(e.payload["producer"]["executorId"] as string));
+    const writes = withHistory(input).some((e) => isObject(e.payload) && isObject(e.payload["producer"]) && typeof e.payload["producer"]["executorId"] === "string" && /^graphloom\.github\/(push|create|publish-branch)/.test(e.payload["producer"]["executorId"] as string));
     if (writes) return { status: "failed", reason: "a push or a pull request ran: this version only commits a local branch", evidenceRefs: refer(input) };
     return { status: "passed", reason: `${p.branch.name} at ${p.branch.sha.slice(0, 12)}`, evidenceRefs: refer(input) };
   },
