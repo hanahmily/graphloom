@@ -83,10 +83,11 @@ export async function durableWrite(file: string, bytes: string): Promise<void> {
 /** A submission that ended and has no launch: it changes again only when the operator resumes, pauses or archives it. */
 export function finished(s: HubSubmission): boolean { return ["succeeded", "failed", "canceled"].includes(s.state) && !s.launch; }
 
-/** Whether the launches of a live submission's run read a state of any admitted size: its GraphLoom does, or its next or current launch moves it to one that does. */
-function readsBySize(s: HubSubmission): boolean {
-  return s.stateBounds === STATE_BOUNDS || (s.launch ? s.launch.command : s.pendingCommand)?.remedy?.upgrade === true;
-}
+/**
+ * Whether the launches of a live submission's run read a state of any admitted size. A `--upgrade` that is queued or running does
+ * not count: it can still be replaced or fail, and the next launch is then the older GraphLoom's. It counts once the run applied it.
+ */
+function readsBySize(s: HubSubmission): boolean { return s.stateBounds === STATE_BOUNDS; }
 /**
  * A record's (or the tombstone list's) JSON and its size, kept with the object: the hub replaces what it changes and never edits
  * it in place, so a commit serializes only what it changed however much the hub holds.

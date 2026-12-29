@@ -785,8 +785,8 @@ per retained submission and the tombstones within 2 MiB: at most 716 retained
 submissions, fewer as the archive grew (about 510 with 4,600 archived, none from some
 6,100), and reading a larger state failed. So a submission carries `stateBounds: 2` when its run's GraphLoom
 reads by the size alone (every one accepted since, and one whose `hub resume --upgrade`
-the run applied), and while a live one does not, admission also keeps to the older
-bounds. The refusal, `hub status` and `hub doctor` then say how many live submissions
+the run applied; a queued or running one does not count, since it can still be replaced
+or fail), and while a live one does not, admission also keeps to the older bounds. The refusal, `hub status` and `hub doctor` then say how many live submissions
 hold the hub back, and that they do until they end or move with `hub resume <s>
 --upgrade`. A hub that starts on a state an older one wrote changes nothing in it.
 
@@ -794,7 +794,12 @@ hold the hub back, and that they do until they end or move with `hub resume <s>
 ignores the new fields, but its own rule applies when it loads the file: with more than
 its bounds allow it refuses to start (`hub durable capacity reached`), having changed
 nothing. Before going back to a version older than this rule, archive finished
-submissions until its bounds hold.
+submissions until its bounds hold. Once a `hub.storage-high` event was recorded, an older
+hub also does not know that event's type and so refuses the whole `events.json`: runs go
+on, but it reports `durable event history unavailable` and keeps events in memory only,
+so the inbox starts empty, and what is raised or acknowledged under the older version is
+gone after its next restart. The file is left as it is, and a hub with this rule reads it
+again.
 
 **What the operator sees.** The hub's list and health replies carry `storage`: the bytes
 set aside and their limit, `usedPercent` (of the tightest bound), `room` (how many more

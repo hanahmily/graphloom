@@ -204,26 +204,36 @@ describe("how many submissions the hub holds (docs/design-run-hub.md §4.4)", ()
     expect(await reads()).toBe(true);
     driver.end(hub.inspect(blocked.id), observed({ kind: "operator", cause: "question", evidenceRefs: [] }, "which one?")); await hub.tick();
     expect(await reads()).toBe(true);
-    // Moved to this GraphLoom, it holds the hub back no more; moved for good only once the run applied it.
+    // It holds the hub back until the run applied the move to this GraphLoom.
     await hub.resume(blocked.id, { commandId: "up", remedy: { upgrade: true } }); await hub.tick();
-    expect(hub.list().storage!.olderReaders).toBeUndefined();
-    expect(hub.inspect(blocked.id).stateBounds).toBeUndefined();
+    expect(hub.list().storage!.olderReaders).toBe(1);
     driver.end(hub.inspect(blocked.id), observed({ kind: "operator", cause: "question", evidenceRefs: [] }, "which one?"), "up"); await hub.tick();
     expect(hub.inspect(blocked.id).stateBounds).toBe(2);
+    expect(hub.list().storage!.olderReaders).toBeUndefined();
     expect(hub.list().storage!.room).toBeGreaterThan(100);
     for (const key of ["a", "b", "c", "d"]) await hub.submit(request(key));
     expect(await reads()).toBe(false);
   });
 
-  it("an older submission whose upgrade was never applied holds the hub to its bound again", async () => {
+  it("an upgrade that is only queued, is replaced, or was never applied does not lift the older bound", async () => {
     const directory = await folder();
     const blocked = record(directory, "blocked", MEASURED, { older: true });
-    const { hub, driver } = await open(snapshot([blocked]), directory, 1);
-    await hub.resume(blocked.id, { commandId: "up", remedy: { upgrade: true } }); await hub.tick();
-    expect(hub.list().storage!.olderReaders).toBeUndefined();
+    const value = snapshot([blocked]);
+    fill(value, directory, MEASURED, { older: true });
+    const { hub, driver } = await open(value, directory, 0);
+    // Queued with no slot free: a submission admitted now would outlive the upgrade the operator then replaces.
+    await hub.resume(blocked.id, { commandId: "up", remedy: { upgrade: true } });
+    await expect(hub.submit(request("a"))).rejects.toThrow("1 live submission belongs to an older GraphLoom");
+    await hub.pause(blocked.id);
+    await hub.resume(blocked.id, { commandId: "answer", remedy: { answer: "q", text: "yes" } });
+    await hub.setLimit(1); await hub.tick();
+    expect(hub.inspect(blocked.id).launch!.command!.remedy).toEqual({ answer: "q", text: "yes" });
+    expect(olderGraphLoomReads(JSON.parse(await readFile(path.join(directory, "scheduler.json"), "utf8")) as HubSnapshot)).toBe(true);
+    // Launched, but the run never reported it applied.
+    driver.end(hub.inspect(blocked.id), observed({ kind: "operator", cause: "question", evidenceRefs: [] }, "which one?"), "answer"); await hub.tick();
+    await hub.resume(blocked.id, { commandId: "up-2", remedy: { upgrade: true } }); await hub.tick();
     driver.end(hub.inspect(blocked.id), observed({ kind: "operator", cause: "question", evidenceRefs: [] }, "which one?"));
-    const execution = driver.executions.get(hub.inspect(blocked.id).launch!.id)!;
-    delete execution.report;
+    delete driver.executions.get(hub.inspect(blocked.id).launch!.id)!.report;
     await hub.tick();
     expect(hub.list().storage!.olderReaders).toBe(1);
   });
