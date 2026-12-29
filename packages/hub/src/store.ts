@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { open, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import type { HubArchivedSubmission, HubConfig, HubLaunch, HubObservation, HubSubmission } from "@graphloom/sdk";
+import type { HubArchivedSubmission, HubConfig, HubLaunch, HubObservation, HubStorage, HubSubmission } from "@graphloom/sdk";
 
 export const SNAPSHOT_LIMIT = 16 * 1024 * 1024;
 /**
@@ -41,9 +41,19 @@ export async function checkHubStateFormat(directory: string): Promise<void> {
   if (format === HUB_STATE_FORMAT) return;
   if (typeof format === "number" && Number.isSafeInteger(format) && format > HUB_STATE_FORMAT) throw new HubStateFormatError(directory, format);
 }
+/** The part of the snapshot admission never hands out, so whatever an accepted submission still writes fits (§4.4). */
 const LIFECYCLE_RESERVE = 2 * 1024 * 1024;
+/** What admission sets aside for a submission that can still change on its own: a whole record, its key in the snapshot and its tombstone. */
 export const RECORD_RESERVE = 20 * 1024;
 export const RECORD_LIMIT = 16 * 1024;
+/** What admission sets aside beside a finished submission's record: its key in the snapshot, and what the hub may still note on it (a policy, a memory record). */
+export const FINISHED_HEADROOM = 1024;
+/** The most submissions the hub retains, whatever their size. */
+export const RETAINED_LIMIT = 10_000;
+/** What admission may reserve in all. */
+export const ADMISSION_LIMIT = SNAPSHOT_LIMIT - LIFECYCLE_RESERVE;
+/** The bounds on the hub's state this GraphLoom's launches read by (`HubSubmission.stateBounds`): its size alone. */
+export const STATE_BOUNDS = 2;
 export interface HubSnapshot {
   schemaVersion: 1;
   hubId: string;
@@ -70,17 +80,96 @@ export async function durableWrite(file: string, bytes: string): Promise<void> {
     throw error;
   }
 }
-export function assertCapacity(snapshot: HubSnapshot): void {
+/** A submission that ended and has no launch: it changes again only when the operator resumes, pauses or archives it. */
+export function finished(s: HubSubmission): boolean { return ["succeeded", "failed", "canceled"].includes(s.state) && !s.launch; }
+
+/**
+ * Whether the launches of a live submission's run read a state of any admitted size. A `--upgrade` that is queued or running does
+ * not count: it can still be replaced or fail, and the next launch is then the older GraphLoom's. It counts once the run applied it.
+ */
+function readsBySize(s: HubSubmission): boolean { return s.stateBounds === STATE_BOUNDS; }
+/**
+ * A record's (or the tombstone list's) JSON and its size, kept with the object: the hub replaces what it changes and never edits
+ * it in place, so a commit serializes only what it changed however much the hub holds.
+ */
+const stored = new WeakMap<object, { text: string; bytes: number }>();
+function storedJson(value: object): { text: string; bytes: number } {
+  let found = stored.get(value);
+  if (found === undefined) { const text = JSON.stringify(value); found = { text, bytes: Buffer.byteLength(text) }; stored.set(value, found); }
+  return found;
+}
+function assertRecords(snapshot: HubSnapshot): void {
+  for (const record of Object.values(snapshot.submissions)) {
+    if (storedJson(record).bytes > RECORD_LIMIT) throw new Error("hub operational record exceeds its bounded reservation");
+  }
+}
+/**
+ * The snapshot as it is stored, within the bounds every change must meet, whatever admission decided: a record within
+ * `RECORD_LIMIT` and the whole within `SNAPSHOT_LIMIT`. Admission (`assertAdmission`) leaves enough room that a change of a
+ * submission the hub already holds always meets the second.
+ */
+export function serializeSnapshot(snapshot: HubSnapshot): string {
+  assertRecords(snapshot);
+  const { submissions, tombstones, ...own } = snapshot;
+  const records = Object.entries(submissions).map(([id, record]) => `${JSON.stringify(id)}:${storedJson(record).text}`);
+  const bytes = `${JSON.stringify(own).slice(0, -1)},"submissions":{${records.join(",")}},"tombstones":${storedJson(tombstones).text}}\n`;
+  if (Buffer.byteLength(bytes) > SNAPSHOT_LIMIT) throw new Error("hub snapshot exceeds 16 MiB");
+  return bytes;
+}
+
+/**
+ * How much of the hub's state is taken, as admission counts it (docs/design-run-hub.md §4.4): the full `RECORD_RESERVE` for a
+ * submission that can still change on its own, a finished one's record and `FINISHED_HEADROOM`, and everything else (the
+ * configuration and the archived submissions' tombstones) as it is.
+ */
+export function storageUse(snapshot: HubSnapshot): HubStorage {
   const records = Object.values(snapshot.submissions);
-  if (records.length > 10_000) throw new Error("hub retained submission limit reached; archive terminal submissions");
+  const archivedBytes = storedJson(snapshot.tombstones).bytes;
+  const other = Buffer.byteLength(JSON.stringify({ ...snapshot, submissions: {}, tombstones: [] })) + archivedBytes;
+  let reservedBytes = other;
+  let live = 0;
+  let olderReaders = 0;
   for (const record of records) {
-    if (Buffer.byteLength(JSON.stringify(record)) > RECORD_LIMIT) throw new Error("hub operational record exceeds its bounded reservation");
+    if (finished(record)) { reservedBytes += storedJson(record).bytes + FINISHED_HEADROOM; continue; }
+    reservedBytes += RECORD_RESERVE;
+    live++;
+    if (!readsBySize(record)) olderReaders++;
   }
-  const globalSize = Buffer.byteLength(JSON.stringify({ ...snapshot, submissions: {} }));
-  if (globalSize + records.length * 1024 > LIFECYCLE_RESERVE || globalSize + records.length * RECORD_RESERVE > SNAPSHOT_LIMIT - LIFECYCLE_RESERVE) {
-    throw new Error("hub durable capacity reached; archive terminal submissions");
-  }
-  if (Buffer.byteLength(JSON.stringify(snapshot)) > SNAPSHOT_LIMIT) throw new Error("hub snapshot exceeds 16 MiB");
+  // Each bound: what is taken of it, what it holds, and what one more submission takes.
+  const bounds: [used: number, limit: number, each: number][] = [[reservedBytes, ADMISSION_LIMIT, RECORD_RESERVE], [records.length, RETAINED_LIMIT, 1]];
+  // The launches of a GraphLoom before `STATE_BOUNDS` refuse a state past its bounds: a whole reserve for every retained submission,
+  // finished or not, and 2 MiB for the tombstones and 1 KiB per retained submission. They hold while such a submission is live.
+  const olderOther = other + OLDER_DRIFT;
+  if (olderReaders > 0) bounds.push([olderOther + records.length * RECORD_RESERVE, ADMISSION_LIMIT, RECORD_RESERVE], [olderOther + records.length * 1024, LIFECYCLE_RESERVE, 1024]);
+  return {
+    reservedBytes, limitBytes: ADMISSION_LIMIT, usedPercent: Math.floor(Math.max(...bounds.map(([used, limit]) => used / limit)) * 100),
+    room: Math.min(...bounds.map(([used, limit, each]) => Math.floor((limit - used) / each))),
+    live, finished: records.length - live, archived: snapshot.tombstones.length, archivedBytes,
+    ...(olderReaders > 0 ? { olderReaders } : {}),
+  };
+}
+/** What the hub's own fields (the queue sequence, a changed limit) may still grow by after an admission within the older bounds. */
+const OLDER_DRIFT = 1024;
+
+/** Refuses a snapshot that takes a submission in (a new one, or a finished one made live again) when its reserves do not fit. */
+export function assertAdmission(snapshot: HubSnapshot): void {
+  const use = storageUse(snapshot);
+  if (use.room >= 0) return;
+  const oldest = Object.values(snapshot.submissions).filter(finished).sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))[0];
+  throw new Error([
+    `hub durable capacity reached (${describeStorage(use)})`,
+    oldest !== undefined ? `make room by archiving terminal submissions: graphloom hub archive ${oldest.id} (the oldest; graphloom hub list lists them)` : "no finished submission is left to archive: let live ones end, or cancel one (graphloom hub cancel <submission>)",
+    ...olderReaderAdvice(use),
+  ].join("; "));
+}
+/** Why the hub holds fewer submissions than it could, while an older GraphLoom's are live; empty otherwise. */
+export function olderReaderAdvice(use: HubStorage): string[] {
+  return use.olderReaders === undefined ? [] : [`${use.olderReaders} live submission${use.olderReaders === 1 ? " belongs" : "s belong"} to an older GraphLoom, whose launches refuse a hub state of more than about 700 retained submissions, so the hub holds no more until they end or move to this version (graphloom hub resume <submission> --upgrade)`];
+}
+/** `2,310 finished and 12 live submissions retained, 8,000 archived`. */
+export function describeStorage(use: HubStorage): string {
+  const n = (value: number) => value.toLocaleString("en-US");
+  return `${n(use.finished)} finished and ${n(use.live)} live submissions retained, ${n(use.archived)} archived`;
 }
 export class HubStore {
   constructor(readonly directory: string) {}
@@ -93,17 +182,17 @@ export class HubStore {
     } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
     const result: unknown = JSON.parse(bytes);
     validateSnapshot(result, this.directory);
-    assertCapacity(result);
+    // Never the admission bound: a state that takes no more submissions is still read (a hub starts, a launch checks its grant).
+    assertRecords(result);
     for (const s of Object.values(result.submissions)) {
       const expected = path.join(this.directory, "submissions", s.id);
       if (s.input.taskFile !== path.join(expected, "task.yaml") || s.input.configFile !== undefined && s.input.configFile !== path.join(expected, "config.json")) throw new Error("hub immutable input path escapes its submission");
     }
     return result;
   }
-  async save(snapshot: HubSnapshot): Promise<void> {
-    assertCapacity(snapshot);
-    await durableWrite(path.join(this.directory, "scheduler.json"), `${JSON.stringify(snapshot)}\n`);
-  }
+  async save(snapshot: HubSnapshot): Promise<void> { await this.write(serializeSnapshot(snapshot)); }
+  /** Writes what `serializeSnapshot` returned. */
+  async write(bytes: string): Promise<void> { await durableWrite(path.join(this.directory, "scheduler.json"), bytes); }
   async journal(submission: HubSubmission, entry: JournalEntry): Promise<number> {
     const file = path.join(this.directory, "submissions", submission.id, "commands.ndjson");
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });

@@ -4,9 +4,10 @@
 import os from "node:os";
 import path from "node:path";
 import { diskHoldReason, freeDiskBytes, lowFreeDisk, type FreeDiskReader } from "@graphloom/hub";
-import type { HubSubmission } from "@graphloom/sdk";
+import type { HubStorage, HubSubmission } from "@graphloom/sdk";
 import type { DoctorCheck } from "./doctor.js";
 import type { HubServiceConfig } from "./hub-config.js";
+import { STORAGE_HIGH_PERCENT, storageText } from "./hub-events.js";
 
 /**
  * `hub doctor`'s free-disk check (docs/design-run-hub.md §6.4): the volumes a launch writes to (the hub's state, the temp directory
@@ -26,4 +27,13 @@ export async function diskChecks(config: HubServiceConfig, submissions: readonly
     }
   }
   return warnings.length > 0 ? warnings : [{ section: "host", name: "hub free disk", status: "pass", detail: `at least ${min} GiB free on ${paths.join(", ")}` }];
+}
+
+/** `hub doctor`'s check of how full the hub's durable state is (docs/design-run-hub.md §4.4): a warn at the mark, a fail once a new submission is refused. */
+export function storageCheck(use: HubStorage): DoctorCheck {
+  const status = use.room <= 0 ? "fail" : use.usedPercent >= STORAGE_HIGH_PERCENT ? "warn" : "pass";
+  return {
+    section: "host", name: "hub storage", status, detail: `${storageText(use)}${use.room <= 0 ? "; new submissions are refused" : ""}`,
+    ...(status === "pass" ? {} : { fix: "archive finished submissions (graphloom hub archive <submission>, or let the hub janitor graph archive more of them)" }),
+  };
 }

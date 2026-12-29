@@ -5,7 +5,7 @@ import os from "node:os";
 import { describe, expect, it } from "vitest";
 import type { HubHealth, HubSubmission } from "@graphloom/sdk";
 import { formatHubStatus } from "../src/hub-cli.js";
-import { diskChecks } from "../src/hub-disk.js";
+import { diskChecks, storageCheck } from "../src/hub-disk.js";
 import type { HubServiceConfig } from "../src/hub-config.js";
 
 const GIB = 1024 ** 3;
@@ -36,5 +36,22 @@ describe("hub doctor and hub status on a low disk (docs/design-run-hub.md §6.4)
     const text = formatHubStatus(health, "/sock");
     expect(text).toContain("Held for disk: s-1 r-1: free disk on /hub/state is 2.5 GiB, below minFreeDiskGiB 10 (since 2026-12-24T00:00:00.000Z)");
     expect(text).not.toContain("s-2 r-1");
+  });
+});
+
+describe("hub doctor and hub status on the hub's storage (docs/design-run-hub.md §4.4)", () => {
+  const use = (usedPercent: number, room: number, olderReaders?: number) => ({ reservedBytes: 1, limitBytes: 2, usedPercent, room, live: 12, finished: 2310, archived: 40, archivedBytes: 1, ...(olderReaders !== undefined ? { olderReaders } : {}) });
+  it("doctor passes below the mark, warns from it, and fails once a new submission is refused", () => {
+    expect(storageCheck(use(79, 150))).toEqual({ section: "host", name: "hub storage", status: "pass", detail: "storage 79% full (2,310 finished and 12 live submissions retained, 40 archived; room for 150 more)" });
+    expect(storageCheck(use(80, 140))).toMatchObject({ status: "warn", fix: expect.stringContaining("graphloom hub archive <submission>") });
+    expect(storageCheck(use(100, 0))).toMatchObject({ status: "fail", detail: expect.stringContaining("new submissions are refused") });
+  });
+
+  it("status shows the figure, the command from the mark on, and why an older GraphLoom's runs hold the hub back", () => {
+    const status = (storage: HubHealth["storage"]) => formatHubStatus({ hubId: "h", maxConcurrentRuns: 2, occupiedSlots: 0, submissions: [], counts: {}, ...(storage !== undefined ? { storage } : {}) }, "/sock");
+    expect(status(use(43, 400))).toContain("\nStorage 43% full (2,310 finished and 12 live submissions retained, 40 archived; room for 400 more)");
+    expect(status(use(43, 400))).not.toContain("hub archive");
+    expect(status(use(84, 100, 2))).toMatch(/Storage 84% full .*2 live submissions belong to an older GraphLoom.*hub resume <submission> --upgrade.*graphloom hub archive <submission>/);
+    expect(status(undefined)).not.toContain("torage");
   });
 });

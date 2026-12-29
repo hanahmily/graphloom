@@ -206,7 +206,7 @@ limit; default `512M`), its cgroup's `memory.max`, and `loopEvaluators` (1 to 8,
 `graphloom hub status [--json]` reads `GET /v1/health`: hub ID, socket, the running
 hub's GraphLoom version, the limit, occupied slots, per-state submission counts
 (and, apart, the rehearsal submissions' per-state counts, [§12](#12-rehearsal-submissions)),
-an `Exiting:` line per `exiting` submission ([§6.3](#63-the-launch-watchdog)), a `Loop held:` line per
+how full its state is (`Storage 43% full (...)`, [§4.4](#44-how-many-submissions-the-hub-holds)), an `Exiting:` line per `exiting` submission ([§6.3](#63-the-launch-watchdog)), a `Loop held:` line per
 loop held by a run that ended badly ([loop design §8.1](design-loop.md#81-stop-the-line);
 `loops.held` in the JSON), a `Loop subject blocked:` line per blocked subject of a loop that holds by subject (`loops.blockedSubjects`), the archive index's size, and any fault, retention, monitoring or archive-index
 error. It is the reachability check for scripts and agent skills: exit 0 when the
@@ -239,7 +239,8 @@ own installation's `graphloom doctor --json` as a child with the hub's
 environment and the hub config's runner/supervisor paths, exactly what a run
 it launches would find, not what the caller's shell has. The CLI resolves the
 task path; the hub accepts only an absolute one and runs one doctor at a time.
-Exit codes are doctor's: 0 when no check failed, 1 when one did, and 1 when no
+The hub adds its own checks (memory, systemd, loops, free disk, and how full its state
+is, §4.4). Exit codes are doctor's: 0 when no check failed, 1 when one did, and 1 when no
 hub answers. `graphloom doctor` in a shell and `graphloom hub doctor` can
 disagree; the second is what hub runs see.
 
@@ -513,10 +514,11 @@ them. Orphan input directories can be reported after a crash; they are never
 treated as accepted submissions. Mutable telemetry and rotated process logs live
 separately. Snapshot schema migrations run exclusively before scheduling; a newer
 unknown format refuses startup. Invalid state is a reported fault, not an empty
-queue. Bound the snapshot to 16 MiB and 10,000 retained submissions; reserve 2 MiB
-for global lifecycle metadata. Admission accounts for each submission's maximum
-bounded operational record size, not its current size, so every accepted entry
-has space for a launch, a pending operator command, and its cleanup/result state.
+queue. Bound the snapshot to 16 MiB and 10,000 retained submissions. Admission
+accounts for the maximum bounded operational record size, not the current size, of
+each submission that can still change on its own, so every accepted entry has space
+for a launch, a pending operator command, and its cleanup/result state; a finished
+one counts at its size ([§4.4](#44-how-many-submissions-the-hub-holds)).
 All strings, command inputs and history summaries have schema bounds. Completed
 launch/command history is checkpointed into per-submission journals, with only
 bounded summaries and a committed cursor in the snapshot. Journal bytes are
@@ -741,6 +743,76 @@ hub's private `submissions/<s>/plugins/<graph>`) resolves into
 the state directory and the record, so both versions become prunable unless
 something else keeps them. The submission's own `submissions/<s>/` directory
 (captured task, launch logs, command journal) stays; it pins nothing.
+
+### 4.4 How many submissions the hub holds
+
+The hub promises that whatever happens to a submission it accepted can be recorded:
+a launch, a retry, a pause, a cancel, the settlement, an archive. So admission sets
+room aside, and nothing else is ever refused for lack of it.
+
+**What each figure protects** (`packages/hub/src/store.ts`):
+
+| Figure | Protects |
+| --- | --- |
+| 16 MiB, the snapshot (`SNAPSHOT_LIMIT`) | A bounded file for everything that reads it: the hub at start, and each launch, which checks its grant and looks for a stop request there. A hard bound: no write passes it |
+| 16 KiB, a record (`RECORD_LIMIT`) | What one submission may grow to: its input (4 KiB), the run's last observation (8 KiB), blockers, a pending command. A hard bound |
+| 20 KiB, a live submission's reserve (`RECORD_RESERVE`) | The growth of a record to its bound, whatever its size now, with room for its key in the file and the tombstone it leaves |
+| 1 KiB beside a finished record (`FINISHED_HEADROOM`) | Its key in the file, and what is still noted on a finished submission: a retry policy, a recorded memory figure. An archive only shrinks it (its tombstone holds a part of the record) |
+| 2 MiB, never handed out (`LIFECYCLE_RESERVE`) | The hub's own fields (the configuration, the queue sequence) and any slack the figures above missed |
+
+**The rule.** A submission is **live** until it is `succeeded`, `failed` or `canceled`
+with no launch: queued, starting, running, exiting, stopping, waiting, paused and
+blocked ones are all live. Admission takes 20 KiB for each live submission, the
+record's size and 1 KiB for each finished one, and the tombstones and the
+configuration at their size; together at most 14 MiB, and at most 10,000 retained
+submissions. It is checked for a new submission, and for a `hub resume` or `hub pause`
+of a `failed` one, which makes it live again: checked before anything is recorded, so a
+refused one leaves no trace and the same command ID works later. A live submission
+only ever turns into something smaller, so every other change (a tick, a settlement,
+a resume of a blocked submission, a cancel, an archive, a limit) is written against
+the two hard bounds alone, and those cannot be reached by the room others took.
+
+With finished records of the size measured in use (3.2 KiB on average) and no archived
+submissions the hub holds about 3,400 finished ones, or 716 live ones, or 2,000
+finished and about 290 live. Each archived submission keeps a tombstone (some 350
+bytes, its key included) for the life of the store, which no archive or purge frees:
+10,000 of them take a quarter of the room, and the store takes at most some 40,000.
+
+**A submission of an older GraphLoom.** A launch runs the GraphLoom its run is pinned
+to, and reads `scheduler.json` with that version's rule. Before this rule there was one
+reserve for all, 20 KiB for every retained submission within the 14 MiB, and besides 1 KiB
+per retained submission and the tombstones within 2 MiB: at most 716 retained
+submissions, fewer as the archive grew (about 510 with 4,600 archived, none from some
+6,100), and reading a larger state failed. So a submission carries `stateBounds: 2` when its run's GraphLoom
+reads by the size alone (every one accepted since, and one whose `hub resume --upgrade`
+the run applied; a queued or running one does not count, since it can still be replaced
+or fail), and while a live one does not, admission also keeps to the older bounds. The refusal, `hub status` and `hub doctor` then say how many live submissions
+hold the hub back, and that they do until they end or move with `hub resume <s>
+--upgrade`. A hub that starts on a state an older one wrote changes nothing in it.
+
+**An older hub on a newer state.** The state format is unchanged and an older hub
+ignores the new fields, but its own rule applies when it loads the file: with more than
+its bounds allow it refuses to start (`hub durable capacity reached`), having changed
+nothing. Before going back to a version older than this rule, archive finished
+submissions until its bounds hold. Once a `hub.storage-high` event was recorded, an older
+hub also does not know that event's type and so refuses the whole `events.json`: runs go
+on, but it reports `durable event history unavailable` and keeps events in memory only,
+so the inbox starts empty, and what is raised or acknowledged under the older version is
+gone after its next restart. The file is left as it is, and a hub with this rule reads it
+again.
+
+**What the operator sees.** The hub's list and health replies carry `storage`: the bytes
+set aside and their limit, `usedPercent` (of the tightest bound), `room` (how many more
+submissions fit now), and the counts of live, finished and archived submissions. `hub
+status` prints it. `hub doctor`'s `hub storage` check warns from 80% and fails once a new
+submission is refused. The hub raises one `hub.storage-high` attention event at 80%
+(§8.1), and clears it below 75%, so a hub that wavers around the mark raises one. A
+refused submission names the oldest finished submission and the command that archives it.
+The marks are fixed; there is no setting.
+
+**Cost.** A commit copies and serializes only the submissions it changes, and one that
+changes nothing (a poll that saw nothing new) does not rewrite the file, so each live
+launch reads it again only when something changed.
 
 ## 5. Concurrency contract
 
@@ -1639,6 +1711,7 @@ digest (§8.2) they read when they choose. The hub records:
 | `submission.long-blocked` | attention | A submission has been blocked longer than `longBlockedMinutes` (hub.json, default 120; `0` off). One per block, not per poll: a block is the submission's continuous time in `blocked` on one blocker text, and a resume or a new blocker text starts another. The message gives how long, since when, the blocker and, when it repeats one, the repeat mark (below). The event carries `blockedSince` and `repeat`; it names no plugin notion, only times, the blocker text and the resume history. A block already past the threshold when the setting is turned on, or when the hub first sees the submission, is raised at the next capture | `hub inspect`, `hub logs` |
 | `submission.disk-low` | attention | A queued launch is held because a volume it writes has less than `minFreeDiskGiB` free (§6.4); raised once per hold, not per poll, and the launch starts by itself when space is back | `hub status`, `hub doctor`, `hub inspect` |
 | `submission.moved` | info | Any other observed change: queued, starting, running, a new progress or controller revision, waiting, paused | none |
+| `hub.storage-high` | attention | The hub's state is 80% full or more ([§4.4](#44-how-many-submissions-the-hub-holds)): at 100% it refuses new submissions, a loop's too. Raised once, hub-wide, until it is below 75% again; on the first capture of a log too, since it is a condition of now | `hub status`, `hub list`, `hub archive <the oldest finished>` |
 | `hub.capacity` | info | The limit, the occupied slots or the fault changed | none |
 | `loop.started`, `loop.blocked`, `loop.held`, `loop.subject-blocked`, `loop.released` | info, attention, attention, attention, info | A loop's live tick and the operator's release ([loop design §8.2](design-loop.md#82-events-a-loop-emits)) | as there |
 
@@ -1669,6 +1742,7 @@ acknowledged by the hub. The conditions and what ends them:
 | `submission.memory-killed` (attention: raised while blocked) | As a block: the submission leaves `blocked` or is archived |
 | `submission.long-blocked` | The block it reports ended: the submission is no longer `blocked` (resumed, canceled, ended) or is archived, or it blocked on another blocker text (another block) |
 | `submission.disk-low` | The submission's launch is no longer held for disk (it started, or left the queue) or it is archived |
+| `hub.storage-high` | The hub's state is below 75% full |
 | `loop.held` | The loop's hold is lifted: `loop release`, or a tick that lifted it by itself (`resolvedBy` is the `loop.released` event), or a tick that read the hold and found none; or another hold takes its place. A tick blocked before it read the hold (a bundle change, a preflight, recovery, the evaluator, `state.json`; its report has no `holdRead`) says nothing about it. At start the hub squares the hold marks with the loops' own state, so a release whose event was never written (the hub stopped in between) resolves the hold's event then |
 | `loop.blocked` | A tick that is not blocked; or a block for another reason takes its place |
 | `loop.subject-blocked` | A tick that read the subjects found none blocked; or a changed set takes its place |
@@ -1778,7 +1852,8 @@ too), else to the group of submissions started outside loops. Per group:
 Long and repeated blocks and possible defects lead the list: within a group's `needsYou`, `submission.long-blocked` and `submission.possible-defect` events and events with `repeat` of 2 or more come first (otherwise in the order raised), and a group holding one is listed before the groups that hold none.
 
 The reply also carries the totals `needsYou` and `resolvedWithoutYou`, the
-hub-wide events of the window (`hubEvents`: capacity changes) and, when retention
+hub-wide events of the window (`hubEvents`: capacity changes), the hub's own open attention
+events (`hubNeedsYou`: its storage, counted in `needsYou`) and, when retention
 dropped events in the window, `eventsCompleteFrom`: the event counts are complete
 from then on, the run counts always. A loop the scope names is listed even when
 nothing happened; otherwise a group with nothing to say is left out.
@@ -2264,7 +2339,8 @@ Test observable admission and process behavior, not just queue implementation.
 | Automatic retries run out | The blocker names the limit reached and the last cause |
 | Task/config/base/bundle changes while queued | Captured inputs used or explicit drift blocker; no silent substitution |
 | Slow log reader, disk full, corrupt/newer snapshot | Bounded memory; no unpersisted launch; explicit health failure |
-| Admission capacity filled with existing runs active | Pause, cancel, drainage and settlement still persist within reserved capacity |
+| Admission capacity filled with existing runs active | Pause, cancel, resume, retry, drainage, settlement and archive still persist within reserved capacity; a new submission and a resume of a failed one are refused with the command that makes room, recording nothing |
+| Upgrade with live submissions of an older GraphLoom | The state stays within what their launches read until they end or are upgraded |
 | Planned restart versus repeated unplanned daemon crashes | Planned continuation preserves retry allowance; unplanned recovery exhausts its bounded allowance |
 | Managed direct resume or second hub instance | Cannot bypass the slot scheduler or the hub lock |
 | Missing runtime version, cgroup delegation or cleanup capability | Refuse managed launch with an actionable explanation |

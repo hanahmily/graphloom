@@ -30,7 +30,7 @@ import { supervisorConfigPath } from "./supervisor-config.js";
 import { toolchainsConfigPath } from "./toolchains.js";
 import { createHubLoops, loopChecks, validLoopName, type HubLoopsOptions, type LoopReleaseReply, type LoopTickNotice } from "./hub-loops.js";
 import { createContainedEvaluator } from "./loop-evaluator.js";
-import { diskChecks } from "./hub-disk.js";
+import { diskChecks, storageCheck } from "./hub-disk.js";
 import { ensureLaunchesSlice, memoryChecks, readLaunchesSlice, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
 import { systemdCheck } from "./hub-systemd.js";
 import type { DoctorCheck } from "./doctor.js";
@@ -458,6 +458,9 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           if (systemd.status === "fail") { result.exitCode = 1; result.report.ok = false; }
           result.report.checks = withMemoryChecks(result.report.checks, await loops.health().then(loopChecks, () => []));
           result.report.checks = withMemoryChecks(result.report.checks, await diskChecks(config, status.submissions, options.freeDiskBytes));
+          const storage = storageCheck(status.storage!);
+          result.report.checks = withMemoryChecks(result.report.checks, [storage]);
+          if (storage.status === "fail") { result.exitCode = 1; result.report.ok = false; }
           return respond(response, 200, result);
         }
         finally { doctoring = false; }

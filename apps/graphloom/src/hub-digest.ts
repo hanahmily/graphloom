@@ -115,6 +115,8 @@ export interface HubDigestReply {
   resolvedWithoutYou: number;
   /** Hub-wide events in the window (no loop, no submission: the capacity), counted by type. */
   hubEvents: Record<string, number>;
+  /** The hub's own open attention events (its storage), counted in `needsYou`; absent when there is none. */
+  hubNeedsYou?: HubEvent[];
   /** Set when the event log's retention dropped events in the window: event counts are complete only from this time on. */
   eventsCompleteFrom?: string;
 }
@@ -241,10 +243,12 @@ export function buildDigest(input: HubDigestInput): HubDigestReply {
     }
   }
   const hubEvents = tally();
+  const hubNeedsYou: HubEvent[] = [];
   for (const event of input.events) {
     if (!inScope(event, scope)) continue;
     if (event.loop === undefined && event.submissionId === undefined) {
-      if (inWindow(event.at)) bump(hubEvents, event.type);
+      if (isOpen(event)) hubNeedsYou.push(event);
+      else if (inWindow(event.at)) bump(hubEvents, event.type);
       continue;
     }
     // An event of a submission outside loops belongs to the outside group; a scope of named submissions groups by their loop.
@@ -262,9 +266,9 @@ export function buildDigest(input: HubDigestInput): HubDigestReply {
   const complete = input.floor > 0 ? input.events.find((event) => event.sequence > input.floor)?.at ?? input.until : undefined;
   return {
     hubId: input.hubId, since: input.since, until: input.until, scope, groups: kept,
-    needsYou: kept.reduce((sum, group) => sum + group.needsYou.length, 0),
+    needsYou: kept.reduce((sum, group) => sum + group.needsYou.length, hubNeedsYou.length),
     resolvedWithoutYou: kept.reduce((sum, group) => sum + group.resolvedWithoutYou, 0),
-    hubEvents,
+    hubEvents, ...(hubNeedsYou.length > 0 ? { hubNeedsYou } : {}),
     ...(complete !== undefined && Date.parse(complete) > from ? { eventsCompleteFrom: complete } : {}),
   };
 }
@@ -299,6 +303,7 @@ export function formatDigest(reply: HubDigestReply, note?: string): string {
       ? `Needs you: ${reply.needsYou} open (below, with the next commands; graphloom hub inbox --ack <event-id> once handled)${reply.resolvedWithoutYou > 0 ? `; ${reply.resolvedWithoutYou} resolved without you` : ""}`
       : `Needs you: nothing${reply.resolvedWithoutYou > 0 ? `; ${reply.resolvedWithoutYou} resolved without you` : ""}`,
   ];
+  if (reply.hubNeedsYou !== undefined) lines.push("", `hub: needs you (${reply.hubNeedsYou.length}):`, ...reply.hubNeedsYou.flatMap((event) => formatEvent(event).split("\n").map((line) => `    ${line}`)));
   if (reply.groups.length === 0) lines.push("", "Nothing happened in the window.");
   for (const group of reply.groups) {
     const ended = group.ended;
