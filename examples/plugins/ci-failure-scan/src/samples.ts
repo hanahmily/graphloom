@@ -92,6 +92,22 @@ export const LOGS = {
       "make: *** [Makefile:88: test] Error 1",
       "##[error]Process completed with exit code 2.",
     ]),
+  /** `go test -v`: a test's diagnostics come between its `=== RUN` line and its `--- FAIL:` line. */
+  goTestVerbose: (test = "TestMergeSeries", message = "expected 3 series, got 4"): string =>
+    log([
+      "##[group]Run make test",
+      "go test -v ./banyand/...",
+      "##[endgroup]",
+      "=== RUN   TestOther",
+      "--- PASS: TestOther (0.01s)",
+      `=== RUN   ${test}`,
+      `    series_test.go:142: ${message}`,
+      `--- FAIL: ${test} (0.31s)`,
+      "FAIL",
+      "FAIL\tgithub.com/acme/app/banyand/measure\t14.512s",
+      "make: *** [Makefile:88: test] Error 1",
+      "##[error]Process completed with exit code 2.",
+    ]),
   ginkgo: (spec = "Measure write when the group is closed rejects points", cell = "1.4s"): string =>
     log([
       "##[group]Run make test-ci",

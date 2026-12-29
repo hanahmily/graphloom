@@ -83,6 +83,19 @@ interface Run {
   workflow: Workflow;
 }
 
+/**
+ * The kind a run counts as: the workflow's configured kind, except that a pull request workflow that also runs on push (or a base
+ * workflow that also runs on pull requests) classifies each run by the event it ran on, so a push failure is never taken for a
+ * pull request author's. A push that belongs to a pull request counts as the pull request's. Scheduled and flaky workflows keep theirs.
+ */
+export function kindOf(run: { event: string | null; pullNumbers: number[]; workflow: Workflow }): WorkflowKind {
+  const configured = run.workflow.kind;
+  if (configured !== "pull_request" && configured !== "base") return configured;
+  if (run.event === "pull_request" || run.event === "pull_request_target") return "pull_request";
+  if (run.event === "push" || run.event === "merge_group") return run.pullNumbers.length > 0 ? "pull_request" : "base";
+  return configured;
+}
+
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
 function parseRun(raw: unknown, workflow: Workflow): Run | undefined {
@@ -217,7 +230,7 @@ export function scanState(profile: Profile, w: Window, evidence: readonly Eviden
     const base = {
       runId: run.id,
       workflowPath: run.workflow.path,
-      kind: run.workflow.kind as WorkflowKind,
+      kind: kindOf(run),
       event: run.event,
       headSha: run.headSha,
       headBranch: run.headBranch,

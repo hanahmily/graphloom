@@ -38,6 +38,15 @@ describe("fingerprints", () => {
     expect(fp(LOGS.lint(), { failedStep: "Run lint" })).not.toBe(fp(LOGS.build(), { failedStep: "Run build" }));
   });
 
+  it("tell two failures of one test apart by their diagnostics, in `go test -v` order as well as the plain one", () => {
+    const a = fp(LOGS.goTestVerbose("TestMergeSeries", "expected 3 series, got 4"));
+    const b = fp(LOGS.goTestVerbose("TestMergeSeries", "context deadline exceeded while flushing"));
+    expect(a).not.toBe(b);
+    expect(classify(failure(), buildExcerpt(1, viewOf(LOGS.goTestVerbose()), 6000)).signature).toBe("series_test.go:<n>: expected 3 series, got 4");
+    // The same failure in either order is the same cluster only when its diagnostic is the same.
+    expect(fp(LOGS.goTestVerbose("TestMergeSeries", "expected 3 series, got 4"))).toBe(a);
+  });
+
   it("classify a Ginkgo spec, a timeout and the platform's own failures", () => {
     expect(classify(failure(), buildExcerpt(1, viewOf(LOGS.ginkgo()), 6000)).kind).toBe("test");
     expect(classify(failure({ conclusion: "timed_out" }), buildExcerpt(1, viewOf(LOGS.timeout()), 6000)).kind).toBe("timeout");

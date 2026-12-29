@@ -92,6 +92,14 @@ export function signalsOf(view: LogView): Signals {
       assertion = t;
       break;
     }
+    // `go test -v` prints a test's diagnostics between its `=== RUN` line and its `--- FAIL:` line: the indented lines just before the
+    // marker, when none follow it (a following line may belong to the next test).
+    if (marker === failAt && (assertion === null || !/^\s/.test(texts[marker + 1] ?? ""))) {
+      let start = marker;
+      while (start > 0 && /^\s+\S/.test(texts[start - 1]!)) start -= 1;
+      const before = texts.slice(start, marker).map((t) => t.trim()).filter((t) => t !== "");
+      if (before.length > 0) assertion = before.find((t) => !/^Error Trace:/.test(t)) ?? before[0]!;
+    }
     if (assertion === null && marker === panicAt) assertion = texts[marker]!.trim();
   }
   const toolAt = find(/^\s*[\w./-]+\.(?:go|proto|ya?ml|sh|ts|js|py|java):\d+(?::\d+)?:\s+\S/);

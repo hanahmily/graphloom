@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { COMMAND, READ_EXECUTORS, createGraph, simulate, validatorById } from "../src/index.js";
-import { FLAKY_WORLD, MIXED_WORLD, ONE_CLUSTER_WORLD, PR_CAUSED_WORLD, QUIET_WORLD, REPO_WIDE_WORLD, WINDOW, WORKFLOWS, sampleConfig, type World } from "../src/samples.js";
+import { LOGS, FLAKY_WORLD, MIXED_WORLD, ONE_CLUSTER_WORLD, PR_CAUSED_WORLD, QUIET_WORLD, REPO_WIDE_WORLD, WINDOW, WORKFLOWS, sampleConfig, type World } from "../src/samples.js";
 
 const config = sampleConfig();
 const stopOf = (r: ReturnType<typeof simulate>) => (r.last.action as { type: string; stop?: Record<string, unknown> });
@@ -72,6 +72,24 @@ describe("a window with failures", () => {
     // The lint failure is on one pull request only; the build failure is also on a base run.
     expect(byUnit["lint"]).toBe("author");
     expect(byUnit["build"]).toBe("repo");
+  });
+
+  it("classifies a run by the event it ran on when a pull request workflow also runs on push", () => {
+    const world: World = {
+      runs: [
+        { id: 900, workflow: WORKFLOWS.pull, conclusion: "failure", event: "pull_request", pullNumbers: [7], actor: "bob", createdAt: "2026-12-28T13:40:00Z", updatedAt: "2026-12-28T14:20:00Z", headBranch: "bob/x", headRepository: "acme/app" },
+        { id: 901, workflow: WORKFLOWS.pull, conclusion: "failure", event: "push", actor: "carol", createdAt: "2026-12-28T13:40:00Z", updatedAt: "2026-12-28T14:21:00Z", headBranch: "main", headRepository: "acme/app" },
+      ],
+      jobs: [
+        { id: 9001, runId: 900, name: "lint", conclusion: "failure", completedAt: "2026-12-28T14:20:00Z", failedStep: "Run lint" },
+        { id: 9002, runId: 901, name: "lint", conclusion: "failure", completedAt: "2026-12-28T14:21:00Z", failedStep: "Run lint" },
+      ],
+      logs: { 9001: LOGS.lint(), 9002: LOGS.lint() },
+    };
+    const clusters = summaryOf(simulate({ config, world })).clusters;
+    // One fingerprint, seen on a pull request and on a push to base: the repository's.
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0]).toMatchObject({ owner: "repo", byKind: { pull_request: 1, base: 1 } });
   });
 
   it("calls one test failing on three authors' pull requests the repository's, one cluster across matrix cells", () => {

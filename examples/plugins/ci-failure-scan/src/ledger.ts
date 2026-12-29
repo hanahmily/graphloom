@@ -20,13 +20,24 @@ import { nameOf, type Window } from "./window.js";
 const GIT = 'g() { git -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"; }';
 const IDENTITY = "export GIT_AUTHOR_NAME=graphloom GIT_AUTHOR_EMAIL=graphloom@localhost GIT_COMMITTER_NAME=graphloom GIT_COMMITTER_EMAIL=graphloom@localhost";
 
-const READ = String.raw`set -eu; ref="$1"; win="$2"; since="$3"
+/** The most failed jobs of one window a read prints; more is a refusal (the supervisor's), never a silent cut. */
+export const MAX_SEEN = 1_500;
+
+const READ = String.raw`set -eu; ref="$1"; win="$2"; since="$3"; max="$4"
 ${GIT}
-if ! cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then echo "ledger absent"; echo end; exit 0; fi
+body() {
+if ! cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then echo "ledger absent"; echo end; return 0; fi
 echo "ledger $cur"
-if t=$(g rev-parse --verify --quiet "$cur:seen/$win"); then g ls-tree --name-only "$t" | head -n 200 | sed 's/^/seen /'; fi
+if t=$(g rev-parse --verify --quiet "$cur:seen/$win"); then
+n=$(g ls-tree --name-only "$t" | wc -l)
+if [ "$n" -gt "$max" ]; then echo "limit $n"; else g ls-tree --name-only "$t" | sed 's/^/seen /'; fi
+fi
 if t=$(g rev-parse --verify --quiet "$cur:windows"); then g ls-tree --name-only "$t" | awk -v s="$since" '$0 >= s' | head -n 48 | sed 's/^/window /'; fi
-echo end`;
+echo end
+}
+out=$(body)
+printf '%s\n' "$out" > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
+printf '%s\n' "$out"`;
 
 const WRITE = String.raw`set -eu; ref="$1"; msg="$2"; win="$3"; cutoff="$4"; headline="$5"; shift 5
 ${IDENTITY}
@@ -56,7 +67,7 @@ export const GAP_HOURS = 12;
 
 export function ledgerReadCommand(w: Window): EnvironmentCommand {
   const since = nameOf(w.startMs - GAP_HOURS * HOUR_MS);
-  return { id: COMMAND.ledgerRead, argv: ["sh", "-c", READ, COMMAND.ledgerRead, LEDGER_REF, w.name, since], timeoutMs: 60_000 };
+  return { id: COMMAND.ledgerRead, argv: ["sh", "-c", READ, COMMAND.ledgerRead, LEDGER_REF, w.name, since, String(MAX_SEEN)], timeoutMs: 60_000 };
 }
 
 export function ledgerWriteCommand(w: Window, entries: readonly string[], headline: string, retainDays: number): EnvironmentCommand {
@@ -104,6 +115,8 @@ export function readLedger(evidence: readonly EvidenceRecord[]): Ledger {
   const seen = new Set<string>();
   const windows = new Set<string>();
   for (const line of lines.slice(1, -1)) {
+    const limit = /^limit (\d+)$/.exec(line);
+    if (limit !== null) return { ok: false, reason: `the ledger holds ${limit[1]} failed jobs of this window, more than the ${MAX_SEEN} a read prints: the seen-set cannot be read whole`, failed: true };
     const m = /^(seen|window) ([0-9A-Za-z._-]{1,64})$/.exec(line);
     if (m === null) return { ok: false, reason: `the ledger read printed an unexpected line: ${line.slice(0, 80)}`, failed: true };
     (m[1] === "seen" ? seen : windows).add(m[2]!);

@@ -104,6 +104,31 @@ describe("the ledger ref", () => {
   });
 });
 
+describe("a large seen-set", () => {
+  it("is read whole up to the bound, and refused beyond it instead of cut", () => {
+    const win = w("2026-12-28T14:00:00Z");
+    const entries = Array.from({ length: 1500 }, (_, i) => `${100000 + i}-1-${900000 + i}`);
+    expect(write(win, entries).status).toBe(0);
+    const l = ledgerOf(win);
+    expect(l.ok && l.value.seen.size).toBe(1500);
+    // One more, from a rescan: the ledger holds it, the read says it cannot print them all.
+    expect(write(win, ["1-1-1"]).status).toBe(0);
+    const over = ledgerOf(win);
+    expect(over).toMatchObject({ ok: false, failed: true });
+    expect(!over.ok && over.reason).toContain("1501");
+  });
+
+  it("writes the read to the report file, which holds more than the output tail does", () => {
+    const win = w("2026-12-28T14:00:00Z");
+    write(win, Array.from({ length: 400 }, (_, i) => `${100000 + i}-1-${900000 + i}`));
+    const file = path.join(repo, "read.txt");
+    const r = run(ledgerReadCommand(win).argv, { GRAPHLOOM_REPORT_FILE: file });
+    expect(r.status).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(r.stdout);
+    expect(r.stdout.split("\n").filter((l) => l.startsWith("seen "))).toHaveLength(400);
+  });
+});
+
 describe("the read output", () => {
   const read1 = (text: string, exitCode = 0) => readLedger([commandEvidence("e1", "ledger-read", { exitCode, stdout: text })]);
 
