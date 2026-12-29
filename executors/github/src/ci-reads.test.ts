@@ -232,6 +232,15 @@ describe("graphloom.github/get-job-log", () => {
     expect(text.match(/\[scrubbed\]/g)!.length).toBeGreaterThanOrEqual(8);
   });
 
+  it("drops the rest of a line cut at the bound instead of passing it on as a line of its own", async () => {
+    const long = `CUSTOM_SECRET=${"a".repeat(70_000)}CONTINUATION-LEAK${"b".repeat(100)}`;
+    const server = await fake({ logs: { 13: `${long}\nafter\n` } });
+    const g = github(await run(server, "get-job-log", { ...repo, jobId: 13 }));
+    expect(g.text).not.toContain("CONTINUATION-LEAK");
+    expect(g.text).not.toContain("aaaa");
+    expect(g.text.split("\n")).toEqual(["[scrubbed]", "after"]);
+  });
+
   it("answers an expired log as a result, and a job with no log as a failure", async () => {
     const server = await startFakeGitHub({ jobLogs: { 10: "expired" } });
     cleanups.push(() => server.close());
@@ -308,6 +317,15 @@ describe("the log collector and scrubber", () => {
     const long = new LogCollector({ maxBytes: 1024, errorWindows: 1, beforeLines: 1, afterLines: 1 });
     for (let i = 1; i <= 50; i++) long.push(i === 25 ? `##[error]${"z".repeat(1900)}` : i === 50 ? "q".repeat(1900) : `n${i}`);
     expect(size(long.finish())).toBeLessThanOrEqual(1024);
+  });
+
+  it("gives a marker the full window could not take a window of its own", () => {
+    const c = new LogCollector({ maxBytes: 1024, errorWindows: 2, beforeLines: 1, afterLines: 3 });
+    for (let i = 1; i <= 400; i++) c.push(i === 200 || i === 201 ? `##[error]${String(i).repeat(1)}${"m".repeat(210)}` : `n${i}`);
+    const v = c.finish();
+    expect(v.windows).toHaveLength(2);
+    expect(v.windows.map((w) => w.text.includes("##[error]"))).toEqual([true, true]);
+    expect(v.markersWithoutWindow).toBe(0);
   });
 
   it("keeps timestamps, scrubs a multi-line key block, and leaves ordinary Go output alone", () => {

@@ -188,6 +188,8 @@ export async function githubStreamLines(
   const decoder = new TextDecoder("utf-8");
   const reader = res.body.getReader();
   let pending = "";
+  // Set after a line was cut at the bound: the rest of that line is dropped, never passed on as a line of its own.
+  let discarding = false;
   let bytesRead = 0;
   let stopped = false;
   try {
@@ -203,14 +205,17 @@ export async function githubStreamLines(
       pending += decoder.decode(chunk.value, { stream: true });
       let at = pending.indexOf("\n");
       while (at >= 0) {
-        onLine(pending.slice(0, at).replace(/\r$/, ""));
+        if (!discarding) onLine(pending.slice(0, at).replace(/\r$/, ""));
+        discarding = false;
         pending = pending.slice(at + 1);
         at = pending.indexOf("\n");
       }
       // A line that never ends is cut at a bound, so a binary blob cannot grow `pending` without limit.
-      if (pending.length > 65_536) {
+      if (discarding) pending = "";
+      else if (pending.length > 65_536) {
         onLine(pending.slice(0, 65_536));
         pending = "";
+        discarding = true;
       }
       if (bytesRead >= maxBytes) {
         stopped = true;
@@ -219,7 +224,7 @@ export async function githubStreamLines(
     }
     if (!stopped) {
       pending += decoder.decode();
-      if (pending !== "") onLine(pending.replace(/\r$/, ""));
+      if (pending !== "" && !discarding) onLine(pending.replace(/\r$/, ""));
     }
   } finally {
     await reader.cancel().catch(() => undefined);

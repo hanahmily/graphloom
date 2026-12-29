@@ -169,11 +169,15 @@ export class LogCollector {
 
     const isMarker = MARKER.test(text.replace(TIMESTAMP, ""));
     if (isMarker) this.markers += 1;
+    let starts = isMarker;
     if (this.open !== undefined) {
-      this.append(this.open, line);
+      const fitted = this.append(this.open, line);
       this.open.remaining = isMarker ? this.limits.afterLines : this.open.remaining - 1;
       if (this.open.remaining <= 0 || this.open.cut) this.close();
-    } else if (isMarker) {
+      // A marker the full window could not take gets a window of its own, when one is left.
+      starts = isMarker && !fitted;
+    }
+    if (starts && this.open === undefined) {
       if (this.windows.length >= this.limits.errorWindows) this.skipped += 1;
       else {
         // The marker first: it takes its place in the window's share, and the nearest context fills what is left.
@@ -195,14 +199,15 @@ export class LogCollector {
     if (this.before.length > this.limits.beforeLines) this.before.shift();
   }
 
-  private append(window: { lines: Line[]; used: number; cut: boolean }, line: Line): void {
+  private append(window: { lines: Line[]; used: number; cut: boolean }, line: Line): boolean {
     const size = bytes(line.text);
     if (window.used + size > this.windowBytes && window.lines.length > 0) {
       window.cut = true;
-      return;
+      return false;
     }
     window.lines.push(line);
     window.used += size;
+    return true;
   }
 
   private close(): void {
