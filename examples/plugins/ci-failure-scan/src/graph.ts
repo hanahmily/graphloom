@@ -25,7 +25,17 @@ import {
   COVERED_OUTCOME,
   COVERED_READS,
   COVERED_STAGE,
+  DELIVER_STAGE,
+  FIX_CONTRACT,
+  FIX_STAGE,
+  PROPOSED_OUTCOME,
   REQUIREMENT_COVERAGE,
+  REQUIREMENT_DELIVERY,
+  REQUIREMENT_FIX,
+  REQUIREMENT_REVIEW,
+  REVIEW_CONTRACT,
+  REVIEW_STAGE,
+  UNFIXED_OUTCOME,
   CLUSTER_STAGE,
   CODING_AGENT,
   COMMAND,
@@ -49,6 +59,7 @@ import {
   SUMMARIZE_STAGE,
 } from "./constants.js";
 import { MAX_CANDIDATES_TRIED, agentJobId, agentServed, analysisLines, analysisOf, analysisOutcomeIsAnalyzed, citeCommand, finishedAnalyses, givenFor, ROOT_CAUSE_SCHEMA, type AnalysisView } from "./analyze.js";
+import { BASE_SCRIPT, CHECK_SCRIPT, DELIVER_ID, DELIVER_SCRIPT, DIFF_ID, DIFF_SCRIPT, FIX_SCHEMA, MAX_DIFF_BYTES, REVIEW_SCHEMA, STATUS_ID, STATUS_SCRIPT, baseCheckId, branchOf, checkId, fixAssignment, fixContext, fixJobId, proposalOf, reviewAssignment, reviewJobId, unfixedLine, type FixContext } from "./fix.js";
 import { coverageLine, coverageState, establishedOf, type CoverageVerdict } from "./covered.js";
 import { commandRuns, isObject } from "./evidence.js";
 import { extractState } from "./extraction.js";
@@ -59,7 +70,7 @@ import { listings, scanState, type PlannedRead } from "./scan.js";
 import { histEntries, loadClustered, loadExtracted, loadScan, loadTask, ledgerEntries, recordedSummary, type Scanned, type Task } from "./run-data.js";
 import { resultText } from "./summary.js";
 import { pageStatus, planPage } from "./page.js";
-import { clustersRecordedValidator, excerptsRecordedValidator, coverageRecordedValidator, rootCauseEvidencedValidator, summaryRecordedValidator, windowListedValidator } from "./validators.js";
+import { clustersRecordedValidator, excerptsRecordedValidator, coverageRecordedValidator, deliveryWholeValidator, fixSettledValidator, reviewConvergedValidator, rootCauseEvidencedValidator, summaryRecordedValidator, windowListedValidator } from "./validators.js";
 
 const stages: GraphDefinition["stages"] = [
   { id: SCAN_STAGE, name: "Scan", requirementIds: [REQUIREMENT_WINDOW] },
@@ -68,7 +79,22 @@ const stages: GraphDefinition["stages"] = [
   { id: SUMMARIZE_STAGE, name: "Summarize", requirementIds: [REQUIREMENT_SUMMARY] },
   { id: ANALYZE_STAGE, name: "Analyze", requirementIds: [REQUIREMENT_ROOT_CAUSE] },
   { id: COVERED_STAGE, name: "Already covered?", requirementIds: [REQUIREMENT_COVERAGE] },
+  { id: FIX_STAGE, name: "Fix", requirementIds: [REQUIREMENT_FIX] },
+  { id: REVIEW_STAGE, name: "Review", requirementIds: [REQUIREMENT_REVIEW] },
+  { id: DELIVER_STAGE, name: "Deliver", requirementIds: [REQUIREMENT_DELIVERY] },
 ];
+
+/**
+ * The Fix stage changes the workspace, which would invalidate every earlier command-backed receipt (they anchor to the whole candidate
+ * unless they name an artifact). The read-only stages rest on what was read, not on the workspace, so they name an artifact no job
+ * produces: their receipts then carry no workspace identity, and an edit never invalidates them. Fix and Review rest on their agents'
+ * results; the tree check in Deliver (the staged tree must be the one the status, the diff and the review saw) holds the change.
+ */
+/** Model requests allowed per analysed cluster, for the implementer, and for the reviewer. */
+const ANALYZE_REQUESTS = 80;
+const FIX_REQUESTS = 300;
+const REVIEW_REQUESTS = 80;
+const STABLE = "ci-stable-v1";
 
 const REQUIREMENTS: GraphDefinition["requirements"] = [
   {
@@ -76,31 +102,54 @@ const REQUIREMENTS: GraphDefinition["requirements"] = [
     statement:
       "The window's failures were listed: every workflow, base branch and failing conclusion the profile names was read for runs created up to the window's end, the jobs of every failing run still active in the window were read, and the failed jobs that completed inside the window and that the ledger does not already hold are recorded, bounded, with what any bound cut counted. A window with none of them ends the run quiet.",
     evidenceSchema: "ci-window-v1",
+    identityArtifactSchema: STABLE,
   },
   {
     id: REQUIREMENT_EXCERPTS,
     statement: "One bounded excerpt per failed job: the failing piece of its log (around the first error and the failure markers, and the last lines), scrubbed of secret shapes and within the profile's byte bound. An expired log or a run that never started is a recorded result.",
     evidenceSchema: "ci-excerpts-v1",
+    identityArtifactSchema: STABLE,
   },
   {
     id: REQUIREMENT_CLUSTERS,
     statement: "The failures grouped by fingerprint (kind, unit, signature), each cluster with its class (infra, flaky, consistent, unknown) and owner (repository or pull request author), recomputed from the excerpts: every failure is in exactly one cluster.",
     evidenceSchema: "ci-clusters-v1",
+    identityArtifactSchema: STABLE,
   },
   {
     id: REQUIREMENT_SUMMARY,
     statement: "The summary recorded as the run's result is the one recomputed from the evidence, within its byte bound, the ledger now holds the window's failed jobs, and the graph made no GitHub write of any kind.",
     evidenceSchema: "ci-summary-v1",
+    identityArtifactSchema: STABLE,
   },
   {
     id: REQUIREMENT_ROOT_CAUSE,
     statement: "Every cluster claimed for analysis has its analysis recorded: the agent's ci-root-cause-v1 answer (or the failure it returned) with each claim's citations held against the excerpts the agent was given and the repository's lines at the base head; an answer whose citations do not hold is not established.",
     evidenceSchema: ROOT_CAUSE_CONTRACT,
+    identityArtifactSchema: ROOT_CAUSE_CONTRACT,
   },
   {
     id: REQUIREMENT_COVERAGE,
     statement: "Every cluster whose cause Analyze established has exactly one verdict (covered-by, possibly-covered-by, fixed-on-base or uncovered) recomputed from the pull request reads: the open and closed listings of the repository's pull requests and the changed files of the likely ones. A read that failed or a list that was cut makes the verdict possibly-covered-by, never uncovered.",
     evidenceSchema: "ci-coverage-v1",
+    identityArtifactSchema: STABLE,
+  },
+  {
+    id: REQUIREMENT_FIX,
+    statement: "The fix attempt for the first uncovered, consistent cluster is decided from the evidence: claimed in the ledger, then either unfixed with its reason or verified: the implementer reproduced the failure with a new test, the change touches no workflow or protected path and deletes no test, the profile's checks pass in the worktree and at least one fails at the base with only the new tests applied.",
+    evidenceSchema: FIX_CONTRACT,
+    identityArtifactSchema: FIX_CONTRACT,
+  },
+  {
+    id: REQUIREMENT_REVIEW,
+    statement: "A read-only reviewer judged the verified change's whole diff against the established cause: approved (the cause addressed, no high finding), or asked for changes, which ends the attempt unfixed.",
+    evidenceSchema: REVIEW_CONTRACT,
+    identityArtifactSchema: REVIEW_CONTRACT,
+  },
+  {
+    id: REQUIREMENT_DELIVERY,
+    statement: "The verified, approved change is committed on the local branch graphloom/ci-fix/<fingerprint> with the commit message and the prepared pull request text (carrying the cluster's marker) recorded; nothing was pushed or opened.",
+    evidenceSchema: "ci-delivery-v1",
   },
 ];
 
@@ -110,7 +159,7 @@ export const historyDays = (profile: Profile): number => (profile.analyze.enable
 
 export function jobsBudget(profile: Profile, w = { startMs: 0, endMs: 0, key: "", name: "", start: "", end: "" }): number {
   const reads = listings(profile, w).length + profile.scan.maxRuns + profile.scan.maxJobs + 4;
-  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + profile.covered.maxPullReads : 0);
+  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length : 0) : 0);
 }
 
 function definitionFor(profile: Profile): GraphDefinition {
@@ -119,7 +168,15 @@ function definitionFor(profile: Profile): GraphDefinition {
     version: GRAPH_VERSION,
     privateStateSchema: PRIVATE_STATE_SCHEMA,
     // The contract exists when the profile turns Analyze on (the agent job names it); a deterministic profile declares none.
-    resultContracts: profile.analyze.enabled ? [{ name: ROOT_CAUSE_CONTRACT, schema: JSON.parse(ROOT_CAUSE_SCHEMA) as Record<string, unknown>, evidenceKind: "other" }] : [],
+    resultContracts: [
+      ...(profile.analyze.enabled ? [{ name: ROOT_CAUSE_CONTRACT, schema: JSON.parse(ROOT_CAUSE_SCHEMA) as Record<string, unknown>, evidenceKind: "other" as const }] : []),
+      ...(profile.fix.enabled
+        ? [
+            { name: FIX_CONTRACT, schema: JSON.parse(FIX_SCHEMA) as Record<string, unknown>, evidenceKind: "other" as const },
+            { name: REVIEW_CONTRACT, schema: JSON.parse(REVIEW_SCHEMA) as Record<string, unknown>, evidenceKind: "other" as const },
+          ]
+        : []),
+    ],
     stages: stages.map((s) => ({ ...s, requirementIds: [...s.requirementIds] })),
     // scan -> extract -> cluster -> summarize. A window with no failure ends at Scan, so Scan is a terminal node too (docs/design-ci-failure-graph.md §3.1).
     edges: [
@@ -128,9 +185,13 @@ function definitionFor(profile: Profile): GraphDefinition {
       { from: CLUSTER_STAGE, to: SUMMARIZE_STAGE },
       { from: SUMMARIZE_STAGE, to: ANALYZE_STAGE },
       { from: ANALYZE_STAGE, to: COVERED_STAGE },
+      { from: COVERED_STAGE, to: FIX_STAGE },
+      { from: FIX_STAGE, to: REVIEW_STAGE },
+      { from: REVIEW_STAGE, to: FIX_STAGE },
+      { from: REVIEW_STAGE, to: DELIVER_STAGE },
     ],
     start: SCAN_STAGE,
-    terminal: [SCAN_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE, COVERED_STAGE],
+    terminal: [SCAN_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE, COVERED_STAGE, FIX_STAGE, REVIEW_STAGE, DELIVER_STAGE],
     requirements: REQUIREMENTS.map((r) => ({ ...r })),
     defaultValidators: [
       { requirementId: REQUIREMENT_WINDOW, validatorId: "window-listed", version: "1" },
@@ -139,9 +200,12 @@ function definitionFor(profile: Profile): GraphDefinition {
       { requirementId: REQUIREMENT_SUMMARY, validatorId: "summary-recorded", version: "1" },
       { requirementId: REQUIREMENT_ROOT_CAUSE, validatorId: "root-cause-evidenced", version: "1" },
       { requirementId: REQUIREMENT_COVERAGE, validatorId: "coverage-recorded", version: "1" },
+      { requirementId: REQUIREMENT_FIX, validatorId: "fix-settled", version: "1" },
+      { requirementId: REQUIREMENT_REVIEW, validatorId: "review-converged", version: "1" },
+      { requirementId: REQUIREMENT_DELIVERY, validatorId: "delivery-whole", version: "1" },
     ],
-    // Only Analyze (profile `analyze.enabled`) runs an agent: one invocation per cluster it analyses; the smallest legal declaration otherwise.
-    defaultBudgets: { agentInvocations: profile.analyze.enabled ? 2 + profile.analyze.maxPerRun : 2, recoveryReserve: 1, jobs: jobsBudget(profile) },
+    // Only Analyze and Fix (profile `analyze.enabled`, `fix.enabled`) run agents. The budget counts model requests, not jobs: an agent reads, edits and runs tests over many turns, so each analysed cluster, the one implementer and the one reviewer get a turn allowance; the smallest legal declaration otherwise.
+    defaultBudgets: { agentInvocations: 2 + (profile.analyze.enabled ? ANALYZE_REQUESTS * profile.analyze.maxPerRun : 0) + (profile.fix.enabled ? FIX_REQUESTS + REVIEW_REQUESTS : 0), recoveryReserve: 1, jobs: jobsBudget(profile) },
   };
 }
 
@@ -171,6 +235,12 @@ function check(view: RunView, requirementId: string): ValidationResult {
       return rootCauseEvidencedValidator.evaluate(input) as ValidationResult;
     case REQUIREMENT_COVERAGE:
       return coverageRecordedValidator.evaluate(input) as ValidationResult;
+    case REQUIREMENT_FIX:
+      return fixSettledValidator.evaluate(input) as ValidationResult;
+    case REQUIREMENT_REVIEW:
+      return reviewConvergedValidator.evaluate(input) as ValidationResult;
+    case REQUIREMENT_DELIVERY:
+      return deliveryWholeValidator.evaluate(input) as ValidationResult;
     default:
       return summaryRecordedValidator.evaluate(input) as ValidationResult;
   }
@@ -243,11 +313,109 @@ export function advanceScanGraph(view: RunView): GraphDecision {
     if (covers.decision !== undefined) return covers.decision;
     const covers2 = covers.verdicts!;
     const uncovered = covers2.filter((v) => v.verdict === "uncovered");
-    const full = `${base}. Covered: ${covers2.map(coverageLine).join(" | ")}${uncovered.length > 0 ? `. ${uncovered.length} uncovered: nothing in this version acts on them yet` : ""}`.slice(0, 1_900);
+    const coveredText = `${base}. Covered: ${covers2.map(coverageLine).join(" | ")}`;
+    const fx = fixContext(clustered, view.evidence, (r) => isStaleFailure(r, view));
+    if (fx.kind === "unsettled") return supervise({ reason: fx.reason, evidenceRefs: refs(view) }, "escalate a fix context that no longer holds");
+    if (fx.kind === "target") return fixFlow(view, clustered, fx, coveredText);
+    const flakyNote = fx.flaky.length > 0 ? `. Flaky, not fixed (a flaky fix needs a repeated reproduction this version does not run): ${fx.flaky.join(", ")}` : "";
+    const full = `${coveredText}${uncovered.length > 0 ? `. ${uncovered.length} uncovered${clustered.profile.fix.enabled ? "" : ": Fix is off (fix.enabled)"}` : ""}${flakyNote}`.slice(0, 1_900);
     return stop({ reason: "complete", blocker: full, outcome: uncovered.length === 0 ? COVERED_OUTCOME : ANALYZED_OUTCOME, nothingToDeliver: true }, full);
   }
   const full = base.slice(0, 1_900);
   return stop({ reason: "complete", blocker: full, outcome: analysed ? ANALYZED_OUTCOME : SCANNED_OUTCOME, nothingToDeliver: true }, full);
+}
+
+/** Fix, Review and Deliver of the first uncovered, consistent cluster: the next job, the node's validation, or the run's end. */
+function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx: Extract<FixContext, { kind: "target" }>, base: string): GraphDecision {
+  const { target, progress: p } = fx;
+  const fp = target.cluster.fingerprint;
+  const profile = clustered.profile;
+  const w = clustered.window;
+  if (p.kind === "problem") return supervise({ reason: p.problem, evidenceRefs: refs(view) }, "escalate a fix step that failed");
+  if (p.kind === "refused" || (p.kind === "unfixed" && p.at === "fix")) {
+    if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
+    const text = (p.kind === "refused" ? `${base}. ${fp}: not fixed, refused (${p.reason})` : `${base}. ${unfixedLine(fp, p.reason)}`).slice(0, 1_900);
+    return stop({ reason: "complete", blocker: text, outcome: p.kind === "refused" ? ANALYZED_OUTCOME : UNFIXED_OUTCOME, nothingToDeliver: true }, text);
+  }
+  if (p.kind === "next") {
+    const s = p.step;
+    const command = (stageId: string, what: string, c: { id: string; argv: string[]; timeoutMs?: number }, write = false): GraphDecision => {
+      if (view.budgets.jobs <= 0) return stop({ reason: "budgets exhausted", blocker: "no jobs left", retryable: false }, `cannot ${what}`);
+      const job: JobSpec = { stageId, kind: "command", purpose: write ? "work" : "diagnostic", readOnly: !write, ...(write ? { writeScope: ["."] } : {}), instruction: what, input: { commands: [c] } };
+      return dispatch(job, what);
+    };
+    const agent = (job: JobSpec, what: string): GraphDecision => (view.budgets.jobs <= 0 || view.budgets.agentInvocations <= 0 ? stop({ reason: "budgets exhausted", blocker: "no job or agent invocation left", retryable: false }, `cannot ${what}`) : dispatch(job, what));
+    const harness = { harness: profile.fix.harness, ...(profile.fix.model !== null || profile.fix.effort !== null ? { harnessOptions: profile.fix.harness === "pi" ? { ...(profile.fix.model !== null ? { modelId: profile.fix.model } : {}) } : { ...(profile.fix.model !== null ? { model: profile.fix.model } : {}), ...(profile.fix.effort !== null ? { effort: profile.fix.effort } : {}) } } : {}) };
+    const clock = profile.fix.timeoutMs !== null ? { timeoutMs: profile.fix.timeoutMs } : {};
+    switch (s.kind) {
+      case "claim":
+        return command(FIX_STAGE, `Claim cluster ${fp} for a fix (at most ${profile.fix.maxPerDay} a day, once in ${profile.fix.cooldownDays} days)`, claimCommand(w, fp, profile.fix.maxPerDay, profile.fix.cooldownDays, profile.ledger.retainDays, "fixes"));
+      case "fix-agent": {
+        const excerpts = target.cluster.jobs.slice(0, 2).flatMap((j) => {
+          const e = clustered.excerpts.get(`${j.runId}-${j.attempt}-${j.jobId}`);
+          return e === undefined || e.expired ? [] : [e.text];
+        });
+        const job: JobSpec = {
+          jobId: fixJobId(fp),
+          stageId: FIX_STAGE,
+          kind: "agent",
+          purpose: "work",
+          instruction: `Fix the recurring CI failure ${fp}, test-first`,
+          resultSchema: FIX_CONTRACT,
+          // Workflow and CI files, the graph's own state and agent configuration are never the fix's to change.
+          writeScope: [".", "!.github", "!.graphloom", "!.circleci", "!.claude", "!.codex"],
+          executor: CODING_AGENT,
+          // The shell is unrestricted inside the job: the run's sandbox (home hidden, root read-only, the worktree writable) is what holds it.
+          confinement: { kind: "bwrap", network: true, mask: [], binds: [] },
+          input: { assignment: fixAssignment(profile, w, target, excerpts.length > 0 ? excerpts : [target.cluster.excerpt.join("\n")]), ...harness },
+          onFailure: "return",
+          ...clock,
+        };
+        return agent(job, `implement the fix of cluster ${fp}`);
+      }
+      case "status":
+        return command(FIX_STAGE, "List what the change touches against the base head", { id: STATUS_ID, argv: ["sh", "-c", STATUS_SCRIPT, STATUS_ID, s.base], timeoutMs: 60_000 }, true);
+      case "base":
+        return command(FIX_STAGE, `Run the check ${s.check.id} at the base head with only the new test files applied: it must fail`, { id: baseCheckId(s.check.id), argv: ["sh", "-c", BASE_SCRIPT, baseCheckId(s.check.id), s.check.id, s.files.join("\n"), s.base, ...s.check.argv], timeoutMs: s.check.timeoutMs });
+      case "check":
+        return command(FIX_STAGE, `Run the check ${s.check.id} with the change: it must pass`, { id: checkId(s.check.id), argv: ["sh", "-c", CHECK_SCRIPT, checkId(s.check.id), s.check.id, ...s.check.argv], timeoutMs: s.check.timeoutMs });
+      default:
+        break;
+    }
+    if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
+    if (s.kind === "diff") return command(REVIEW_STAGE, "Read the whole change as one diff for the review", { id: DIFF_ID, argv: ["sh", "-c", DIFF_SCRIPT, DIFF_ID, String(MAX_DIFF_BYTES), s.base], timeoutMs: 60_000 }, true);
+    if (s.kind === "review-agent") {
+      const job: JobSpec = {
+        jobId: reviewJobId(fp),
+        stageId: REVIEW_STAGE,
+        kind: "agent",
+        purpose: "review",
+        readOnly: true,
+        instruction: `Review the fix of the recurring CI failure ${fp}`,
+        resultSchema: REVIEW_CONTRACT,
+        executor: CODING_AGENT,
+        input: { assignment: reviewAssignment(profile, target, s.fix, s.diff, s.passed, s.reproduction), ...harness },
+        confinement: { kind: "bwrap", network: true, mask: [], binds: [] },
+        onFailure: "return",
+        ...clock,
+      };
+      return agent(job, `review the fix of cluster ${fp}`);
+    }
+    if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
+    const proposal = proposalOf(profile, w, target, s.fix, s.review, s.changed, s.passed);
+    return command(DELIVER_STAGE, `Commit the verified change on the local branch ${branchOf(fp)} (nothing is pushed)`, { id: DELIVER_ID, argv: ["sh", "-c", DELIVER_SCRIPT, DELIVER_ID, branchOf(fp), proposal.message, proposal.body, s.tree, s.base], timeoutMs: 120_000 }, true);
+  }
+  if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
+  if (p.kind === "unfixed") {
+    if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
+    const text = `${base}. ${unfixedLine(fp, p.reason, p.findings)}`.slice(0, 1_900);
+    return stop({ reason: "complete", blocker: text, outcome: UNFIXED_OUTCOME, nothingToDeliver: true }, text);
+  }
+  if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
+  if (!accepted(view, DELIVER_STAGE)) return settle(view, DELIVER_STAGE, REQUIREMENT_DELIVERY);
+  const proposal = proposalOf(profile, w, target, p.fix, p.review, p.changed, p.passed);
+  const text = `${base}. ${fp}: proposed on the local branch ${p.branch!.name} at ${p.branch!.sha.slice(0, 12)} (nothing pushed): ${proposal.title}. Changed: ${p.changed.join(", ")}. Pull request text with its marker is in the delivery evidence.`.slice(0, 1_900);
+  return stop({ reason: "complete", blocker: text, outcome: PROPOSED_OUTCOME, delivery: { branch: p.branch!.name, commit: p.branch!.sha } }, text);
 }
 
 /** The coverage check of the established clusters: its next job, or its verdicts once the stage is accepted. */
@@ -408,6 +576,7 @@ function lastFailure(view: RunView): { record: EvidenceRecord; stageId: string; 
     // The page's publication and the analysis agent are optional work whose failure is a recorded result, never a stop.
     if (failure !== undefined && isObject(producer) && (producer["executorId"] === PUBLISH_REPORT.id || producer["executorId"] === CODING_AGENT.id)) continue;
     if (failure !== undefined && failure.stageId === COVERED_STAGE) continue;
+    if (failure !== undefined && isObject(producer) && producer["executorId"] === CODING_AGENT.id && (failure.stageId === FIX_STAGE || failure.stageId === REVIEW_STAGE)) continue;
     if (failure !== undefined && (STAGE_ORDER as readonly string[]).includes(failure.stageId ?? "")) {
       return isStaleFailure(record, view) ? undefined : { record, stageId: failure.stageId!, summary: failure.summary };
     }

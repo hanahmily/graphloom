@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
-import { COMMAND, DAY_MS, HOUR_MS, LEDGER_MOVED, LEDGER_REF, claimCommandId } from "./constants.js";
+import { COMMAND, DAY_MS, HOUR_MS, LEDGER_MOVED, LEDGER_REF, claimCommandId, fixClaimCommandId } from "./constants.js";
 import { commandRuns } from "./evidence.js";
 import { nameOf, type Window } from "./window.js";
 
@@ -69,7 +69,7 @@ wt=$(printf '%s' "$ents" | while IFS= read -r e; do if [ -n "$e" ]; then printf 
 ht=$(printf '%s' "$hents" | while IFS= read -r e; do if [ -n "$e" ]; then printf '100644 blob %s\t%s\n' "$empty" "$e"; fi; done | g mktree)
 zero=$(g hash-object --stdin </dev/null | tr '0-9a-f' '0')
 while :; do
-if cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then seen=$(g rev-parse --verify --quiet "$cur:seen" || true); hist=$(g rev-parse --verify --quiet "$cur:hist" || true); wins=$(g rev-parse --verify --quiet "$cur:windows" || true); claims=$(g rev-parse --verify --quiet "$cur:claims" || true); else cur=absent; seen=""; hist=""; wins=""; claims=""; fi
+if cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then seen=$(g rev-parse --verify --quiet "$cur:seen" || true); hist=$(g rev-parse --verify --quiet "$cur:hist" || true); wins=$(g rev-parse --verify --quiet "$cur:windows" || true); rest=$(g ls-tree "$cur" | awk -F"$tab" '$2 != "hist" && $2 != "seen" && $2 != "windows"'); else cur=absent; seen=""; hist=""; wins=""; rest=""; fi
 old=""; if [ -n "$seen" ]; then old=$(g rev-parse --verify --quiet "$seen:$win" || true); fi
 mine=$({ if [ -n "$old" ]; then g ls-tree "$old"; fi; g ls-tree "$wt"; } | sort -u | g mktree)
 keep=$({ if [ -n "$seen" ]; then g ls-tree "$seen" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '040000 tree %s\t%s\n' "$mine" "$win"; } | g mktree)
@@ -77,7 +77,7 @@ oldh=""; if [ -n "$hist" ]; then oldh=$(g rev-parse --verify --quiet "$hist:$win
 hmine=$({ if [ -n "$oldh" ]; then g ls-tree "$oldh"; fi; g ls-tree "$ht"; } | sort -u | g mktree)
 hkeep=$({ if [ -n "$hist" ]; then g ls-tree "$hist" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '040000 tree %s\t%s\n' "$hmine" "$win"; } | g mktree)
 wk=$({ if [ -n "$wins" ]; then g ls-tree "$wins" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '100644 blob %s\t%s\n' "$hl" "$win"; } | g mktree)
-tree=$({ printf '040000 tree %s\thist\n040000 tree %s\tseen\n040000 tree %s\twindows\n' "$hkeep" "$keep" "$wk"; if [ -n "$claims" ]; then printf '040000 tree %s\tclaims\n' "$claims"; fi; } | g mktree)
+tree=$({ printf '040000 tree %s\thist\n040000 tree %s\tseen\n040000 tree %s\twindows\n' "$hkeep" "$keep" "$wk"; if [ -n "$rest" ]; then printf '%s\n' "$rest"; fi; } | g mktree)
 if [ "$cur" = absent ]; then expect="$zero"; new=$(g commit-tree "$tree" -m "$msg"); else expect="$cur"; new=$(g commit-tree "$tree" -p "$cur" -m "$msg"); fi
 if g update-ref "$ref" "$new" "$expect" 2>/dev/null; then echo "advanced $new"; echo "cur $cur"; exit 0; fi
 try=$((try + 1)); if [ "$try" -gt 3 ]; then echo "ledger moved: the compare-and-swap lost $try races" >&2; exit ${LEDGER_MOVED}; fi
@@ -88,14 +88,14 @@ done`;
  * `since` or the day already holds `max` claims. A claim is the tree entry `claims/<day>/<fp>`; days before `cutoff` are dropped.
  * Prints `claimed <commit>` or `refused claimed <day>` / `refused day-cap <n>` / `refused no-ledger`.
  */
-const CLAIM = String.raw`set -eu; ref="$1"; day="$2"; fp="$3"; max="$4"; since="$5"; cutoff="$6"
+const CLAIM = String.raw`set -eu; ref="$1"; day="$2"; fp="$3"; max="$4"; since="$5"; cutoff="$6"; tree="${"$"}{7:-claims}"
 ${IDENTITY}
 ${GIT}
 tab=$(printf '\t'); try=0
 empty=$(printf '' | g hash-object -w --stdin)
 while :; do
 if ! cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then echo "refused no-ledger"; exit 0; fi
-cl=$(g rev-parse --verify --quiet "$cur:claims" || true); today=""
+cl=$(g rev-parse --verify --quiet "$cur:$tree" || true); today=""
 if [ -n "$cl" ]; then
 hit=$(for d in $(g ls-tree --name-only "$cl" | awk -v a="$since" '$0 >= a'); do if g ls-tree --name-only "$cl:$d" | grep -qx "$fp"; then echo "$d"; fi; done | head -n 1)
 if [ -n "$hit" ]; then echo "refused claimed $hit"; exit 0; fi
@@ -105,9 +105,9 @@ if [ "$n" -ge "$max" ]; then echo "refused day-cap $n"; exit 0; fi
 fi
 mine=$({ if [ -n "$today" ]; then g ls-tree "$today"; fi; printf '100644 blob %s\t%s\n' "$empty" "$fp"; } | sort -u | g mktree)
 ck=$({ if [ -n "$cl" ]; then g ls-tree "$cl" | awk -F"$tab" -v c="$cutoff" -v d="$day" '$2 >= c && $2 != d'; fi; printf '040000 tree %s\t%s\n' "$mine" "$day"; } | g mktree)
-tree=$({ g ls-tree "$cur" | awk -F"$tab" '$2 != "claims"'; printf '040000 tree %s\tclaims\n' "$ck"; } | g mktree)
-new=$(g commit-tree "$tree" -p "$cur" -m "ci-failure-scan claim $fp")
-if g update-ref "$ref" "$new" "$cur" 2>/dev/null; then echo "claimed $new"; exit 0; fi
+root=$({ g ls-tree "$cur" | awk -F"$tab" -v t="$tree" '$2 != t'; printf '040000 tree %s\t%s\n' "$ck" "$tree"; } | g mktree)
+new=$(g commit-tree "$root" -p "$cur" -m "ci-failure-scan $tree $fp")
+if g update-ref "$ref" "$new" "$cur" 2>/dev/null; then echo "claimed $new"; echo "head $(g rev-parse --verify -q HEAD || echo none)"; exit 0; fi
 try=$((try + 1)); if [ "$try" -gt 3 ]; then echo "ledger moved: the compare-and-swap lost $try races" >&2; exit ${LEDGER_MOVED}; fi
 done`;
 
@@ -131,9 +131,10 @@ export function ledgerReadCommand(w: Window, marginHours = GAP_HOURS, retainDays
 const dayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 /** The claim of the cluster `fp` by a scan of window `w` (see `CLAIM`): the cap is `maxPerDay` claims of the window's UTC day. */
-export function claimCommand(w: Window, fp: string, maxPerDay: number, cooldownDays: number, retainDays: number): EnvironmentCommand {
+export function claimCommand(w: Window, fp: string, maxPerDay: number, cooldownDays: number, retainDays: number, tree: "claims" | "fixes" = "claims"): EnvironmentCommand {
   const day = w.name.slice(0, 10);
-  return { id: claimCommandId(fp), argv: ["sh", "-c", CLAIM, claimCommandId(fp), LEDGER_REF, day, fp, String(maxPerDay), dayOf(w.startMs - cooldownDays * DAY_MS), dayOf(w.startMs - Math.max(retainDays, cooldownDays) * DAY_MS)], timeoutMs: 60_000 };
+  const id = tree === "claims" ? claimCommandId(fp) : fixClaimCommandId(fp);
+  return { id, argv: ["sh", "-c", CLAIM, id, LEDGER_REF, day, fp, String(maxPerDay), dayOf(w.startMs - cooldownDays * DAY_MS), dayOf(w.startMs - Math.max(retainDays, cooldownDays) * DAY_MS), tree], timeoutMs: 60_000 };
 }
 
 export function ledgerWriteCommand(w: Window, entries: readonly string[], hist: readonly string[], headline: string, retainDays: number): EnvironmentCommand {

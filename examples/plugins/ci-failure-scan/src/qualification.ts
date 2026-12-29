@@ -52,6 +52,20 @@ const analysed = simulate({
     },
   }),
 }).evidence;
+const FIX_CONFIG = sampleConfig({ analyze: { enabled: true }, fix: { enabled: true, checks: [{ id: "unit", argv: ["go", "test", "./..."] }] } });
+const delivered = simulate({
+  config: FIX_CONFIG,
+  world: CONSISTENT_WORLD,
+  repo: { "series/merge.go": ["package series", "func Merge(a, b []int) int {", "\treturn len(a) + len(b) + 1", "}"] },
+  agent: (job) => {
+    if (job.resultSchema === "ci-root-cause-v1") {
+      return { output: { fingerprint: FP, merges: [], rootCause: "Merge counts one series too many", claims: [{ statement: "Merge adds one", citations: [{ source: "repo", fingerprint: "", path: "series/merge.go", line: 3, quote: "len(a) + len(b) + 1" }] }], proposedChange: "drop the + 1", confidence: "established" } };
+    }
+    if (job.resultSchema === "ci-fix-v1") return { output: { fingerprint: FP, summary: "drop the + 1", cause: "an off-by-one", reproduced: true, regressionTests: ["series/merge_test.go"] } };
+    return { output: { fingerprint: FP, verdict: "approve", addressesCause: true, findings: [] } };
+  },
+}).evidence;
+const fixCase = (validatorId: string, name: string, evidence: EvidenceRecord[], expected: ValidationStatus): QualificationCase => ({ validatorId, name, evidence, expected, config: FIX_CONFIG });
 const isAgent = (e: EvidenceRecord): boolean => (e as { resultSchema?: string }).resultSchema !== undefined;
 const rootCause = (name: string, evidence: EvidenceRecord[], expected: ValidationStatus): QualificationCase => ({ validatorId: "root-cause-evidenced", name, evidence, expected, config: ANALYZE_CONFIG });
 
@@ -88,6 +102,13 @@ const coverage = (name: string, evidence: EvidenceRecord[], expected: Validation
 const stageOf = (e: EvidenceRecord): string | undefined => (e.payload as { producer?: { stageId?: string } } | undefined)?.producer?.stageId;
 
 export const QUALIFICATION_CASES: readonly QualificationCase[] = [
+  fixCase("fix-settled", "a verified fix: claimed, implemented, the checks run at the base and with the change", delivered, "passed"),
+  fixCase("fix-settled", "the check at the base missing", without(delivered, (e) => commandOf(e) === "base-unit"), "inconclusive"),
+  fixCase("review-converged", "the reviewer approved the whole diff", delivered, "passed"),
+  fixCase("review-converged", "the diff not read yet", without(delivered, (e) => commandOf(e) === "fix-diff"), "inconclusive"),
+  fixCase("delivery-whole", "the change committed on the branch with the marker", delivered, "passed"),
+  fixCase("delivery-whole", "the commit missing", without(delivered, (e) => commandOf(e) === "deliver-branch"), "inconclusive"),
+  fixCase("delivery-whole", "a scan with nothing to fix", oneCluster, "failed"),
   coverage("the open and closed pull requests read, a verdict for the established cause", analysed, "passed"),
   coverage("the pull request reads missing", without(analysed, (e) => stageOf(e) === "covered"), "inconclusive"),
   coverage("only the open listing read", without(analysed, (e) => stageOf(e) === "covered" && (e.payload as { github?: { query?: { state?: string } } }).github?.query?.state === "closed"), "inconclusive"),

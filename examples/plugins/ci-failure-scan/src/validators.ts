@@ -8,6 +8,7 @@ import { commandRuns, isObject } from "./evidence.js";
 import { scrubText } from "./scrub.js";
 import { analysisLines, analysisOf, finishedAnalyses } from "./analyze.js";
 import { coverageLine, coverageState, establishedOf } from "./covered.js";
+import { MARKER, branchOf, fixContext, type FixContext } from "./fix.js";
 import { excerptKey } from "./cluster.js";
 import { summaryBytes, headlineOf } from "./summary.js";
 import { asRecorded, firstDifference, loadAll, loadClustered, loadExtracted, loadScan, loadTask, recordedSummary } from "./run-data.js";
@@ -155,6 +156,84 @@ export const coverageRecordedValidator: Validator = {
   },
 };
 
+const FIX_STEPS = new Set(["claim", "fix-agent", "status", "base", "check"]);
+
+/**
+ * The implementer's edits change the candidate, so the controller hands the observations of the earlier generations (the ledger
+ * read, the scan, the analysis, the coverage reads, the fix claim and the implementer's own result) as history. The fix validators
+ * recompute from those and the current evidence; the status, the checks, the diff, the review and the delivery are bound to the
+ * current candidate and are never taken from history.
+ */
+const CANDIDATE_BOUND = /^(fix-status|fix-diff|deliver-branch|base-.*|check-.*)$/;
+const withHistory = (input: ValidationInput): EvidenceRecord[] => {
+  const seen = new Set(input.evidence.map((e) => String(e.ref)));
+  const bound = (e: EvidenceRecord): boolean => {
+    const id = isObject(e.payload) && isObject(e.payload["command"]) ? e.payload["command"]["id"] : undefined;
+    if (typeof id === "string" && CANDIDATE_BOUND.test(id)) return true;
+    const key = e.origin?.dispatchKey;
+    return typeof key === "string" && key.startsWith("review-");
+  };
+  return [...(input.history ?? []).filter((e) => !seen.has(String(e.ref)) && !bound(e)), ...input.evidence];
+};
+
+function fixCheck(input: ValidationInput): { ctx: Extract<FixContext, { kind: "target" }> } | ValidationResult {
+  const all = withHistory(input);
+  const loaded = loadAll(input.config, input.request, all);
+  if (!loaded.ok) return { status: loaded.status, reason: loaded.reason };
+  const foreign = foreignExecutor(all);
+  if (foreign !== undefined) return { status: "failed", reason: `${foreign} ran: this graph only reads GitHub`, evidenceRefs: refer(input) };
+  const ctx = fixContext(loaded.value, all, () => false);
+  if (ctx.kind === "unsettled") return { status: "inconclusive", reason: ctx.reason };
+  if (ctx.kind === "none") return { status: "failed", reason: "no uncovered, consistent cluster to fix, yet the fix ran", evidenceRefs: refer(input) };
+  if (ctx.progress.kind === "problem") return { status: "failed", reason: ctx.progress.problem, evidenceRefs: refer(input) };
+  return { ctx };
+}
+
+/**
+ * `fix-settled`: the fix attempt is decided from the evidence: refused (the claim, the open-pull-request cap), unfixed with its
+ * reason, or verified (reproduced, no protected path, a test among the changes, the checks pass and one fails at the base). Not
+ * decided while a claim, the implementer, the status or a check has not run.
+ */
+export const fixSettledValidator: Validator = {
+  evaluate(input: ValidationInput): ValidationResult {
+    const r = fixCheck(input);
+    if (!("ctx" in r)) return r;
+    const p = r.ctx.progress;
+    if (p.kind === "next" && FIX_STEPS.has(p.step.kind)) return { status: "inconclusive", reason: `the fix attempt still needs its ${p.step.kind} step` };
+    const what = p.kind === "refused" ? `refused: ${p.reason}` : p.kind === "unfixed" && p.at === "fix" ? `unfixed: ${p.reason}` : "verified";
+    return { status: "passed", reason: `${r.ctx.target.cluster.fingerprint} ${what}`, evidenceRefs: refer(input) };
+  },
+};
+
+/** `review-converged`: the reviewer's verdict on the whole diff is recorded: approved, or changes asked for. */
+export const reviewConvergedValidator: Validator = {
+  evaluate(input: ValidationInput): ValidationResult {
+    const r = fixCheck(input);
+    if (!("ctx" in r)) return r;
+    const p = r.ctx.progress;
+    if (p.kind === "refused" || (p.kind === "unfixed" && p.at === "fix")) return { status: "failed", reason: "the fix was not verified, so there is nothing to review", evidenceRefs: refer(input) };
+    if (p.kind === "next" && (FIX_STEPS.has(p.step.kind) || p.step.kind === "diff" || p.step.kind === "review-agent")) return { status: "inconclusive", reason: `the review still needs its ${p.step.kind} step` };
+    return { status: "passed", reason: p.kind === "unfixed" ? `changes asked for: ${p.reason}` : "approved", evidenceRefs: refer(input) };
+  },
+};
+
+/** `delivery-whole`: the change is committed on `graphloom/ci-fix/<fingerprint>` and the pull request text carries the cluster's marker; nothing was pushed or opened. */
+export const deliveryWholeValidator: Validator = {
+  evaluate(input: ValidationInput): ValidationResult {
+    const r = fixCheck(input);
+    if (!("ctx" in r)) return r;
+    const p = r.ctx.progress;
+    if (p.kind === "next" && p.step.kind === "deliver") return { status: "inconclusive", reason: "the change is not committed yet" };
+    if (p.kind !== "ready") return { status: "failed", reason: "the change was not verified and approved, so it cannot be delivered", evidenceRefs: refer(input) };
+    const fp = r.ctx.target.cluster.fingerprint;
+    if (p.branch === undefined || p.branch.name !== branchOf(fp)) return { status: "failed", reason: "the branch is not graphloom/ci-fix/<fingerprint>", evidenceRefs: refer(input) };
+    if (!p.branch.body.includes(MARKER(fp))) return { status: "failed", reason: "the pull request text does not carry the cluster's marker", evidenceRefs: refer(input) };
+    const writes = withHistory(input).some((e) => isObject(e.payload) && isObject(e.payload["producer"]) && typeof e.payload["producer"]["executorId"] === "string" && /^graphloom\.github\/(push|create|publish-branch)/.test(e.payload["producer"]["executorId"] as string));
+    if (writes) return { status: "failed", reason: "a push or a pull request ran: this version only commits a local branch", evidenceRefs: refer(input) };
+    return { status: "passed", reason: `${p.branch.name} at ${p.branch.sha.slice(0, 12)}`, evidenceRefs: refer(input) };
+  },
+};
+
 export function validatorById(id: string): Validator | undefined {
   switch (id) {
     case "window-listed":
@@ -169,6 +248,12 @@ export function validatorById(id: string): Validator | undefined {
       return rootCauseEvidencedValidator;
     case "coverage-recorded":
       return coverageRecordedValidator;
+    case "fix-settled":
+      return fixSettledValidator;
+    case "review-converged":
+      return reviewConvergedValidator;
+    case "delivery-whole":
+      return deliveryWholeValidator;
     default:
       return undefined;
   }

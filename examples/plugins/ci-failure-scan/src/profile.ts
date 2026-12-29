@@ -60,6 +60,20 @@ export interface Profile {
   };
   /** Already covered? (design §6): the bounds of the pull request reads and the day counts. */
   covered: { maxPulls: number; maxPullReads: number; staleDays: number; cooldownDays: number };
+  /** Fix, Review and Deliver (design §3.6, §5): off by default; the checks are the repository's own commands the graph runs itself. */
+  fix: {
+    enabled: boolean;
+    maxPerDay: number;
+    maxInFlight: number;
+    maxOpenPulls: number;
+    cooldownDays: number;
+    flakyReproRuns: number;
+    checks: Array<{ id: string; argv: string[]; timeoutMs: number }>;
+    harness: string;
+    model: string | null;
+    effort: string | null;
+    timeoutMs: number | null;
+  };
   report: { publish: boolean; repo: string | null; branch: string | null; keep: number; pagesBaseUrl: string | null };
 }
 
@@ -98,11 +112,11 @@ const PROJECT = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/;
 
 /** The sections of the design's profile shape that phases 2 to 6 build, with the keys each may carry. */
 const LATER: Record<string, readonly string[]> = {
-  fix: ["enabled", "maxPerDay", "maxInFlight", "maxOpenPulls", "cooldownDays", "flakyReproRuns"],
   deliver: ["mode", "pushRepo", "branchPrefix", "allowReady"],
 };
-const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", "report", "analyze", "covered", ...Object.keys(LATER)];
+const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", "report", "analyze", "covered", "fix", ...Object.keys(LATER)];
 const ANALYZE_KEYS = ["enabled", "minFailures", "minRuns", "horizonDays", "maxPerRun", "maxPerDay", "flaky", "cooldownDays", "harness", "model", "effort", "timeoutMs"];
+const FIX_KEYS = ["enabled", "maxPerDay", "maxInFlight", "maxOpenPulls", "cooldownDays", "flakyReproRuns", "checks", "harness", "model", "effort", "timeoutMs"];
 const COVERED_KEYS = ["maxPulls", "maxPullReads", "maxAgentJobs", "maxDiffBytes", "maxCommentBytes", "staleDays", "reproduce"];
 const HARNESSES = ["claude-code", "codex", "pi"];
 
@@ -126,7 +140,6 @@ export function parseProfile(config: unknown): Profile {
   }
   for (const [name, keys] of Object.entries(LATER)) {
     const later = section(graph, where, name, keys);
-    if (name === "fix") need(later.enabled === undefined || later.enabled === false, `${where}fix.enabled is not available in this version (0.3.0 has Scan, Extract, Cluster, Summarize and Analyze)`);
     if (name === "deliver") need(later.mode === undefined || later.mode === "branch", `${where}deliver.mode "${String(later.mode)}" is not available in this version`);
   }
 
@@ -174,7 +187,24 @@ export function parseProfile(config: unknown): Profile {
   const covered = section(graph, where, "covered", COVERED_KEYS);
   need(covered.reproduce === undefined || covered.reproduce === null, `${where}covered.reproduce is not available in this version`);
   for (const key of ["maxAgentJobs", "maxDiffBytes", "maxCommentBytes"]) need(covered[key] === undefined, `${where}covered.${key} belongs to the agent step of Already covered?, which this version does not have`);
-  const fixSection = isObject(graph.fix) ? graph.fix : {};
+  const fixSection = section(graph, where, "fix", FIX_KEYS);
+  need(fixSection.enabled === undefined || typeof fixSection.enabled === "boolean", `${where}fix.enabled must be true or false`);
+  need(fixSection.enabled !== true || analyze.enabled === true, `${where}fix.enabled needs analyze.enabled: a fix starts from an established cause`);
+  need(fixSection.harness === undefined || (typeof fixSection.harness === "string" && ["claude-code", "pi"].includes(fixSection.harness)), `${where}fix.harness must be claude-code or pi (the implementer writes files; codex cannot)`);
+  for (const key of ["model", "effort"]) need(fixSection[key] === undefined || (typeof fixSection[key] === "string" && /^[A-Za-z0-9._:\/-]{1,80}$/.test(fixSection[key] as string)), `${where}fix.${key} must be a model or effort name`);
+  const checks: Profile["fix"]["checks"] = [];
+  if (fixSection.checks !== undefined) {
+    need(Array.isArray(fixSection.checks) && fixSection.checks.length <= 4, `${where}fix.checks must list at most 4 checks`);
+    for (const [i, raw] of (fixSection.checks as unknown[]).entries()) {
+      const at = `${where}fix.checks[${i}]`;
+      need(isObject(raw), `${at} must be { "id", "argv" }`);
+      for (const key of Object.keys(raw)) need(["id", "argv", "timeoutMs"].includes(key), `${at}.${key} is not a setting (settings: id, argv, timeoutMs)`);
+      need(typeof raw.id === "string" && /^[a-z0-9-]{1,30}$/.test(raw.id) && !checks.some((c) => c.id === raw.id), `${at}.id must be a unique lowercase name of up to 30 characters`);
+      need(Array.isArray(raw.argv) && raw.argv.length >= 1 && raw.argv.length <= 20 && raw.argv.every((a) => typeof a === "string" && a.length >= 1 && a.length <= 300 && !/[\0\r\n]/.test(a)) && !(raw.argv[0] as string).startsWith("-"), `${at}.argv must be a program and up to 19 arguments`);
+      checks.push({ id: raw.id as string, argv: raw.argv as string[], timeoutMs: integer(`${at}.timeoutMs`, raw.timeoutMs, 900_000, 10_000, 3_600_000) });
+    }
+  }
+  need(fixSection.enabled !== true || checks.length > 0, `${where}fix.checks must name at least one check when fix.enabled: the graph proves a fix with them`);
   const report = section(graph, where, "report", ["publish", "repo", "branch", "keep", "pagesBaseUrl"]);
   need(report.publish === undefined || typeof report.publish === "boolean", `${where}report.publish must be true or false`);
   need(report.repo === undefined || (typeof report.repo === "string" && PROJECT.test(report.repo)), `${where}report.repo must be the pages repository as owner/name`);
@@ -201,6 +231,19 @@ export function parseProfile(config: unknown): Profile {
     cluster: { crossPullThreshold: integer(`${where}cluster.crossPullThreshold`, cluster.crossPullThreshold, 3, 2, 50), similarity: (cluster.similarity as number | undefined) ?? 0.85 },
     ledger: { retainDays },
     covered: { maxPulls: integer(`${where}covered.maxPulls`, covered.maxPulls, 100, 1, 300), maxPullReads: integer(`${where}covered.maxPullReads`, covered.maxPullReads, 20, 0, 100), staleDays: integer(`${where}covered.staleDays`, covered.staleDays, 7, 1, 90), cooldownDays: integer(`${where}fix.cooldownDays`, fixSection.cooldownDays, 7, 1, 90) },
+    fix: {
+      enabled: fixSection.enabled === true,
+      maxPerDay: integer(`${where}fix.maxPerDay`, fixSection.maxPerDay, 1, 1, 10),
+      maxInFlight: integer(`${where}fix.maxInFlight`, fixSection.maxInFlight, 1, 1, 5),
+      maxOpenPulls: integer(`${where}fix.maxOpenPulls`, fixSection.maxOpenPulls, 2, 1, 20),
+      cooldownDays: integer(`${where}fix.cooldownDays`, fixSection.cooldownDays, 7, 1, 90),
+      flakyReproRuns: integer(`${where}fix.flakyReproRuns`, fixSection.flakyReproRuns, 20, 1, 200),
+      checks,
+      harness: (fixSection.harness as string | undefined) ?? "claude-code",
+      model: (fixSection.model as string | undefined) ?? null,
+      effort: (fixSection.effort as string | undefined) ?? null,
+      timeoutMs: fixSection.timeoutMs === undefined ? null : integer(`${where}fix.timeoutMs`, fixSection.timeoutMs, 1_800_000, 60_000, 7_200_000),
+    },
     analyze: {
       enabled: analyze.enabled === true,
       minFailures: integer(`${where}analyze.minFailures`, analyze.minFailures, 3, 1, 1000),

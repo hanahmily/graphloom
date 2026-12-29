@@ -219,3 +219,6 @@ function verdictOf(profile: Profile, w: Window, e: Established, open: Listing | 
 }
 
 export const coverageLine = (v: CoverageVerdict): string => `${v.fingerprint}: ${v.verdict}${v.pull !== undefined ? ` #${v.pull}` : ""} (${v.why})${v.stale !== undefined ? `; stale: ${v.stale}` : ""}`;
+
+/** The open pull requests on this graph's branches, from the open listing the coverage check read. */
+export const openFixPulls = (profile: Profile, evidence: readonly EvidenceRecord[]): number => (listingOf(evidence, "open", profile.covered.maxPulls)?.pulls ?? []).filter((p) => p.headRef.startsWith(BRANCH_PREFIX)).length;

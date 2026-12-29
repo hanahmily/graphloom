@@ -1,6 +1,6 @@
 {
   "name": "@graphloom/plugin-ci-failure-scan",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Hourly scan of CI failures: one window of failed runs, the failing piece of each log, clusters by fingerprint, one summary; deterministic, no model, no GitHub write",
   "license": "Apache-2.0",
   "type": "module",
