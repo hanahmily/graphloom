@@ -40,6 +40,10 @@ export interface SimulateOptions {
   agent?: (job: JobSpec) => { output: unknown } | { fail: string };
   /** The repository at the base head the citation check reads: file path to its lines. */
   repo?: Record<string, string[]>;
+  /** The fix's status command output (changed files), the exit of each check at the base and with the change. */
+  fixStatus?: string;
+  baseExit?: number;
+  checkExit?: number;
   jobs?: number;
   maxSteps?: number;
   capture?: RunView[];
@@ -109,7 +113,15 @@ export function simulate(options: SimulateOptions): Simulated {
       return;
     }
     if (command.id === COMMAND.ledgerRead) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: options.world.ledger ?? "ledger absent\nend\n", argv: command.argv }));
-    else if (command.id.startsWith("claim-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `claimed ${"d".repeat(40)}\n`, argv: command.argv }));
+    else if (command.id.startsWith("fixclaim-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `claimed ${"e".repeat(40)}\n`, argv: command.argv }));
+    else if (command.id === "fix-status") evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: options.fixStatus ?? "A\tseries/merge_test.go\nM\tseries/merge.go\n", argv: command.argv }));
+    else if (command.id === "fix-diff") evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: "diff whole 90\ndiff --git a/series/merge.go b/series/merge.go\n-\treturn len(a) + len(b) + 1\n+\treturn len(a) + len(b)\n", argv: command.argv }));
+    else if (command.id.startsWith("base-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `  FAIL TestMergeSeries\nbase ${command.id.slice(5)} ${options.baseExit ?? 1}\n`, argv: command.argv }));
+    else if (command.id.startsWith("check-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `  ok\ncheck ${command.id.slice(6)} ${options.checkExit ?? 0}\n`, argv: command.argv }));
+    else if (command.id === "deliver-branch") {
+      const text = `branch ${command.argv[4]} ${"f".repeat(40)}\n${command.argv[6] ?? ""}\n`;
+      evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: text.split("\n")[0]!, report: text, argv: command.argv }));
+    } else if (command.id.startsWith("claim-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `claimed ${"d".repeat(40)}\n`, argv: command.argv }));
     else if (command.id.startsWith("cite-")) {
       const lines = command.argv.slice(4).map((spec) => {
         const at = spec.lastIndexOf(":");

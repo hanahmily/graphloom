@@ -284,7 +284,7 @@ describe("the shipped plugins as implicit chains", () => {
   const declared: Record<string, string[]> = {
     "issue-fix": ["triage", "fix", "review", "integrate", "arbitrate"],
     "hub-janitor": ["housekeeping"],
-    "ci-failure-scan": ["scan", "extract", "cluster", "summarize", "analyze", "covered"],
+    "ci-failure-scan": ["scan", "extract", "cluster", "summarize", "analyze", "covered", "fix", "review", "deliver"],
     "pr-review": ["fetch", "report", "review", "draft", "publish"],
     "pr-intake-review": ["fetch", "report", "answers", "publish"],
     "pr-maintain": ["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "rereview", "reapprove", "triage", "hold"],

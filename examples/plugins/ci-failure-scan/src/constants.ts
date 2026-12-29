@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "ci-failure-scan";
-export const GRAPH_VERSION = "0.4.0";
+export const GRAPH_VERSION = "0.5.0";
 export const PRIVATE_STATE_SCHEMA = "ci-failure-scan-private-v1";
 
 /** The nodes, in order: scan -> extract -> cluster -> summarize (docs/design-ci-failure-graph.md §3.1). Scan and Summarize are terminal. */
@@ -14,7 +14,10 @@ export const CLUSTER_STAGE = "cluster";
 export const SUMMARIZE_STAGE = "summarize";
 export const ANALYZE_STAGE = "analyze";
 export const COVERED_STAGE = "covered";
-export const STAGE_ORDER = [SCAN_STAGE, EXTRACT_STAGE, CLUSTER_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE, COVERED_STAGE] as const;
+export const FIX_STAGE = "fix";
+export const REVIEW_STAGE = "review";
+export const DELIVER_STAGE = "deliver";
+export const STAGE_ORDER = [SCAN_STAGE, EXTRACT_STAGE, CLUSTER_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE, COVERED_STAGE, FIX_STAGE, REVIEW_STAGE, DELIVER_STAGE] as const;
 
 export const REQUIREMENT_WINDOW = "window-listed";
 export const REQUIREMENT_EXCERPTS = "excerpts-recorded";
@@ -22,6 +25,9 @@ export const REQUIREMENT_CLUSTERS = "clusters-recorded";
 export const REQUIREMENT_SUMMARY = "summary-recorded";
 export const REQUIREMENT_ROOT_CAUSE = "root-cause-evidenced";
 export const REQUIREMENT_COVERAGE = "coverage-recorded";
+export const REQUIREMENT_FIX = "fix-verified";
+export const REQUIREMENT_REVIEW = "review-converged";
+export const REQUIREMENT_DELIVERY = "delivery-whole";
 
 /** `StopSpec.outcome` labels: `quiet` ends the run at Scan with no failure, `scanned` ends it at Summarize. */
 export const QUIET_OUTCOME = "quiet";
@@ -30,6 +36,12 @@ export const SCANNED_OUTCOME = "scanned";
 export const ANALYZED_OUTCOME = "analyzed";
 /** Every cause Analyze established is already being fixed, fixed on the base, or too unsure to act on: nothing to fix. */
 export const COVERED_OUTCOME = "covered";
+/** Fix could not make a verified change (no reproduction, a failing check, a protected path, a review that asked for changes). */
+export const UNFIXED_OUTCOME = "unfixed";
+/** A verified, reviewed fix is a local branch with its commit and pull request text, nothing pushed. */
+export const PROPOSED_OUTCOME = "proposed";
+export const FIX_CONTRACT = "ci-fix-v1";
+export const REVIEW_CONTRACT = "ci-fix-review-v1";
 
 /** The read-only agent that analyses a cluster group, and the result contract it answers with (design §3.5). */
 export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", version: "1" };
@@ -55,6 +67,7 @@ export const LEDGER_REF = "refs/graphloom/ci-failures";
 export const COMMAND = { ledgerRead: "ledger-read", ledgerWrite: "ledger-write", summaryRecord: "summary-record" } as const;
 /** The ids of Analyze's commands for the cluster `fp`: the claim in the ledger and the check of the citations in the repository. */
 export const claimCommandId = (fp: string): string => `claim-${fp}`;
+export const fixClaimCommandId = (fp: string): string => `fixclaim-${fp}`;
 export const citeCommandId = (fp: string): string => `cite-${fp}`;
 /** `ledger-write` exits with this code when the compare-and-swap lost three races. */
 export const LEDGER_MOVED = 75;
