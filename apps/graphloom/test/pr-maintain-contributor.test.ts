@@ -545,6 +545,21 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(comments(first.github).filter((c) => c.body.includes("graphloom-triage-hold"))).toHaveLength(1);
   }, 240_000);
 
+  it("a behind head with no update due is routed when CI is green; red, it is left alone, with no label and no comment (#579)", async () => {
+    const approvedScope = { route: ROUTE, maintain: { update: { scope: "approved" } } };
+    const green = await run("prc-route-behind", { ...approvedScope, pull: { ...greenCi, mergeState: "BEHIND" } });
+    expect(green.report, `${green.report.stopReason}: ${green.report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(green.report.outcome).toMatchObject({ label: "routed" });
+    expect(stageOf(green.github)).toEqual(["gl:code-review"]);
+    // The branch is not updated: the review pins the head it was asked for.
+    expect(pr(green.github).headSha).toBe(HEAD);
+    const red = await run("prc-route-behind-red", { ...approvedScope, pull: { ...greenCi, mergeState: "BEHIND", checkSuites: [{ status: "completed", conclusion: "failure" }] } });
+    expect(red.report.outcome).toMatchObject({ label: "route-waiting" });
+    expect(red.report.blocker).toContain("the failure may come from the old base");
+    expect(stageOf(red.github)).toEqual([]);
+    expect(comments(red.github)).toEqual([]);
+  }, 240_000);
+
   it("documents-only is not routed and gets no label, without reading CI", async () => {
     const { report, github } = await run("prc-route-docs", { route: ROUTE, files: ["docs/design/x.md"], pull: { labels: [] } });
     expect(report.outcome).toMatchObject({ label: "route-waiting" });
@@ -605,6 +620,14 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
       expect(writes(github).filter((r) => r.method === "PUT" && r.path.endsWith("/issues/7/labels"))).toHaveLength(1);
     }, 120_000);
 
+    it("a behind head advances too under update.scope approved (#579)", async () => {
+      const { report, github } = await run("prc-advance-behind", { ...base, pull: { ...greenCi, mergeState: "BEHIND" }, maintain: { update: { scope: "approved" } }, reviews: clean("intake"), route: { enabled: true, ...adv() } });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "advanced" });
+      expect(stageOf(github)).toEqual(["gl:code-review"]);
+      expect(pr(github).headSha).toBe(HEAD);
+    }, 120_000);
+
     it("a clean code review adds gl:review-passed and nothing approves", async () => {
       const { report, github } = await run("prc-advance-code", { ...base, reviews: clean("code"), route: adv() });
       expect(report.outcome).toMatchObject({ label: "advanced" });
@@ -663,6 +686,14 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
       expect(String((agentJobs[0] as { prompt?: unknown; assignment?: unknown }).prompt ?? JSON.stringify(agentJobs[0]))).toContain("Fixed: Query copies now.");
       const state = await loadRunState(report.stateDir);
       expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "rereview"]);
+    }, 120_000);
+
+    it("a behind head is re-reviewed too under update.scope approved (#579)", async () => {
+      const { report, github } = await run("prc-rereview-behind", { ...base, pull: { ...greenCi, mergeState: "BEHIND" }, maintain: { update: { scope: "approved" } }, route: { enabled: true, ...reReview() }, classifier: answer("answered") });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "re-review-requested" });
+      expect(stageOf(github)).toEqual(["gl:code-review"]);
+      expect(pr(github).headSha).toBe(HEAD);
     }, 120_000);
 
     it("an item not addressed writes nothing and says which; a dry run writes nothing; a run that is not a re-review check is unchanged", async () => {
@@ -1042,21 +1073,23 @@ describe("pr-maintain's contributor loop: every shape of run decides only nodes 
     "blocked, behind on a later read": { mergeState: "BLOCKED", mergeable: "MERGEABLE" as const, mergeStateLater: { afterReads: 1, state: "BEHIND" } },
   };
   // `pipeline` (docs/design-pr-maintain.md §17): the review pipeline's options all on (intakeFirst, advance, re-review, ci.approveBeforeReview); only with Route on, where they act.
-  type Shape = [approved: boolean, state: keyof typeof states, scope: "default" | "all", route: boolean, kind: "code" | "docs", waiting: boolean, pipeline: boolean];
+  type Shape = [approved: boolean, state: keyof typeof states, scope: "default" | "all", route: boolean, kind: "code" | "docs", waiting: boolean, pipeline: boolean, ci: "green" | "red"];
   const shapes: Shape[] = [];
   const names = Object.keys(states) as Array<keyof typeof states>;
   for (const approved of [false, true]) for (const state of names) for (const scope of ["default", "all"] as const) for (const route of [false, true]) {
     // A code change with runs waiting for approval or none (the #1564 path ends in Route only when nothing waits); a documents-only one needs no runs.
     for (const pipeline of route ? [false, true] : [false]) {
-      for (const waiting of [false, true]) shapes.push([approved, state, scope, route, "code", waiting, pipeline]);
-      if (state !== "conflicting") shapes.push([approved, state, scope, route, "docs", false, pipeline]);
+      for (const waiting of [false, true]) shapes.push([approved, state, scope, route, "code", waiting, pipeline, "green"]);
+      if (state !== "conflicting") shapes.push([approved, state, scope, route, "docs", false, pipeline, "green"]);
+      // Red CI on a head with no branch work due, up to date or behind its base (#579).
+      if (route && state !== "conflicting" && scope === "default") shapes.push([approved, state, scope, route, "code", false, pipeline, "red"]);
     }
   }
 
-  it.each(shapes)("approved %s, %s, update.scope %s, route %s, %s change, runs waiting %s, pipeline %s: succeeds on declared edges", async (approved, state, scope, route, kind, waiting, pipeline) => {
+  it.each(shapes)("approved %s, %s, update.scope %s, route %s, %s change, runs waiting %s, pipeline %s, CI %s: succeeds on declared edges", async (approved, state, scope, route, kind, waiting, pipeline, ci) => {
     // A run id is at most 64 characters: the shape's index names the run.
-    const id = `prc-sweep-${shapes.findIndex((x) => x[0] === approved && x[1] === state && x[2] === scope && x[3] === route && x[4] === kind && x[5] === waiting && x[6] === pipeline)}`;
-    const { report } = await run(id, {
+    const id = `prc-sweep-${shapes.findIndex((x) => x[0] === approved && x[1] === state && x[2] === scope && x[3] === route && x[4] === kind && x[5] === waiting && x[6] === pipeline && x[7] === ci)}`;
+    const { report, github } = await run(id, {
       ...trusted,
       ...(pipeline ? { ci: { ...trusted.ci, approveBeforeReview: true } } : {}),
       ...(approved ? { reviews: approvedBy } : {}),
@@ -1064,12 +1097,18 @@ describe("pr-maintain's contributor loop: every shape of run decides only nodes 
       ...(scope === "all" ? { maintain: { update: { scope: "all" } } } : {}),
       files: kind === "docs" ? ["docs/design/x.md"] : ["server/widget.go"],
       workflowRuns: waiting ? [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }] : [],
-      pull: { labels: kind === "docs" ? ["documentation"] : ["bug"], milestone: 1, ...structuredClone(states[state]), updateRuns: [{ id: 601, name: "CI", path: CI_WORKFLOW }], checkSuites: [{ status: "completed", conclusion: "success" }], commitStatuses: [{ context: "ci/legacy", state: "success" }] },
+      pull: { labels: kind === "docs" ? ["documentation"] : ["bug"], milestone: 1, ...structuredClone(states[state]), updateRuns: [{ id: 601, name: "CI", path: CI_WORKFLOW }], checkSuites: [{ status: "completed", conclusion: ci === "green" ? "success" : "failure" }], commitStatuses: [{ context: "ci/legacy", state: "success" }] },
     });
     expect(`${report.stopReason ?? ""} ${report.blocker ?? ""}`).not.toMatch(/undeclared edge|no route of declared edges/);
     expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
     const st = await loadRunState(report.stateDir);
     expect(forwardRefusalsOf(st)).toEqual([]);
+    // Where a code change ends in Route (no conflict, no update due, no run waiting), its label is its review's when CI is green, behind or
+    // not (#579); red CI is the author's only on a head that is not behind.
+    if (route && kind === "code" && !waiting && state !== "conflicting" && !(state === "behind" && scope === "all")) {
+      const stage = (pr(github).labels ?? []).filter((l) => l.startsWith("gl:"));
+      expect(stage).toEqual(ci === "green" ? [pipeline ? "gl:intake-review" : "gl:code-review"] : state === "blocked" ? ["gl:awaiting-author"] : []);
+    }
   }, 180_000);
 });
 

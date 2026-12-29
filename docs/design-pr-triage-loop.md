@@ -428,7 +428,8 @@ writes only `gl:` stage labels and hold comments. Its nodes are Inspect and Rout
 
 The hook lists a pull request when **all** hold, each from GitHub:
 
-1. its branch is current (`mergeable_state` is neither `behind` nor `dirty`);
+1. its branch is current (`mergeable_state` is neither `behind` nor `dirty`), or it is behind
+   with no update due and its CI is green (pr-maintain 0.22.0, [§15](design-pr-maintain.md#151-where-it-runs));
 2. no workflow run for the head waits for approval;
 3. CI for the head is **settled** ([§5.2](#52-when-ci-is-settled)), or the pull request is
    documents-only (which needs no CI);
