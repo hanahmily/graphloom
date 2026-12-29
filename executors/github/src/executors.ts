@@ -3112,7 +3112,8 @@ async function runWrite(
   try {
     out = await write();
   } catch (err) {
-    out = failure(operation, err);
+    // GitHub refused the request (a 4xx or a rate limit): nothing was written, a definite failure a graph may take back.
+    out = refusedByGitHub(err) ? definite(failure(operation, err)) : failure(operation, err);
   }
   if (!out.evidence) return out;
   return {
