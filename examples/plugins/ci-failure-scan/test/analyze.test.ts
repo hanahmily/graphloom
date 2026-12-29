@@ -42,6 +42,7 @@ describe("the analyze profile", () => {
     expect(() => parseProfile(on({ horizonDays: 30 }))).toThrow(/retainDays/);
     expect(() => parseProfile(on({ harness: "gpt" }))).toThrow(/harness/);
     expect(() => parseProfile(on({ colour: 1 }))).toThrow(/colour/);
+    expect(() => parseProfile(on({ maxPerDay: 20, cooldownDays: 7 }))).toThrow(/100/);
     // A scan-only profile with a short retention is still valid: the horizon binds only when Analyze is on.
     expect(parseProfile(sampleConfig({ ledger: { retainDays: 7 } })).analyze.enabled).toBe(false);
     expect(parseProfile(on({ horizonDays: 30, harness: "codex" }) && sampleConfig({ ledger: { retainDays: 30 }, analyze: { enabled: true, horizonDays: 30, harness: "codex" } })).analyze.harness).toBe("codex");
@@ -121,6 +122,15 @@ describe("the analysis of a cluster that recurs", () => {
     expect(pi.jobs.find((j) => j.kind === "agent")!.input).toMatchObject({ harness: "pi", harnessOptions: { modelId: "kimi-k2" } });
     const cc = run({ config: on({ model: "haiku", effort: "low" }) });
     expect(cc.jobs.find((j) => j.kind === "agent")!.input).toMatchObject({ harness: "claude-code", harnessOptions: { model: "haiku", effort: "low" } });
+  });
+
+  it("checks a quote against the whole line, and the check's report file carries it", () => {
+    const long = `\treturn ${"x".repeat(500)} + marker`;
+    const cited = answer({ claims: [{ statement: "x", citations: [{ source: "repo", fingerprint: "", path: "series/merge.go", line: 3, quote: "+ marker" }] }] });
+    const r = run({ repo: { "series/merge.go": ["a", "b", long] }, agent: () => ({ output: cited }) });
+    expect(stopOf(r).blocker).toContain(`${FP}: established`);
+    const out = spawnSync("sh", ["-c", "cd /tmp && GRAPHLOOM_REPORT_FILE=/dev/null sh -c \"$0\" cite 'no/such.go:1'", (r.jobs.find((j) => (j.input as { commands?: unknown[] }).commands !== undefined && String((j.input as { commands: Array<{ id: string }> }).commands[0]!.id).startsWith("cite-"))!.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv[2]!], { encoding: "utf8" });
+    expect(out.stdout).toContain("cite no/such.go:1 nofile");
   });
 
   it("keeps an unknown answer unknown and a likely one likely when its citations hold", () => {

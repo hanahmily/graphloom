@@ -192,6 +192,7 @@ export function givenFor(profile: Profile, w: Window, candidate: Candidate, clus
 
 const PATH = /^[A-Za-z0-9_@+.][A-Za-z0-9_./@+-]{0,198}$/;
 const MAX_CITE_SPECS = 12;
+const MAX_QUOTE = 400;
 export const repoSpec = (c: Citation): string => `${c.path}:${c.line}`;
 const validRepoCitation = (c: Citation): boolean => PATH.test(c.path) && !c.path.split("/").includes("..") && Number.isInteger(c.line) && c.line >= 1 && c.line <= 1_000_000;
 
@@ -233,6 +234,7 @@ export function judge(r: RootCause, given: Pick<Given, "texts" | "fingerprints">
     if (claim.citations.length === 0) problems.push(`${where} has no citation`);
     for (const c of claim.citations) {
       if (c.quote.trim().length < 3) problems.push(`${where}: a citation quotes nothing`);
+      else if (c.quote.length > MAX_QUOTE) problems.push(`${where}: a quote is longer than ${MAX_QUOTE} characters`);
       else if (c.source === "excerpt") {
         const text = given.texts.get(c.fingerprint);
         if (text === undefined) problems.push(`${where}: it cites an excerpt of ${c.fingerprint}, which it was not given`);
@@ -370,12 +372,17 @@ export function candidateStates(
 
 /** The command that checks the repository citations: for each `path:line`, the line at the base head. Read-only. */
 export const CITE_SCRIPT = String.raw`set -u
+body() {
 for spec in "$@"; do
 path="${"$"}{spec%:*}"; line="${"$"}{spec##*:}"
 if ! text=$(git show "HEAD:$path" 2>/dev/null); then printf 'cite %s nofile\n' "$spec"; continue; fi
 l=$(printf '%s\n' "$text" | sed -n "${"$"}{line}p" | tr -d '\r' | cut -c1-300)
 if [ -z "$l" ]; then printf 'cite %s noline\n' "$spec"; else printf 'cite %s ok %s\n' "$spec" "$l"; fi
-done`;
+done
+}
+out=$(body "$@")
+printf '%s\n' "$out" > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
+printf '%s\n' "$out"`;
 
 export const citeCommand = (fp: string, specs: readonly string[]): { id: string; argv: string[]; timeoutMs: number } => ({ id: citeCommandId(fp), argv: ["sh", "-c", CITE_SCRIPT, citeCommandId(fp), ...specs], timeoutMs: 60_000 });
 

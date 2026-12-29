@@ -168,6 +168,7 @@ export function parseProfile(config: unknown): Profile {
   const horizonDays = integer(`${where}analyze.horizonDays`, analyze.horizonDays, 14, 1, 90);
   const retainDays = integer(`${where}ledger.retainDays`, ledger.retainDays, 14, 1, 90);
   need(analyze.enabled !== true || horizonDays <= retainDays, `${where}analyze.horizonDays (${horizonDays}) is more than ledger.retainDays (${retainDays}): the ledger keeps no longer history than that`);
+  need(integer(`${where}analyze.maxPerDay`, analyze.maxPerDay, 3, 1, 20) * integer(`${where}analyze.cooldownDays`, analyze.cooldownDays, 7, 1, 90) <= 100, `${where}analyze.maxPerDay times analyze.cooldownDays is more than 100: the ledger read prints at most 100 active claims`);
   const report = section(graph, where, "report", ["publish", "repo", "branch", "keep", "pagesBaseUrl"]);
   need(report.publish === undefined || typeof report.publish === "boolean", `${where}report.publish must be true or false`);
   need(report.repo === undefined || (typeof report.repo === "string" && PROJECT.test(report.repo)), `${where}report.repo must be the pages repository as owner/name`);
