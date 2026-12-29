@@ -156,8 +156,8 @@ it:
   `includeAuthor: true` (with `holds: "label"`, 0.5.1) lists `author`'s own pull
   requests like everybody else's: the maintainer's pull requests get the same labels,
   milestone, changelog merge and approval, and a conflict outside the changelog holds
-  rather than starting a resolver. To keep those pull requests out of the review
-  pipeline and nothing else, set `route.includeAuthor: false` (§15.8):
+  rather than starting a resolver. To keep those pull requests out of intake and
+  code review and nothing else, set `route.includeAuthor: false` (§15.8):
   `"loop": { "author": "<login>", "includeAuthor": true }` with
   `"route": { "enabled": true, "includeAuthor": false }`.
 - The pull requests are in the issue-fix profile's `project` (`owner/name`).
@@ -1078,7 +1078,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
-| 0.21.0 (built) | `route.includeAuthor` (§15.8, default `true`): `false` keeps `loop.author`'s own pull requests out of routing, advance, re-review and CI triage, in the loop hook and in the nodes; updates, labels, CI approval, Re-approval and Merge are unchanged for them |
+| 0.21.0 (built) | `route.includeAuthor` (§15.8, default `true`): `false` keeps `loop.author`'s own pull requests out of routing, advance and re-review, in the loop hook and in the nodes; CI triage, updates, labels, CI approval, Re-approval and Merge still apply to them |
 | 0.20.0 (built) | `route.unknownKind` (§15.7): `wait` (default), `lean` (route on Describe's recorded classifier lean, else as a feature) or `feature`; the outcome text names the guess; no kind label is written |
 | 0.17.0 (built) | The review pipeline (§17): `ci.approveBeforeReview` (CI approved before any review, §17.3), `route.intakeFirst` (every kind to `gl:intake-review`), `route.advance` (a clean review of the head advances to `gl:code-review`, then `gl:review-passed`, §17.2), the round cap per stage with `route.reReview.maxIntakeReviews` and a hold comment (§17.4), and Re-review asking again for the stage that raised the items. Everything off by default |
 | 0.16.3 (built) | Carries the review kit change of pr-review 1.8.0 (the review loops' candidates name a group); pr-maintain's own loop sets none: it is a writer and waits for no review ([triage loop §6.3](design-pr-triage-loop.md#63-several-loops-on-one-pull-request)). Nothing in the graph changed |
@@ -1550,7 +1550,7 @@ maintainer decides.
 ### 15.8 The maintainer's own pull requests (decided 2026-12-29, built in 0.21.0)
 
 `loop.includeAuthor` is one switch for everything pr-maintain does. A repository that wants every contributor's pull
-request in the review pipeline, and the maintainer's own out of it but otherwise kept up like the others, sets
+request in intake and code review, and the maintainer's own out of them but otherwise kept up like the others, sets
 `route.includeAuthor` (boolean, default `true`):
 
 ```json
@@ -1562,16 +1562,20 @@ request in the review pipeline, and the maintainer's own out of it but otherwise
 ```
 
 With `false`, a pull request opened by `loop.author` (compared without case; an unknown author counts as a
-contributor's) is never routed (no stage label, no red-CI hold or comment, dry run or live), advanced, re-reviewed, held
-at the round cap (§17.4) or sent to CI triage (§18). The rule holds in both places:
+contributor's) is never routed (no stage label, no red-CI hold or comment, dry run or live), advanced, re-reviewed or
+held at the round cap (§17.4). CI triage (§18) is not part of that: a flaky or environment failure of its CI is rerun
+as a contributor's is.
 
-- the loop hook lists no routing, advance, re-review or CI-triage subject for it. Its other reasons (behind, conflicting,
-  merge-ready, runs awaiting approval, a missing kind label or milestone, re-approval) are listed under the same keys as
-  without Route, and when none is due it is skipped, naming the setting;
-- a run started for one of those reasons still reaches Route or Re-review, which end at once, writing nothing
-  (`route-waiting`, or `re-review-waiting` for a re-review check), and CI triage goes straight on to Route. A dismissed
-  approval, Describe's labels and milestone, Update, the changelog merge, CI approval, Re-approval and Merge are
-  unchanged.
+- The loop hook lists no routing, advance or re-review subject for it, green or documents-only ones included. With
+  `ci.triage.enabled`, a red one is listed for triage under the conditions a contributor's red one is listed for Route
+  (`…@<head12>-route-red-triage-<suite stamp>`), ending `-live`, or `-dry` with `ci.triage.dryRun`: triage does not read
+  `route.dryRun`, so neither does this key. Its other reasons (behind, conflicting, merge-ready, runs awaiting approval, a
+  missing kind label or milestone, re-approval) are listed under the same keys as without Route, and when none is due it
+  is skipped, naming the setting.
+- In a run, Triage works as for a contributor (`ci-rerun`, `ci-triage-dry-run`). Where it goes on to Route (the failure
+  is the pull request's own, or a cap is used up), Route ends at once, writing nothing (`route-waiting`); so does
+  Re-review (`re-review-waiting`). A dismissed approval, Describe's labels and milestone, Update, the changelog merge, CI
+  approval, Re-approval and Merge are unchanged.
 
 A pull request that already carries a stage label keeps it: the setting removes nothing.
 

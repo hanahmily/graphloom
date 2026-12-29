@@ -87,7 +87,7 @@ export interface MaintainSection {
    * contributor loop only: absent or `enabled` false, the graph never routes. `dryRun` reads and decides and records
    * "would move it to ..." without writing a label or a comment.
    */
-  route?: { enabled: boolean; dryRun: boolean; /** 0.17.0 (§17): a fix goes to `gl:intake-review` first too. */ intakeFirst?: boolean; /** 0.17.0 (§17.2): a clean review of the head advances the pull request to the next stage. */ advance?: AdvanceConfig; reReview?: ReReviewConfig; /** 0.20.0 (§15.7): what Route does with a pull request Describe left without a kind label. */ unknownKind?: UnknownKind; /** 0.21.0 (§15.8): false keeps `loop.author`'s own pull requests out of the review pipeline (absent: true). */ includeAuthor?: boolean };
+  route?: { enabled: boolean; dryRun: boolean; /** 0.17.0 (§17): a fix goes to `gl:intake-review` first too. */ intakeFirst?: boolean; /** 0.17.0 (§17.2): a clean review of the head advances the pull request to the next stage. */ advance?: AdvanceConfig; reReview?: ReReviewConfig; /** 0.20.0 (§15.7): what Route does with a pull request Describe left without a kind label. */ unknownKind?: UnknownKind; /** 0.21.0 (§15.8): false keeps `loop.author`'s own pull requests out of intake and code review, not out of CI triage (absent: true). */ includeAuthor?: boolean };
 }
 
 /** `ci.triage` (§18): off unless `enabled`; `dryRun` classifies and records "would rerun" without writing; at most `maxRerunsPerDay` reruns per pull request per 24 hours. */
@@ -349,7 +349,7 @@ function routing(s: Record<string, unknown>, out: MaintainSection): void {
   need(isObject(s.route), `${where("route")} must be { "enabled": true } (or { "enabled": true, "dryRun": true } to decide without writing)`);
   const r = s.route as Record<string, unknown>;
   onlyKeys(r, where("route"), ["enabled", "dryRun", "reReview", "intakeFirst", "advance", "unknownKind", "includeAuthor"]);
-  need(r.includeAuthor === undefined || typeof r.includeAuthor === "boolean", `${where("route.includeAuthor")} must be true or false (false: loop.author's own pull requests are never routed, advanced, re-reviewed or sent to CI triage)`);
+  need(r.includeAuthor === undefined || typeof r.includeAuthor === "boolean", `${where("route.includeAuthor")} must be true or false (false: loop.author's own pull requests are never routed, advanced or re-reviewed; CI triage still applies)`);
   need(r.unknownKind === undefined || r.unknownKind === "wait" || r.unknownKind === "lean" || r.unknownKind === "feature", `${where("route.unknownKind")} must be "wait" (the default: a pull request without a kind label waits), "lean" (route on the classifier's recorded lean, else as a feature) or "feature"`);
   need(r.intakeFirst === undefined || typeof r.intakeFirst === "boolean", `${where("route.intakeFirst")} must be true or false (true: a fix goes to gl:intake-review first, like a feature)`);
   need(r.enabled === undefined || typeof r.enabled === "boolean", `${where("route.enabled")} must be true or false (false, the default: the graph never routes)`);
@@ -418,7 +418,7 @@ const CLASSIFY_HARNESSES = ["claude-code", "codex", "pi"];
 const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
 
 /**
- * Whether a pull request is kept out of the review pipeline (§15.8): `route.includeAuthor` is false and `loop.author` opened it
+ * Whether a pull request is kept out of intake and code review (§15.8; CI triage still applies): `route.includeAuthor` is false and `loop.author` opened it
  * (compared without case). An unknown author counts as a contributor, as in the loop. The loop hook and the nodes share it.
  */
 export function keptFromPipeline(maintain: MaintainSection, author: string | null): boolean {
@@ -426,7 +426,7 @@ export function keptFromPipeline(maintain: MaintainSection, author: string | nul
 }
 
 /** The reason a kept pull request's run or listing gives. */
-export const KEPT_REASON = "route.includeAuthor is false, so the maintainer's own pull request stays out of the review pipeline";
+export const KEPT_REASON = "route.includeAuthor is false, so the maintainer's own pull request stays out of intake and code review";
 
 /** The kind labels the profile's `routing` names, lower-cased: a pull request carrying one has its kind. */
 /**

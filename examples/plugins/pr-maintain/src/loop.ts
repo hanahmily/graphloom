@@ -310,10 +310,14 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // A documents-only one with branch work due (behind, under `update.scope: "all"`) is not routed: the route key never names the
     // base, so one routing run would stand for every later update; it is listed under the branch-work key instead.
     const stages = labels.filter((l) => (STAGE_LABELS as readonly string[]).includes(l));
-    // route.includeAuthor false (§15.8): no routing, advance, re-review or CI triage subject for the maintainer's own.
+    // route.includeAuthor false (§15.8): no routing, advance or re-review subject for the maintainer's own; a red one is still
+    // listed for CI triage.
     const kept = keptFromPipeline(m, p.author);
-    const routeWork = !kept && m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (p.mergeState !== "behind" && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind || (m.route.unknownKind ?? "wait") !== "wait");
+    const routeShape = m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (p.mergeState !== "behind" && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind || (m.route.unknownKind ?? "wait") !== "wait");
     const routeCi = documentsOnly ? "docs" : p.ciState === "success" ? "ok" : p.ciState === "failure" || p.ciState === "error" ? "red" : undefined;
+    const triage = m.ci?.triage;
+    const keptTriage = kept && routeCi === "red" && triage?.enabled === true;
+    const routeWork = routeShape && (!kept || keptTriage);
     let routeReady = routeWork && routeCi !== undefined;
     // Re-review (§16): a pull request GraphLoom's reviewer commented on at an older head, with nothing else to do but its labels;
     // its reviews and commits are read (a later round) only once CI is green.
@@ -342,7 +346,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
       } else if (reasons.length === 0 && !routeReady) { skip(head, d.skip); continue; }
     }
     if (rr !== undefined && reReviewShape && !reReviewReady && reasons.length === 0 && !routeWork) { skip(head, `re-review check waits for green CI (GitHub's rollup: ${p.ciState ?? "no checks yet"})`); continue; }
-    if (routeReady) reasons.push(documentsOnly ? "documents-only, ready to route to the maintainer" : `CI is ${routeCi === "ok" ? "green" : "red"}: ready to route`);
+    if (routeReady) reasons.push(keptTriage ? "CI is red: ready for CI triage (route.includeAuthor is false, so it is not routed)" : documentsOnly ? "documents-only, ready to route to the maintainer" : `CI is ${routeCi === "ok" ? "green" : "red"}: ready to route`);
     if (reasons.length === 0 && routeWork && routeCi === undefined) { skip(head, `ready to route, waiting for CI (GitHub's rollup: ${p.ciState ?? "no checks yet"})`); continue; }
     if (reasons.length === 0 && m.merge !== undefined && approved && !conflicting && !documentsOnly && !mergeReady) {
       skip(head, `approved by ${loop.author}, not merge-ready: GitHub says ${p.mergeState}${p.suitesPassed ? "" : ", and a check suite has not passed"}`);
@@ -356,9 +360,10 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // Routing's own subject names the CI state it saw and whether it writes, so a CI that settles later lists the head again and a dry run never stands for the real routing.
     // With ci.triage on (§18) a red CI's subject also names when the head's check suites last changed, so the same head is listed again once a
     // rerun settles or a workflow that was still going finishes (either updates a suite), and the second failure takes Route's red path; a dry run's subject never stands for the live one.
-    const triage = m.ci?.triage;
+    // One kept out of Route (§15.8) is listed for triage alone, so only ci.triage.dryRun says whether its subject writes.
     const triageSig = routeCi === "red" && triage?.enabled === true && p.suiteStamp !== null ? `-triage-${p.suiteStamp}${triage.dryRun ? "-dry" : ""}` : "";
-    const routeKey = `${head}-route-${routeCi}${triageSig}${m.route?.dryRun === true ? "" : "-live"}`;
+    const live = keptTriage ? triage?.dryRun !== true : m.route?.dryRun !== true;
+    const routeKey = `${head}-route-${routeCi}${keptTriage && triageSig === "" ? "-triage" : ""}${triageSig}${live ? "-live" : ""}`;
     // Branch work paused by a pending review is its own subject: the run ends without the work, and the work is still due once the label is gone.
     const pausedConflict = conflicting && pending !== undefined;
     const key = routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}${pausedConflict ? "-review-pending" : ""}` : head;
