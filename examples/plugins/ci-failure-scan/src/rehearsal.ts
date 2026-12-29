@@ -12,6 +12,7 @@
  * `mixed` (infra, timeouts, an expired log, a run that never started), `no-run-twice` (the ledger already holds the window's
  * failed jobs: the scan reads none again, and ends quiet).
  */
+import { isDeepStrictEqual } from "node:util";
 import type { GraphRehearsal, RehearsalScenario } from "@graphloom/sdk";
 import { COMMAND, SCAN_STAGE, SUMMARIZE_STAGE, EXTRACT_STAGE, CLUSTER_STAGE } from "./constants.js";
 import { ProfileError, parseProfile } from "./profile.js";
@@ -60,8 +61,9 @@ export function rehearsalFor(config: unknown): GraphRehearsal {
 
 export const rehearsal = (config: unknown): GraphRehearsal | undefined => {
   try {
-    parseProfile(config);
-    // The sample worlds are written for the sample profile's workflows; a profile that names others rehearses against the sample's.
+    // The sample worlds answer the sample profile's workflows and bounds: a rehearsal of another profile would replay recordings whose
+    // queries it does not ask, so the plugin offers none (the shipped example profile rehearses).
+    if (!isDeepStrictEqual(parseProfile(config), parseProfile(sampleConfig()))) return undefined;
     return rehearsalFor(sampleConfig());
   } catch (err) {
     if (err instanceof ProfileError) return undefined;

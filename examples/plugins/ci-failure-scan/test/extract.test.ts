@@ -115,6 +115,15 @@ describe("the scrubber", () => {
     expect(scrubText("2026-12-28T14:00:00.000Z SECRET_TOKEN=abc")).toBe("2026-12-28T14:00:00.000Z [scrubbed]");
   });
 
+  it("also covers the signals a cluster signature is taken from, not only the excerpt text", () => {
+    // An escape sequence inside a token defeats the executor's token pattern; stripping it for the signal must not rebuild a token.
+    const split = "gh" + "p_" + "A1b2C3d4E5f6\u001b[0m" + "G7h8I9j0K1l2M3n4O5p6Q7r8";
+    const text = `2026-12-28T14:00:00.000Z ##[error]cannot log in with ${split}\n`;
+    const c = classify(failure({ failedStep: "Run lint" }), buildExcerpt(1, viewOf(text), 6000));
+    expect(c.signature).not.toContain("A1b2C3d4E5f6G7h8");
+    expect(c.signature).toContain("[scrubbed]");
+  });
+
   it("is applied to an excerpt even if the executor's own scrub missed a line", () => {
     const e = buildExcerpt(1, viewOf(`${LOGS.goTest()}\n2026-12-28T14:05:00.000Z leaked ${ghp}`), 6000);
     expect(e.text).not.toContain(ghp);

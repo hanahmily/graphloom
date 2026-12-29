@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { rehearsal, rehearsalFor } from "../src/rehearsal.js";
 import { sampleConfig } from "../src/samples.js";
@@ -31,8 +32,12 @@ describe("the rehearsal scenarios", () => {
     for (const s of Object.values(scenarios)) expect(s.results).toEqual({});
   });
 
-  it("is declined for a profile the plugin refuses", () => {
+  it("is offered for the shipped example profile only: a profile the plugin refuses or whose workflows differ has none", () => {
     expect(rehearsal({ project: "x" })).toBeUndefined();
     expect(rehearsal(sampleConfig())).toBeDefined();
+    expect(rehearsal(JSON.parse(readFileSync(new URL("../profiles/example.json", import.meta.url), "utf8")))).toBeDefined();
+    const other = sampleConfig();
+    (((other["graphs"] as Record<string, Record<string, unknown>>)["ci-failure-scan"]!["ci"] as Record<string, Record<string, unknown>>)["scan"]!)["maxJobs"] = 7;
+    expect(rehearsal(other)).toBeUndefined();
   });
 });

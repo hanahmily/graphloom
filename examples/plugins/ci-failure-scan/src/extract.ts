@@ -76,7 +76,9 @@ const INFRA: { name: string; pattern: RegExp }[] = [
 const TEST_NAME = /--- FAIL: ([A-Za-z0-9_\/.#-]+)/;
 
 export function signalsOf(view: LogView): Signals {
-  const texts = view.lines.map((l) => strip(l.text));
+  // Scrubbed before any signal is taken from it: a signal is copied into a persisted cluster signature, so a secret the executor's
+  // own scrub missed (an escape sequence inside a token, say) must not survive in it.
+  const texts = scrubText(view.lines.map((l) => strip(l.text)).join("\n")).split("\n");
   const find = (re: RegExp): number => texts.findIndex((t) => re.test(t));
   const errAt = find(ERROR);
   const failAt = find(/^\s*--- FAIL:/);

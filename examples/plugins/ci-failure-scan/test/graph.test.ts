@@ -44,6 +44,14 @@ describe("a quiet window", () => {
     expect(blocker).toContain("earlier window(s) have no scan in the ledger");
   });
 
+  it("names the gap after a downtime longer than the horizon: a ledger that holds no recent window is not a first run", () => {
+    const ledger = `ledger ${"b".repeat(40)}\nend\n`;
+    const r = simulate({ config, world: { ...QUIET_WORLD, ledger } });
+    expect(String((r.last.action as { stop: { blocker: string } }).stop.blocker)).toContain("earlier window(s) have no scan in the ledger");
+    // No ledger at all is a first run: nothing is missed.
+    expect(String((simulate({ config, world: QUIET_WORLD }).last.action as { stop: { blocker: string } }).stop.blocker)).not.toContain("no scan in the ledger");
+  });
+
   it("is not complete when a run has attempts older than the ones read", () => {
     const world: World = {
       runs: [{ id: 950, workflow: WORKFLOWS.base, conclusion: "failure", event: "push", attempt: 6, actor: "a", createdAt: "2026-12-28T13:40:00Z", updatedAt: "2026-12-28T14:20:00Z", headBranch: "main", headRepository: "acme/app" }],

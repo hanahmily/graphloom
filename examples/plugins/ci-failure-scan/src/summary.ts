@@ -51,9 +51,12 @@ const count = <T extends string>(items: readonly T[]): Record<string, number> =>
   return out;
 };
 
-/** Hourly windows before `w` the ledger names no scan of, oldest first; none when the ledger names no window at all (a first run). */
-export function unscannedWindows(w: Window, known: ReadonlySet<string>): string[] {
-  if (known.size === 0) return [];
+/**
+ * Hourly windows before `w` the ledger names no scan of, oldest first; none when there is no ledger yet (a first run). A ledger
+ * that exists but names none of the last hours is a downtime longer than the horizon: all of them are unscanned.
+ */
+export function unscannedWindows(w: Window, known: ReadonlySet<string>, ledgerPresent = known.size > 0): string[] {
+  if (!ledgerPresent) return [];
   return windowsBefore(w, GAP_HOURS).map((x) => x.name).filter((name) => !known.has(name));
 }
 
@@ -68,11 +71,11 @@ export function headlineOf(w: Window, scan: Scan, clusters: readonly Cluster[]):
   return `${tag}: ${scan.failures.length} failed job(s) in ${clusters.length} cluster(s) (${parts.join(", ")})${scan.complete ? "" : "; INCOMPLETE: a bound cut the scan"}`;
 }
 
-export function buildSummary(profile: Profile, w: Window, scan: Scan, clusters: readonly Cluster[], known: ReadonlySet<string>): Summary {
+export function buildSummary(profile: Profile, w: Window, scan: Scan, clusters: readonly Cluster[], known: ReadonlySet<string>, ledgerPresent = known.size > 0): Summary {
   const notes: string[] = [];
   if (!scan.complete) notes.push("incomplete: a listing page or a bound cut the scan (see cut); the failures shown are not all of the window's");
   if (scan.runsBeforeWindow > 0) notes.push(`${scan.runsBeforeWindow} failing run(s) listed last updated before the window were not read for jobs`);
-  const unscanned = unscannedWindows(w, known);
+  const unscanned = unscannedWindows(w, known, ledgerPresent);
   if (unscanned.length > 0) notes.push(`the ledger holds no scan of ${unscanned.length} window(s) just before this one: scan one by hand with a task whose request names window:<name>`);
   const summary: Summary = {
     schema: SUMMARY_SCHEMA,

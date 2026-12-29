@@ -71,7 +71,7 @@ export interface Clustered extends Extracted {
 
 export function loadClustered(extracted: Extracted): Clustered {
   const clusters = clusterFailures(extracted.profile, extracted.scan, extracted.excerpts);
-  return { ...extracted, clusters, summary: buildSummary(extracted.profile, extracted.window, extracted.scan, clusters, extracted.ledger.windows) };
+  return { ...extracted, clusters, summary: buildSummary(extracted.profile, extracted.window, extracted.scan, clusters, extracted.ledger.windows, extracted.ledger.baseline !== "absent") };
 }
 
 /** Scan, extraction and clustering from the evidence, or the first step that has not completed. */
