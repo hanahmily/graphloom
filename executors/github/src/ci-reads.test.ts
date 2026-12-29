@@ -209,13 +209,14 @@ describe("graphloom.github/get-job-log", () => {
 
   it("scrubs token shapes before anything leaves the executor", async () => {
     const secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+    const AWS = "AKIA" + "ABCDEFGHIJKLMNOP";
     const server = await fake({
       logs: {
         9: logOf([
           `curl -H "Authorization: Bearer abcdefghijklmnop" https://x`,
           `cloning https://user:hunter2@github.com/acme/app.git`,
           `token is ${secret} ok`,
-          "AWS_KEY AKIAABCDEFGHIJKLMNOP end",
+          `AWS_KEY ${AWS} end`,
           "GITHUB_TOKEN: ***",
           "FOO_PASSWORD=hunter2",
           "HOME=/home/runner",
@@ -230,7 +231,7 @@ describe("graphloom.github/get-job-log", () => {
       },
     });
     const text = github(await run(server, "get-job-log", { ...repo, jobId: 9 })).text as string;
-    for (const leaked of [secret, "abcdefghijklmnop", "hunter2", "AKIAABCDEFGHIJKLMNOP", "/home/runner", "MIIEpAIBAAKCAQEA", "dXNlcjpwYXNz", "zzzzzzzz", "abc123xyz"]) expect(text, leaked).not.toContain(leaked);
+    for (const leaked of [secret, "abcdefghijklmnop", "hunter2", AWS, "/home/runner", "MIIEpAIBAAKCAQEA", "dXNlcjpwYXNz", "zzzzzzzz", "abc123xyz"]) expect(text, leaked).not.toContain(leaked);
     expect(text).toContain("plain line stays");
     expect(text).toContain("https://[scrubbed]@github.com/acme/app.git");
     expect(text.match(/\[scrubbed\]/g)!.length).toBeGreaterThanOrEqual(11);
