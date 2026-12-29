@@ -56,6 +56,8 @@ const READ_EXECUTOR_IDS = [
   "graphloom.github/list-check-suites",
   "graphloom.github/list-commit-statuses",
   "graphloom.github/list-workflow-runs",
+  "graphloom.github/list-jobs",
+  "graphloom.github/get-job-log",
   "graphloom.github/list-commits",
   "graphloom.github/list-review-dismissals",
   "graphloom.github/compare-commits",
