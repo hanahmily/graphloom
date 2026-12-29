@@ -70,6 +70,8 @@ export interface FakeHubData {
   submissions: Record<string, any>[];
   archive: Record<string, any>[];
   summaries?: Record<string, { graph?: string; digest?: string; firstLine?: string }>;
+  /** The hub's answer to `unpurged=true`; absent: a hub older than that parameter, which refuses it. */
+  unpurged?: { total: number; refused: { id: string; reason: string }[]; unindexed: { id: string; runId: string; archivedBy: string }[] };
 }
 
 const LIST_PARAMS = ["state", "graph", "repo", "key", "since", "until", "grep", "limit", "archived"];
@@ -88,7 +90,7 @@ const HUB_STATES = ["queued", "starting", "running", "exiting", "stopping", "wai
 export function hubListReply(data: FakeHubData, url: string): FakeHubReply {
   const query = new URL(`http://hub${url}`).searchParams;
   const bad = (error: string): FakeHubReply => ({ status: 400, body: { error } });
-  for (const name of query.keys()) if (!LIST_PARAMS.includes(name)) return bad(`unknown list parameter: ${name}`);
+  for (const name of query.keys()) if (!LIST_PARAMS.includes(name) && !(name === "unpurged" && data.unpurged !== undefined)) return bad(`unknown list parameter: ${name}`);
   const states = query.getAll("state");
   for (const state of states) if (!HUB_STATES.includes(state)) return bad(`state must be one of ${HUB_STATES.join(", ")}`);
   const time = (name: string): number | undefined => {
@@ -130,6 +132,7 @@ export function hubListReply(data: FakeHubData, url: string): FakeHubReply {
       summaries: Object.fromEntries(submissions.flatMap((item) => (summaries[item.id] !== undefined ? [[item.id, summaries[item.id]]] : []))),
       matched: rows.length,
       ...(archivedFlag === "true" ? { archived: kept.flatMap((row) => (row.entry ? [row.entry] : [])) } : {}),
+      ...(query.get("unpurged") === "true" ? { unpurged: data.unpurged } : {}),
     },
   };
 }

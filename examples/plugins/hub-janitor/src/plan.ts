@@ -8,7 +8,7 @@
  * plan is advice; its job is to be small, ordered, explained and the same every
  * time it is computed, which is how the validator checks it.
  */
-import { DAY_MS, GIB, HOUR_MS, LOOKUP_FACTOR, MAX_RECORD_BYTES, SAFE_RUN_ID } from "./constants.js";
+import { DAY_MS, GIB, HOUR_MS, LOOKUP_FACTOR, MAX_PURGE_BATCH, MAX_RECORD_BYTES, SAFE_RUN_ID } from "./constants.js";
 import {
   CANDIDATE_CATEGORIES, CATEGORIES, FINAL_RUN_STATES, STOPPED_STATES, belongs, byAt, cutoffOf, dockerTimeMs, instantMs, overHighWater, purgeCandidates, retainedOf, selectArchives,
   type CandidateCategory, type CategoryDef, type InventoryObs, type Observations, type RunState, type State,
@@ -18,8 +18,8 @@ import type { Profile } from "./profile.js";
 export interface Finding { code: string; detail: string }
 /**
  * The recorded plan is compact: it carries no per-item reasons (the validator recomputes the plan from the inspect evidence, so
- * a reason is derived, never evidence) and the purge cutoff once, not per item. A plan with more archives than one record
- * carries is recorded in parts (`planRecords`).
+ * a reason is derived, never evidence) and the purge cutoff once, not per item. A plan with more archives and purges than one
+ * record carries is recorded in parts (`planRecords`).
  */
 export interface ArchiveItem { id: string; expectState: State; expectUpdatedAt: string }
 export interface PurgeItem { id: string }
@@ -165,6 +165,7 @@ export function plan(observations: Observations, profile: Profile): Plan {
     notes.push(`purge: ${purgeVerdicts.previewed} previewed, ${purgeVerdicts.ok.length} the hub would purge, ${purgeVerdicts.blocked.length} blocked by the hub, ${purgeVerdicts.unknown.length} unknown (not planned)`);
   }
   if (purgeVerdicts.notPreviewed > 0) notes.push(notPreviewedText(purgeVerdicts.notPreviewed));
+  if (obs.previews.refusedUnasked !== undefined) notes.push(`${obs.previews.refusedUnasked} more archived run(s) old enough to purge were refused by the hub before and not asked about again`);
 
   const maxPurges = profile.history.maxPurgesPerRun;
 
@@ -298,18 +299,22 @@ function holdNote(cut: Cut, demand: Demand, planned: number): string | undefined
 
 const CATEGORY_ORDER: readonly Cut[] = ["purge", "dockerRemove"];
 
-/** The plan's first record without its archives, which further records can carry. */
-const headOf = (plan: Plan): Record<string, unknown> => ({ ...plan, archive: [], parts: 99 });
+/** More purges than one batch are spread over the plan's records like its archives; one batch stays in the first record. */
+const spreadsPurges = (plan: Plan): boolean => plan.purge.length > MAX_PURGE_BATCH;
+
+/** The plan's first record without its archives (and more than a batch of purges), which further records can carry. */
+const headOf = (plan: Plan): Record<string, unknown> => ({ ...plan, archive: [], ...(spreadsPurges(plan) ? { purge: [] } : {}), parts: 99 });
 
 /**
  * The plan within what its records carry: everything but the archives in one record of at most MAX_RECORD_BYTES. `full` holds
  * the capped lists and the notes that do not concern the lists. Over the bound, purges and removals are kept round-robin (the
- * oldest of each first), so neither is starved while the other keeps its items, as many as fit. The archives are never cut:
- * `planRecords` spreads them. The notes about caps and cuts are written last, from what the plan finally holds.
+ * oldest of each first), so neither is starved while the other keeps its items, as many as fit. The archives, and purges of
+ * more than one batch, are never cut: `planRecords` spreads them. The notes about caps and cuts are written last, from what the plan finally holds.
  */
 export function fitPlan(full: Plan, demands: Demands = demandsOf(full)): Plan {
+  const spread = spreadsPurges(full);
   const keep = (n: number): Plan => {
-    const kept: Record<Cut, number> = { purge: 0, dockerRemove: 0 };
+    const kept: Record<Cut, number> = { purge: spread ? full.purge.length : 0, dockerRemove: 0 };
     for (let picked = 0, progress = true; picked < n && progress;) {
       progress = false;
       for (const cut of CATEGORY_ORDER) {
@@ -322,7 +327,7 @@ export function fitPlan(full: Plan, demands: Demands = demandsOf(full)): Plan {
     out.notes = [...full.notes, ...holds];
     return out;
   };
-  const total = full.purge.length + full.dockerRemove.length;
+  const total = (spread ? 0 : full.purge.length) + full.dockerRemove.length;
   const over = (plan: Plan): boolean => bytesOf(headOf(plan)) > MAX_RECORD_BYTES;
   const fits = (n: number): boolean => !over(keep(n));
   if (fits(total)) return keep(total);
@@ -352,19 +357,24 @@ function demandsOf(plan: Plan): Demands {
 
 /**
  * The plan as the `record` jobs carry it, each within MAX_RECORD_BYTES: the plan itself when it fits one, else the plan with the
- * first of its archives and `parts`, and then as many `{ part, parts, archive }` as the rest takes. Together they hold every
- * planned item once, in the plan's order.
+ * first of its archives and `parts`, and then as many `{ part, parts, archive }` as the rest takes, with `purge` where more than a
+ * batch of purges follows the archives. Together they hold every planned item once, in the plan's order.
  */
 export function planRecords(plan: Plan): Record<string, unknown>[] {
   if (bytesOf(plan) <= MAX_RECORD_BYTES) return [{ ...plan }];
-  const groups: ArchiveItem[][] = [[]];
+  const spread = spreadsPurges(plan);
+  const groups: { archive: ArchiveItem[]; purge: PurgeItem[] }[] = [{ archive: [], purge: [] }];
   let room = MAX_RECORD_BYTES - bytesOf(headOf(plan));
-  const partRoom = MAX_RECORD_BYTES - bytesOf({ part: 99, parts: 99, archive: [] });
-  for (const item of plan.archive) {
+  const partRoom = MAX_RECORD_BYTES - bytesOf({ part: 99, parts: 99, archive: [], ...(spread ? { purge: [] } : {}) });
+  const groupFor = (item: ArchiveItem | PurgeItem): { archive: ArchiveItem[]; purge: PurgeItem[] } => {
     const size = bytesOf(item) + 1;
-    if (size > room) { groups.push([]); room = partRoom; }
-    groups.at(-1)!.push(item);
+    if (size > room) { groups.push({ archive: [], purge: [] }); room = partRoom; }
     room -= size;
-  }
-  return groups.map((archive, i) => (i === 0 ? { ...plan, archive, parts: groups.length } : { part: i + 1, parts: groups.length, archive }));
+    return groups.at(-1)!;
+  };
+  for (const item of plan.archive) groupFor(item).archive.push(item);
+  if (spread) for (const item of plan.purge) groupFor(item).purge.push(item);
+  return groups.map(({ archive, purge }, i) => (i === 0
+    ? { ...plan, archive, ...(spread ? { purge } : {}), parts: groups.length }
+    : { part: i + 1, parts: groups.length, archive, ...(purge.length > 0 ? { purge } : {}) }));
 }

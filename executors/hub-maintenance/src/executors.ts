@@ -14,9 +14,10 @@
  * so. Only an input the schema refuses, or a fault in this package, is `failed`.
  */
 import { execFile } from "node:child_process";
-import { statfs } from "node:fs/promises";
+import { lstat, readdir, statfs } from "node:fs/promises";
+import path from "node:path";
 import { defineExecutor, jsonSchemaProblem, type ExecutorContext, type ExecutorDefinition, type ExecutorInputShape } from "@graphloom/sdk";
-import { DEFAULT_HUB_REQUEST_TIMEOUT_MS, hubCall, type HubReply } from "./hub-socket.js";
+import { DEFAULT_HUB_REQUEST_TIMEOUT_MS, hubCall, type HubCall, type HubReply } from "./hub-socket.js";
 import { HUB_SOCKET_ENV, HUB_STATE_ENV } from "./package.js";
 
 export const HUB_MAINTENANCE_EXECUTOR_VERSION = "1";
@@ -38,6 +39,13 @@ const MAX_RECORD_DEPTH = 8;
 const DOCKER_TIMEOUT_MS = 20_000;
 const DOCKER_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const PURGE_PREVIEW_REQUEST_TIMEOUT_MS = 60_000;
+/** Longest wait for the measure of the run directories and of a sample of the worktrees, which stop there with what they have. */
+const RUN_FILES_TIMEOUT_MS = 15_000;
+const WORKTREES_TIMEOUT_MS = 10_000;
+const MEASURE_TIMEOUT_MS = 30_000;
+const MAX_WORKTREE_SAMPLE = 100;
+const MAX_REFUSAL_REASONS = 5;
+const MAX_REFUSAL_REASON_CHARS = 120;
 /** The runner's labels on every container it starts (packages/runner/src/sandbox-docker.ts). */
 const RUN_LABEL = "graphloom.run";
 const OPERATION_LABEL = "graphloom.op";
@@ -245,6 +253,40 @@ function runDocker(args: string[], ctx: ExecutorContext, wait?: number): Promise
   });
 }
 
+/**
+ * `GET /v1/submissions?archived=true&...` with what the hub says about the archived submissions not purged yet (`unpurged`).
+ * A hub older than that question answers 400 and is asked again without it: `unpurged` is then absent, as from any older hub.
+ */
+async function archivedList(query: URLSearchParams, call: Omit<HubCall, "method" | "route">): Promise<HubReply> {
+  const asked = new URLSearchParams(query);
+  asked.set("unpurged", "true");
+  const reply = await hubCall({ ...call, method: "GET", route: `/v1/submissions?${asked}` });
+  if (reply.ok || reply.status !== 400 || !/unknown list parameter: unpurged/.test(reply.problem)) return reply;
+  return hubCall({ ...call, method: "GET", route: `/v1/submissions?${query}` });
+}
+
+interface Unpurged { total: number; refused: Map<string, string>; unindexed: { id: string; runId: string; archivedBy: string }[] }
+
+/** The hub's `unpurged` answer, or undefined from a hub that gives none. */
+function unpurgedOf(body: Record<string, unknown>): Unpurged | undefined {
+  const unpurged = body["unpurged"];
+  if (!isRecord(unpurged) || numberOf(unpurged["total"]) === undefined || !Array.isArray(unpurged["refused"]) || !Array.isArray(unpurged["unindexed"])) return undefined;
+  return {
+    total: unpurged["total"] as number,
+    refused: new Map(unpurged["refused"].flatMap((item) => (isRecord(item) && typeof item["id"] === "string" ? [[item["id"], stringOf(item["reason"]) ?? "no reason given"] as const] : []))),
+    unindexed: unpurged["unindexed"].flatMap((item) =>
+      isRecord(item) && typeof item["id"] === "string" && typeof item["runId"] === "string" && typeof item["archivedBy"] === "string" && Number.isFinite(Date.parse(item["archivedBy"]))
+        ? [{ id: item["id"], runId: item["runId"], archivedBy: item["archivedBy"] }] : []),
+  };
+}
+
+/** Why the hub refused them: each reason with how many it holds for, the most frequent first. */
+function refusalReasons(refused: Map<string, string>): { reason: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const reason of refused.values()) counts.set(clip(reason, MAX_REFUSAL_REASON_CHARS), (counts.get(clip(reason, MAX_REFUSAL_REASON_CHARS)) ?? 0) + 1);
+  return [...counts].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count || (a.reason < b.reason ? -1 : 1)).slice(0, MAX_REFUSAL_REASONS);
+}
+
 // ---------------------------------------------------------------------------
 // hub-health
 
@@ -404,7 +446,82 @@ const dockerList = operation<Record<string, never>>("docker-list", NO_INPUT, "do
 // ---------------------------------------------------------------------------
 // disk-usage
 
-const diskUsage = operation<Record<string, never>>("disk-usage", NO_INPUT, "statfs", async () => {
+const DISK_USAGE = strictShape(
+  { runFiles: { type: "boolean", description: `true: also measure the run directories under the hub's state directory and a sample of the runs' worktrees, for at most ${MEASURE_TIMEOUT_MS / 1000} seconds together.` } },
+  [],
+  { runFiles: true },
+);
+
+/** `du -k` of `targets`: a line per finished directory. It is killed at its time limit, and what it had finished by then stands. */
+async function diskUse(options: string[], targets: string[], ctx: ExecutorContext, timeout: number): Promise<{ sizes: Map<string, number>; problem?: string }> {
+  const { stdout, problem } = await new Promise<{ stdout: string; problem?: string }>((resolve) => {
+    execFile(
+      "du",
+      ["-k", ...options, "--", ...targets],
+      { timeout, killSignal: "SIGKILL", maxBuffer: DOCKER_MAX_OUTPUT_BYTES, encoding: "utf8", ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}) },
+      // It exits 1 when a file went away under it: only its silence is a problem.
+      (error, out, stderr) => resolve({ stdout: out, ...(error !== null && error.killed !== true ? { problem: clip((stderr.trim() || error.message).split("\n")[0]!, MAX_FINDING_CHARS) } : {}) }),
+    );
+  });
+  const sizes = new Map<string, number>();
+  // A line cut off by the time limit has no line end.
+  for (const line of stdout.split("\n").slice(0, -1)) {
+    const parts = /^(\d+)\t(.+)$/.exec(line);
+    if (parts !== null) sizes.set(parts[2]!, Number(parts[1]) * 1024);
+  }
+  return { sizes, ...(problem !== undefined && sizes.size === 0 ? { problem } : {}) };
+}
+
+const sum = (values: Iterable<number>): number => [...values].reduce((a, b) => a + b, 0);
+
+/**
+ * What the hub's run directories take on the disk (allocated blocks), and its runs' worktrees, which lie in their repositories.
+ * Reading every file of a thousand runs can take minutes, so each measure stops at its time limit and says how many directories
+ * it finished: a reader sees "at least" or "about", never a wrong total.
+ */
+async function measureRunFiles(directory: string, ctx: ExecutorContext): Promise<Payload> {
+  const runs = path.join(directory, "runs");
+  let total: number;
+  try {
+    total = (await readdir(runs, { withFileTypes: true })).filter((entry) => entry.isDirectory()).length;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ok: true, bytes: 0, runs: 0, measured: 0, complete: true };
+    return { ok: false, problem: clip(`cannot read ${runs}: ${error instanceof Error ? error.message : String(error)}`, MAX_FINDING_CHARS) };
+  }
+  // The steps share the job's wall clock: with a short one the worktrees get what the run directories left.
+  const deadline = Date.now() + waitMs(ctx, MEASURE_TIMEOUT_MS);
+  const wait = (limitMs: number): number => Math.max(100, Math.min(limitMs, deadline - Date.now()));
+  const { sizes, problem } = await diskUse(["--max-depth=1"], [runs], ctx, wait(RUN_FILES_TIMEOUT_MS));
+  if (problem !== undefined) return { ok: false, problem: `du: ${problem}` };
+  // The runs directory itself comes last, once all in it are finished.
+  const complete = sizes.delete(runs);
+  const worktrees = await measureWorktrees(ctx, deadline, wait);
+  return { ok: true, bytes: sum(sizes.values()), runs: Math.max(total, sizes.size), measured: sizes.size, complete, ...(worktrees !== undefined ? { worktrees } : {}) };
+}
+
+/** The worktrees (`<repository>/graphloom/<run id>`) of the runs the hub lists: how many exist, and what a few of them take. Undefined when the hub does not say, or the time is up before they are counted. */
+async function measureWorktrees(ctx: ExecutorContext, deadline: number, wait: (limitMs: number) => number): Promise<Payload | undefined> {
+  const target = hubSocket();
+  if ("finding" in target) return undefined;
+  const reply = await hubCall({ socket: target.socket, method: "GET", route: `/v1/submissions?archived=true&limit=${HUB_LIST_WINDOW}`, timeoutMs: wait(WORKTREES_TIMEOUT_MS), ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}) });
+  if (!reply.ok || !isRecord(reply.body) || !Array.isArray(reply.body["submissions"]) || !Array.isArray(reply.body["archived"])) return undefined;
+  const found: string[] = [];
+  for (const item of [...reply.body["submissions"], ...reply.body["archived"]]) {
+    if (!isRecord(item) || typeof item["runId"] !== "string" || !new RegExp(SAFE_ID).test(item["runId"]) || item["purgedAt"] !== undefined) continue;
+    const repository = stringOf(item["repoPath"]) ?? (isRecord(item["input"]) ? stringOf(item["input"]["repoPath"]) : undefined);
+    if (repository === undefined || !path.isAbsolute(repository)) continue;
+    const worktree = path.join(repository, "graphloom", item["runId"]);
+    // Each look can be slow on slow storage; a count cut short would mislead, so then nothing is said.
+    if (Date.now() >= deadline || ctx.signal?.aborted === true) return undefined;
+    if ((await lstat(worktree).catch(() => undefined))?.isDirectory() === true) found.push(worktree);
+  }
+  // Run ids are random, so their order picks a fair sample across the ages and the repositories.
+  const sample = found.sort((a, b) => (path.basename(a) < path.basename(b) ? -1 : 1)).slice(0, MAX_WORKTREE_SAMPLE);
+  const { sizes } = sample.length === 0 ? { sizes: new Map<string, number>() } : await diskUse(["-s"], sample, ctx, wait(WORKTREES_TIMEOUT_MS));
+  return { count: found.length, measured: sizes.size, bytes: sum(sizes.values()) };
+}
+
+const diskUsage = operation<{ runFiles?: boolean }>("disk-usage", DISK_USAGE, "statfs, du", async (input, ctx) => {
   const directory = environmentValue(HUB_STATE_ENV);
   if (directory === undefined) {
     return ok("disk-usage", `disk: ${HUB_STATE_ENV} is not set`, { observedAt: observedAt(), disk: { ok: false, problem: `${HUB_STATE_ENV} is not set: this run was not launched by a hub` } });
@@ -414,7 +531,7 @@ const diskUsage = operation<Record<string, never>>("disk-usage", NO_INPUT, "stat
     const totalBytes = stats.blocks * stats.bsize;
     const freeBytes = stats.bavail * stats.bsize;
     return ok("disk-usage", `${freeBytes} of ${totalBytes} bytes free where the hub keeps its state`, {
-      observedAt: observedAt(), disk: { ok: true, path: directory, totalBytes, freeBytes, usedBytes: totalBytes - freeBytes },
+      observedAt: observedAt(), disk: { ok: true, path: directory, totalBytes, freeBytes, usedBytes: totalBytes - freeBytes, ...(input.runFiles === true ? { runFiles: await measureRunFiles(directory, ctx) } : {}) },
     });
   } catch (error) {
     const problem = clip(`cannot read the file system of ${directory}: ${error instanceof Error ? error.message : String(error)}`, MAX_FINDING_CHARS);
@@ -431,10 +548,13 @@ interface InventoryInput {
   scope: "live" | "archived";
   before: string;
   notBefore?: string;
+  afterId?: string;
   states?: InventoryState[];
   rehearsal?: boolean;
   graph?: string;
   notGraph?: string;
+  unindexed?: boolean;
+  purgeRefused?: boolean;
   limit?: number;
 }
 
@@ -456,9 +576,12 @@ const INVENTORY = strictShape(
     before: { type: "string", description: "ISO UTC instant; only records whose last update (live) or archive time (archived) is strictly before it." },
     notBefore: { type: "string", description: "ISO UTC instant; only records updated (live) or archived (archived) at or after it: the cursor for the next page of an oldest-first list (inclusive, so records sharing the instant are not lost; a caller drops the ones it has)." },
     states: { type: "array", minItems: 1, uniqueItems: true, items: { enum: [...TERMINAL_STATES] }, description: "Final states to keep; default all three terminal states." },
+    afterId: { type: "string", pattern: SAFE_ID, minLength: 1, maxLength: 128, description: "With notBefore: of the records at that very instant only those whose id comes after this one, so that a page can go on in the middle of many that share an instant." },
     rehearsal: { type: "boolean", description: "true: only rehearsal submissions; false: only the others; absent: both." },
     graph: { type: "string", minLength: 1, maxLength: 128, description: "Only submissions of this graph id." },
     notGraph: { type: "string", minLength: 1, maxLength: 128, description: "Leave out submissions of this graph id." },
+    unindexed: { type: "boolean", description: "archived only; true: also the unpurged runs the hub's archive index no longer holds (state `unknown`, `unindexed: true`, and as `archivedAt` a time it was archived at or before). Only with all three states and no rehearsal, graph or notGraph filter: nothing but their age is known." },
+    purgeRefused: { type: "boolean", description: "archived only; false: leave out the runs whose last purge or preview the hub refused (`counts.refused` counts them); true: only those; absent: both. From a hub that does not remember refusals, none is refused." },
     limit: { type: "integer", minimum: 1, maximum: MAX_INVENTORY_LIMIT, description: `Most entries returned, oldest first; default ${DEFAULT_INVENTORY_LIMIT}.` },
   },
   ["scope", "before"],
@@ -470,7 +593,12 @@ const INVENTORY = strictShape(
       const later = instantProblem(value["notBefore"] as string, "notBefore");
       if (later !== undefined) return later;
     }
+    if (value["afterId"] !== undefined && value["notBefore"] === undefined) return "afterId: only with notBefore";
+    for (const name of ["unindexed", "purgeRefused"]) if (value[name] !== undefined && value["scope"] !== "archived") return `${name}: only with scope archived`;
     const states = value["states"] as string[] | undefined;
+    if (value["unindexed"] === true && ((states !== undefined && states.length < TERMINAL_STATES.length) || ["rehearsal", "graph", "notGraph"].some((name) => value[name] !== undefined))) {
+      return "unindexed: only with every state and no rehearsal, graph or notGraph filter";
+    }
     return states !== undefined && new Set(states).size !== states.length ? "states: must be distinct" : undefined;
   },
 );
@@ -485,7 +613,7 @@ const instant = (text: string): number => Date.parse(text);
  * and to 16 KiB. `windowComplete` says whether the hub returned every row it matched.
  */
 const runInventory = operation<InventoryInput>("run-inventory", INVENTORY, "GET /v1/submissions", async (input, ctx) => {
-  const empty = (extra: Payload): Payload => ({ scope: input.scope, before: input.before, ...(input.notBefore !== undefined ? { notBefore: input.notBefore } : {}), entries: [], windowComplete: false, ...extra });
+  const empty = (extra: Payload): Payload => ({ scope: input.scope, before: input.before, ...(input.notBefore !== undefined ? { notBefore: input.notBefore } : {}), ...(input.afterId !== undefined ? { afterId: input.afterId } : {}), entries: [], windowComplete: false, ...extra });
   const notBefore = input.notBefore === undefined ? undefined : instant(input.notBefore);
   const target = hubSocket();
   if ("finding" in target) return ok("run-inventory", `run inventory: ${target.finding.problem}`, empty({ observedAt: observedAt(), hub: target.finding }));
@@ -498,7 +626,8 @@ const runInventory = operation<InventoryInput>("run-inventory", INVENTORY, "GET 
   if (input.graph !== undefined) query.set("graph", input.graph);
   query.set("limit", String(HUB_LIST_WINDOW));
   if (input.scope === "archived") query.set("archived", "true");
-  const reply = await hubCall({ socket: target.socket, method: "GET", route: `/v1/submissions?${query}`, timeoutMs: waitMs(ctx, DEFAULT_HUB_REQUEST_TIMEOUT_MS), ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}) });
+  const call = { socket: target.socket, timeoutMs: waitMs(ctx, DEFAULT_HUB_REQUEST_TIMEOUT_MS), ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}) };
+  const reply = input.unindexed !== undefined || input.purgeRefused !== undefined ? await archivedList(query, call) : await hubCall({ ...call, method: "GET", route: `/v1/submissions?${query}` });
   const at = observedAt();
   if (!reply.ok && reply.status === 400) throw new Error(`the hub refused the list query (${reply.problem}); this is a fault in the executor's query, not in the host`);
   if (!reply.ok) return ok("run-inventory", `run inventory: ${reply.problem}`, empty({ observedAt: at, hub: finding(reply) }));
@@ -512,6 +641,14 @@ const runInventory = operation<InventoryInput>("run-inventory", INVENTORY, "GET 
   const windowComplete = hubMatched !== undefined && hubMatched <= returnedRows;
   const graphOk = (graph: string | undefined): boolean => (input.graph === undefined || graph === input.graph) && (input.notGraph === undefined || graph !== input.notGraph);
   const rehearsalOk = (rehearsal: boolean): boolean => input.rehearsal === undefined || input.rehearsal === rehearsal;
+  const unpurged = unpurgedOf(reply.body);
+  let refused = 0;
+  /** Whether the row passes the `purgeRefused` filter, counting the refused ones. */
+  const refusalOk = (id: string): boolean => {
+    const isRefused = unpurged?.refused.has(id) === true;
+    if (isRefused) refused += 1;
+    return input.purgeRefused === undefined || input.purgeRefused === isRefused;
+  };
   let skipped = 0;
   const found: { sortAt: number; entry: Payload }[] = [];
   if (input.scope === "live") {
@@ -543,16 +680,23 @@ const runInventory = operation<InventoryInput>("run-inventory", INVENTORY, "GET 
       if (!wanted.includes(item["state"]) || !(instant(item["archivedAt"]) < before) || (notBefore !== undefined && instant(item["archivedAt"]) < notBefore)) continue;
       const graph = stringOf(item["graph"]);
       const rehearsal = item["rehearsal"] !== undefined;
-      if (!graphOk(graph) || !rehearsalOk(rehearsal)) continue;
+      if (!graphOk(graph) || !rehearsalOk(rehearsal) || !refusalOk(item["id"])) continue;
       found.push({
         sortAt: instant(item["archivedAt"]),
         entry: { id: item["id"], runId: item["runId"], archivedAt: item["archivedAt"], state: item["state"], ...(graph !== undefined ? { graph: clip(graph, 100) } : {}), rehearsal },
       });
     }
+    for (const { id, runId, archivedBy } of input.unindexed === true ? unpurged?.unindexed ?? [] : []) {
+      if (!(instant(archivedBy) < before) || (notBefore !== undefined && instant(archivedBy) < notBefore) || !refusalOk(id)) continue;
+      found.push({ sortAt: instant(archivedBy), entry: { id, runId, archivedAt: archivedBy, state: "unknown", rehearsal: false, unindexed: true } });
+    }
   }
   // The hub answers newest first; a cleanup wants the oldest.
   // Ties by id in code-point (UTF-16) order, the comparison the janitor's plan uses, so a cut by `limit` keeps the same subset.
   found.sort((a, b) => a.sortAt - b.sortAt || (String(a.entry["id"]) < String(b.entry["id"]) ? -1 : String(a.entry["id"]) > String(b.entry["id"]) ? 1 : 0));
+  // The cursor is a place in that order: at its instant, what comes up to its id was listed.
+  const listed = input.afterId === undefined ? 0 : found.filter((row) => row.sortAt === notBefore && String(row.entry["id"]) <= input.afterId!).length;
+  found.splice(0, listed);
   const matched = found.length;
   const limit = input.limit ?? DEFAULT_INVENTORY_LIMIT;
   const limited = found.slice(0, limit).map((row) => row.entry);
@@ -561,15 +705,16 @@ const runInventory = operation<InventoryInput>("run-inventory", INVENTORY, "GET 
     hub: { reachable: true },
     scope: input.scope,
     before: input.before,
-    ...(input.notBefore !== undefined ? { notBefore: input.notBefore } : {}),
+    ...(input.notBefore !== undefined ? { notBefore: input.notBefore } : {}), ...(input.afterId !== undefined ? { afterId: input.afterId } : {}),
     windowComplete,
     hubWindow: { ...(hubMatched !== undefined ? { matched: hubMatched } : {}), returned: returnedRows },
     ...(skipped > 0 ? { skipped } : {}),
+    ...(unpurged !== undefined ? { unpurged: { total: unpurged.total, refused: unpurged.refused.size, reasons: refusalReasons(unpurged.refused), unindexed: unpurged.unindexed.length } } : {}),
   };
   const fitted = fitLists(base, { entries: limited });
   const returned = (fitted["entries"] as unknown[]).length;
   delete fitted["truncated"];
-  const payload: Payload = { ...fitted, counts: { matched, returned } };
+  const payload: Payload = { ...fitted, counts: { matched, returned, ...(input.purgeRefused !== undefined ? { refused } : {}) } };
   if (matched > returned) {
     payload["truncated"] = { matched, returned, reasons: [...(matched > limit ? ["limit"] : []), ...(limited.length > returned ? ["size"] : [])] };
   }
@@ -1036,7 +1181,8 @@ const PURGE = strictShape(
  * uncommitted changes, a branch with extra commits or a live controller stand) and no `dryRun` (an empty body
  * would also be a real purge, so it is never sent empty). The hub has no per-id archive read, so the archive
  * index is read once per batch (`GET /v1/submissions?archived=true`): an entry is purged only if it is there,
- * has no `purgedAt` and was archived strictly before the plan's cutoff. An entry already purged is `already`.
+ * has no `purgedAt` and was archived strictly before the plan's cutoff. An item the index does not hold is looked for
+ * among the runs it dropped (`unpurged.unindexed`) and judged in the same way. An entry already purged is `already`.
  * A hub refusal is that item's outcome, not a failure; an item the hub answers too slowly is `timedOut`, and one the hub says is being purged by another request is `inProgress` (both unknown).
  */
 const hubPurge = operation<PurgeInput>("hub-purge", PURGE, "GET /v1/submissions?archived=true + POST /v1/submissions/:id/purge {}", async (input, ctx) => {
@@ -1065,6 +1211,11 @@ const hubPurge = operation<PurgeInput>("hub-purge", PURGE, "GET /v1/submissions?
   for (const entry of index.body["archived"]) if (isRecord(entry) && typeof entry["id"] === "string") entries.set(entry["id"], entry);
   const matched = numberOf(index.body["matched"]);
   const windowComplete = matched !== undefined && matched <= (Array.isArray(index.body["submissions"]) ? index.body["submissions"].length : 0) + index.body["archived"].length;
+  if (input.items.some((item) => !entries.has(item.id))) {
+    // The time of a run the index dropped is one it was archived at or before, so what holds for that time holds for the run.
+    const dropped = await archivedList(new URLSearchParams({ archived: "true", limit: "1" }), { socket: target.socket, timeoutMs: requestWait(deadline - Date.now(), DEFAULT_HUB_REQUEST_TIMEOUT_MS), ...signal });
+    for (const { id, archivedBy } of (dropped.ok && isRecord(dropped.body) ? unpurgedOf(dropped.body) : undefined)?.unindexed ?? []) if (!entries.has(id)) entries.set(id, { id, archivedAt: archivedBy });
+  }
 
   const rows: Payload[] = [];
   let hub: Payload = { reachable: true };

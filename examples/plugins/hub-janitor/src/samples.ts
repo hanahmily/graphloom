@@ -19,7 +19,7 @@ export const OBSERVED_AT = "2026-11-30T03:00:00.000Z";
 export const DEFAULT_PROFILE: Profile = parseProfile({ name: "hub-janitor", apply: false });
 
 export interface LiveEntry { id: string; runId: string; state: State; updatedAt: string; graph?: string; rehearsal?: boolean }
-export interface ArchivedEntry { id: string; runId: string; state: State; archivedAt: string; graph?: string; rehearsal?: boolean }
+export interface ArchivedEntry { id: string; runId: string; state: State; archivedAt: string; graph?: string; rehearsal?: boolean; /** The hub's archive index dropped it. */ unindexed?: true }
 export interface ContainerSpec { id: string; run: string; createdAt: string; state: string; name?: string }
 
 export interface World {
@@ -28,6 +28,8 @@ export interface World {
   docker?: { up: boolean; problem?: string; containers?: ContainerSpec[] };
   freeGiB?: number;
   diskProblem?: string;
+  /** What `disk-usage` measured of the run files; absent: 120 directories, 3 GiB, all measured. */
+  runFiles?: Payload;
   /** Entries by inventory category; absent means none. */
   inventories?: Partial<Record<CandidateCategory, (LiveEntry | ArchivedEntry)[]>>;
   /** Categories whose hub window was not complete. */
@@ -40,6 +42,8 @@ export interface World {
   pageSize?: number;
   /** A hub that ignores the cursor: every further page of the purge candidates is the first page again. */
   repeatFirstPage?: boolean;
+  /** Purge candidates the hub remembers refusing when the run starts; absent: a hub that remembers none. */
+  refusedBefore?: string[];
   /** What the hub's purge dry run says per submission id (absent: it would purge it, 4096 bytes). */
   previews?: Record<string, PreviewSpec>;
   /** The hub could not be relied on during the preview calls: nothing is answered, with this problem. */
@@ -121,6 +125,27 @@ export const ARCHIVE_BACKLOG_WORLD: World = (() => {
   };
 })();
 
+/**
+ * A purge backlog: 60 archived rehearsals older than every other candidate, which the hub refused before and refuses again, and 130
+ * runs behind them it would purge, the oldest 10 of which its archive index has dropped; listed 60 to a call. With room for
+ * 500 purges the plan takes the 130, in seven batches, before the refused ones are asked about again.
+ */
+export const PURGE_BACKLOG_WORLD: World = (() => {
+  const entries = Array.from({ length: 190 }, (_, i): ArchivedEntry => {
+    const id = `${String(i).padStart(8, "0")}-1111-2222-3333-444455556666`;
+    return {
+      id: `s-${id}`, runId: `hub-${id}`, archivedAt: new Date(Date.parse(OBSERVED_AT) - (100 * 24 - i) * 3_600_000).toISOString(),
+      ...(i >= 60 && i < 70 ? { state: "unknown" as State, unindexed: true as const } : { state: "succeeded" as const, graph: i < 60 ? "hello" : "release", rehearsal: i < 60 }),
+    };
+  });
+  return {
+    hub: { reachable: true, counts: { succeeded: 3 } }, docker: { up: true, containers: [] }, freeGiB: 120, pageSize: 60, honourCutoff: true,
+    runFiles: { ok: true, bytes: 12 * GIB, runs: 900, measured: 300, complete: false, worktrees: { count: 850, measured: 20, bytes: 2 * GIB } },
+    inventories: { purge: entries }, refusedBefore: entries.slice(0, 60).map((e) => e.id),
+    previews: Object.fromEntries(entries.slice(0, 60).map((e) => [e.id, { refused: `cannot delete run ${e.runId}: its worktree has uncommitted changes (GREETING.txt); the janitor never forces` }])),
+  };
+})();
+
 /** Docker down, a hub window that hides older runs, a low disk, and a hub that warns. */
 export const DEGRADED_WORLD: World = {
   hub: { reachable: true, counts: { succeeded: 9_300, failed: 400, running: 2 }, warnings: ["the hub's archive index is 90% full"] },
@@ -159,7 +184,11 @@ function inventoryPayload(world: World, input: Payload): Payload {
   const cursor = typeof input["notBefore"] === "string" ? Date.parse(input["notBefore"]) : undefined;
   const notBefore = world.repeatFirstPage === true ? undefined : cursor;
   // As the executor lists them: oldest first, from the cursor (inclusive), cut to the limit and to what fits.
-  const all = (world.inventories?.[category] ?? []).filter((e) => (notBefore === undefined || Date.parse(stamp(e)) >= notBefore) && (world.honourCutoff !== true || Date.parse(stamp(e)) < Date.parse(input["before"] as string))).sort((a, b) => Date.parse(stamp(a)) - Date.parse(stamp(b)) || (a.id < b.id ? -1 : 1));
+  const refusedBefore = new Set(world.refusedBefore ?? []);
+  const inWindow = (world.inventories?.[category] ?? []).filter((e) => (notBefore === undefined || Date.parse(stamp(e)) >= notBefore) && (world.honourCutoff !== true || Date.parse(stamp(e)) < Date.parse(input["before"] as string)))
+    .filter((e) => input["unindexed"] === true || !("unindexed" in e));
+  const all = inWindow.filter((e) => input["purgeRefused"] === undefined || input["purgeRefused"] === refusedBefore.has(e.id)).sort((a, b) => Date.parse(stamp(a)) - Date.parse(stamp(b)) || (a.id < b.id ? -1 : 1))
+    .filter((e) => notBefore === undefined || typeof input["afterId"] !== "string" || Date.parse(stamp(e)) > notBefore || e.id > input["afterId"]);
   const cutExtra = notBefore === undefined ? (world.cut?.[category] ?? 0) : 0;
   // The sample lists everything unless the world sets a page size (the real executor also honours `limit`; worlds do not need it).
   const listed = all.slice(0, world.pageSize ?? Infinity);
@@ -170,8 +199,9 @@ function inventoryPayload(world: World, input: Payload): Payload {
     ...(cursor !== undefined ? { notBefore: input["notBefore"] } : {}),
     windowComplete: !(world.incompleteWindows ?? []).includes(category),
     hubWindow: { matched, returned: all.length },
+    ...(input["unindexed"] === true ? { unpurged: { total: (world.inventories?.purge ?? []).length + 40, refused: refusedBefore.size, reasons: refusedBefore.size > 0 ? [{ reason: "its worktree has uncommitted changes", count: refusedBefore.size }] : [], unindexed: (world.inventories?.purge ?? []).filter((e) => "unindexed" in e).length } } : {}),
     entries,
-    counts: { matched, returned: entries.length },
+    counts: { matched, returned: entries.length, ...(input["purgeRefused"] !== undefined ? { refused: inWindow.filter((e) => refusedBefore.has(e.id)).length } : {}) },
     ...(matched > entries.length ? { truncated: { matched, returned: entries.length, reasons: ["limit"] } } : {}),
   };
 }
@@ -210,6 +240,8 @@ export function inspectPayloads(world: World, profile: Profile = DEFAULT_PROFILE
   const at = world.observedAt ?? OBSERVED_AT;
   const docker = world.docker ?? { up: true, containers: [] };
   const out: Payload[] = [];
+  /** A hub that remembers its refusals adds this run's at once. */
+  const refusedBefore = world.refusedBefore?.slice();
   for (;;) {
     const state = inspectState(profile, out);
     if (state.kind !== "next") {
@@ -226,7 +258,7 @@ export function inspectPayloads(world: World, profile: Profile = DEFAULT_PROFILE
         break;
       case "disk-usage": {
         const free = Math.round((world.freeGiB ?? 100) * GIB);
-        out.push({ operation: "disk-usage", observedAt: at, disk: world.diskProblem !== undefined ? { ok: false, problem: world.diskProblem } : { ok: true, path: "/var/lib/graphloom/hub", totalBytes: 500 * GIB, freeBytes: free, usedBytes: 500 * GIB - free } });
+        out.push({ operation: "disk-usage", observedAt: at, disk: world.diskProblem !== undefined ? { ok: false, problem: world.diskProblem } : { ok: true, path: "/var/lib/graphloom/hub", totalBytes: 500 * GIB, freeBytes: free, usedBytes: 500 * GIB - free, runFiles: world.runFiles ?? { ok: true, bytes: 3 * GIB, runs: 120, measured: 120, complete: true } } });
         break;
       }
       case "docker-list":
@@ -235,9 +267,13 @@ export function inspectPayloads(world: World, profile: Profile = DEFAULT_PROFILE
           : { operation: "docker-list", observedAt: at, docker: { available: false, problem: docker.problem ?? "docker not found on PATH" }, containers: [], total: 0 });
         break;
       default:
-        if (key.startsWith("purge-preview-")) out.push(previewPayload(world, input["ids"] as string[]));
+        if (key.startsWith("purge-preview-")) {
+          const payload = previewPayload(world, input["ids"] as string[]);
+          out.push(payload);
+          for (const item of payload["items"] as Payload[]) if (item["status"] === 409) refusedBefore?.push(item["id"] as string);
+        }
         else if (key.startsWith("run-lookup-")) out.push(lookupPayload(world, input["runIds"] as string[]));
-        else out.push(inventoryPayload(world, input));
+        else out.push(inventoryPayload({ ...world, ...(refusedBefore !== undefined ? { refusedBefore } : {}) }, input));
     }
   }
 }

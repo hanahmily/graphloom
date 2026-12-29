@@ -5,11 +5,11 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { HUB_OBSERVATION_BYTES, HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, STOP_OUTCOME, hubStopBlocker, isRunDelivery } from "@graphloom/sdk";
-import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubRunCost, HubStatus, HubStorage, HubSubjectHolder, HubSubmission, RunOutcome } from "@graphloom/sdk";
+import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubRunCost, HubStatus, HubStorage, HubSubjectHolder, HubSubmission, HubUnindexedArchive, HubUnpurgedArchives, RunOutcome } from "@graphloom/sdk";
 import { acquireHubLock } from "./lock.js";
 import { diskHoldReason, freeDiskBytes, launchDiskPaths, lowFreeDisk } from "./disk.js";
 import { formatBytes, latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
-import { HubArchiveIndex } from "./archive.js";
+import { HubArchiveIndex, HubPurgeRefusals } from "./archive.js";
 import { newLaunchUnit } from "./unit.js";
 import { assertAdmission, durableWrite, finished, HubStore, RECORD_LIMIT, serializeSnapshot, STATE_BOUNDS, storageUse, syncDirectory, validateConfig } from "./store.js";
 import type { HubSnapshot } from "./store.js";
@@ -28,6 +28,8 @@ export const DEFAULT_HUB_CONFIG: HubConfig = {
 export const DEFAULT_HUB_WATCHDOG: HubWatchdogConfig = { ownerExitGraceMs: 120_000, memoryPressureMs: 600_000, memoryPressureFullPercent: 50 };
 /** A run status after which its controller has nothing left to do but exit. */
 const finalRunStatuses = new Set(["stopped", "succeeded", "failed"]);
+/** Most archived submissions listed that the archive index no longer holds; the oldest are kept. */
+const UNINDEXED_LIMIT = 10_000;
 const automaticCauses = new Set(["provider-cooldown", "executor-retry", "transient-provider", "transient-launch", "controller-crash", "service-interruption", "initialization-failed"]);
 const operatorCauses = new Set(["approval", "authority", "budget", "pin-drift", "question", "reconciliation", "unknown", "operator-stop", "plugin-defect", "environment", "possible-defect", "decision"]);
 const copy = <T>(value: T): T => structuredClone(value);
@@ -77,7 +79,7 @@ export async function openHub(options: OpenHubOptions): Promise<Hub> {
     await options.driver.reconcile?.(snapshot.hubId, Object.values(snapshot.submissions).filter((s) => s.launch !== undefined).map((s) => ({ launch: copy(s.launch!), submission: copy(s) })));
     await rm(path.join(path.resolve(options.directory), "shutdown.json"), { force: true });
     const archiveIndex = await HubArchiveIndex.open(path.resolve(options.directory), snapshot.hubId, options.archiveIndexBounds);
-    const hub = new Hub(store, snapshot, options, release, archiveIndex);
+    const hub = new Hub(store, snapshot, options, release, archiveIndex, await HubPurgeRefusals.open(path.resolve(options.directory), snapshot.hubId));
     handleLoss = () => hub.lockLost();
     // Startup reconciliation is complete before the caller can accept work.
     await hub.tick();
@@ -111,7 +113,7 @@ export class Hub {
   /** The snapshot file as this hub last wrote it. */
   private written: string | undefined;
   private measured: { snapshot: HubSnapshot; use: HubStorage } | undefined;
-  constructor(private readonly store: HubStore, private snapshot: HubSnapshot, private readonly options: OpenHubOptions, private readonly release: () => Promise<void>, private readonly archiveIndex: HubArchiveIndex) {
+  constructor(private readonly store: HubStore, private snapshot: HubSnapshot, private readonly options: OpenHubOptions, private readonly release: () => Promise<void>, private readonly archiveIndex: HubArchiveIndex, private readonly purgeRefusals: HubPurgeRefusals) {
     this.now = options.now ?? Date.now;
     this.monotonic = options.monotonic ?? (() => performance.now());
     this.random = options.random ?? Math.random;
@@ -256,6 +258,36 @@ export class Hub {
       await this.archiveIndex.markPurged(archived.tombstone.id, this.stamp());
       return this.archiveIndex.get(archived.tombstone.id);
     });
+  }
+  /** Remembers why the hub refused an archived submission's purge, or a dry run of one; without a `reason`, that it no longer does. */
+  async markPurgeRefused(id: string, reason: string | undefined): Promise<void> {
+    return this.enqueue(async () => {
+      if (reason === undefined || this.snapshot.tombstones.some((item) => item.id === id)) await this.purgeRefusals.set(id, reason);
+    });
+  }
+  /**
+   * The archived submissions not purged yet, given the run ids that still have a state directory. The index drops its oldest
+   * entries whether or not their files are gone; the tombstones stay, in archive order, so nothing is lost sight of.
+   */
+  unpurgedArchives(runsOnDisk: ReadonlySet<string>): HubUnpurgedArchives {
+    const indexed = new Map(this.archiveIndex.list().map((entry) => [entry.id, entry]));
+    const refused: HubUnpurgedArchives["refused"] = [];
+    const unindexed: HubUnindexedArchive[] = [];
+    const unindexedRefused: HubUnindexedArchive[] = [];
+    let total = 0;
+    let archivedBy = this.stamp();
+    for (const tombstone of [...this.snapshot.tombstones].reverse()) {
+      const entry = indexed.get(tombstone.id);
+      archivedBy = tombstone.archivedAt ?? entry?.archivedAt ?? archivedBy;
+      if (entry !== undefined ? entry.purgedAt !== undefined : !runsOnDisk.has(tombstone.runId)) continue;
+      total++;
+      const reason = this.purgeRefusals.reason(tombstone.id);
+      if (reason !== undefined) refused.push({ id: tombstone.id, reason });
+      if (entry === undefined) (reason === undefined ? unindexed : unindexedRefused).push({ id: tombstone.id, runId: tombstone.runId, archivedBy });
+    }
+    // However many refused ones pile up, they never keep the others out of a bounded answer.
+    const named = [...unindexed.reverse(), ...unindexedRefused.reverse()].slice(0, UNINDEXED_LIMIT);
+    return { total, refused, unindexed: named.sort((a, b) => Date.parse(a.archivedBy) - Date.parse(b.archivedBy)) };
   }
   /** The bounded archive index, oldest first (docs/design-run-hub.md §4.1). */
   archived(): HubArchiveEntry[] { return this.archiveIndex.list(); }
@@ -456,7 +488,7 @@ export class Hub {
       if (archived) return copy(archived);
       const s = this.get(id);
       if (!terminal(s) || s.launch) throw new Error("only terminal drained submissions can be archived");
-      const tombstone: HubArchivedSubmission = { archived: true, id: s.id, runId: s.runId, requestDigest: s.requestDigest, contentDigest: s.contentDigest, ...(s.key ? { key: s.key } : {}) };
+      const tombstone: HubArchivedSubmission = { archived: true, id: s.id, runId: s.runId, requestDigest: s.requestDigest, contentDigest: s.contentDigest, ...(s.key ? { key: s.key } : {}), archivedAt: this.stamp() };
       if (this.fault) throw new Error(`hub persistence fault: ${this.fault}`);
       // History first: a crash before the snapshot commits leaves an index entry for a
       // still-live submission, which searches skip; the reverse would lose the entry.
@@ -468,7 +500,7 @@ export class Hub {
         ...(described.graph !== undefined ? { graph: described.graph } : {}),
         repoPath: s.input.repoPath, taskPath: s.input.taskPath, requestDigest: s.requestDigest,
         ...(described.request !== undefined ? { request: described.request } : {}),
-        acceptedAt: s.acceptedAt, settledAt: s.updatedAt, archivedAt: this.stamp(), state: s.state as HubArchiveEntry["state"],
+        acceptedAt: s.acceptedAt, settledAt: s.updatedAt, archivedAt: tombstone.archivedAt!, state: s.state as HubArchiveEntry["state"],
         ...(described.stateDir !== undefined ? { stateDir: described.stateDir } : {}),
         ...(blocker ? { blocker } : {}),
         ...(submissionOutcome(s) !== undefined ? { outcome: submissionOutcome(s)! } : {}),

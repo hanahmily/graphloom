@@ -238,6 +238,13 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     const runnerConfig = await loadRunnerConfig(hubRunEnvironment(environment, config)).catch(() => undefined);
     return runnerConfig === undefined ? undefined : { runner: createCliRunner(runnerConfig) };
   };
+  /** The run ids that have a state directory. A directory that cannot be read is an error, never "nothing is left". */
+  const runsOnDisk = async (): Promise<Set<string>> => new Set(await readdir(path.join(config.directory, "runs")).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }));
+  /** Why the hub refused the purge of a submission, remembered for the next look at a backlog; a hint, so a failure to write it is not the purge's. */
+  const purgeRefused = (id: string, reason?: string): Promise<void> => scheduler.markPurgeRefused(id, reason).catch(() => undefined);
   /** `hub purge` (§4.3): an archived submission's run files, never a live submission's. */
   const purge = async (id: string, dryRun: boolean, force: boolean): Promise<HubPurgeReport> => {
     const archived = scheduler.archivedSubmission(id);
@@ -254,6 +261,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
       // §4.3: the run-end teardown the run still owes runs before its files go; a rehearsal's ran on stand-ins.
       const teardown = dryRun ? undefined : entry?.rehearsal !== undefined ? ("skip" as const) : await purgeTeardownRunner();
       const report = await purgeRunFiles({ hubDirectory: config.directory, submissionId: tombstone.id, runId: tombstone.runId, ...(entry?.repoPath !== undefined ? { repoPath: entry.repoPath } : {}) }, { dryRun, force, installHomes, ...(teardown !== undefined ? { teardown } : {}) });
+      // What a forced purge would do says nothing about an unforced one.
+      if (!(dryRun && force)) await purgeRefused(tombstone.id);
       if (dryRun) return { ...report, ...(entry?.purgedAt !== undefined ? { purgedAt: entry.purgedAt } : {}) };
       let purgedAt: string | undefined;
       let indexError: string | undefined;
@@ -266,6 +275,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
       return { ...report, ...(purgedAt !== undefined ? { purgedAt } : {}), ...(indexError !== undefined ? { indexError } : {}) };
     } catch (error) {
       if (error instanceof HubHttpError) throw error;
+      // The kind of refusal, without the run, the files it lists or the advice, so that refusals can be counted by it.
+      await purgeRefused(tombstone.id, (error instanceof Error ? error.message : String(error)).replace(/^cannot delete run \S+: /, "").replaceAll(tombstone.runId, "<run>").split(/ \(|;/)[0]!);
       throw new HubHttpError(error instanceof Error ? error.message : String(error), 409);
     } finally { purging.delete(tombstone.id); }
   };
@@ -402,7 +413,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           if (filter === undefined) return respond(response, 200, await withRehearsals(status));
           const live = new Map<string, LiveRequest>();
           for (const item of status.submissions) live.set(item.id, await liveRequest(item));
-          return respond(response, 200, await withRehearsals(searchHub(status, scheduler.archived(), live, filter)));
+          const found = await withRehearsals(searchHub(status, scheduler.archived(), live, filter));
+          return respond(response, 200, filter.unpurged === true ? { ...found, unpurged: scheduler.unpurgedArchives(await runsOnDisk()) } : found);
         }
         if (request.method === "POST") {
           const body = await payload(request, ["taskPath", "key", "rehearsal", "preflight", "subject", "forceSubject"]);

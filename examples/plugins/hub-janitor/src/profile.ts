@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { MAX_ARCHIVE_BATCH, MAX_ARCHIVES_PER_RUN, MAX_HIGH_WATER, MAX_PREVIEW_LIMIT, MAX_PURGE_BATCH, MAX_REMOVE_BATCH } from "./constants.js";
+import { DEFAULT_PREVIEW_LIMIT, MAX_ARCHIVE_BATCH, MAX_ARCHIVES_PER_RUN, MAX_HIGH_WATER, MAX_PREVIEW_LIMIT, MAX_PURGE_BATCH, MAX_PURGES_PER_RUN, MAX_REMOVE_BATCH } from "./constants.js";
 
 /** The janitor's profile (the task's config), checked and with its defaults applied. */
 export interface Profile {
@@ -22,6 +22,7 @@ export interface Profile {
     maxArchivesPerRun: number;
     /** With more submissions retained than this, succeeded runs are archived before their age, oldest first, until the hub is back at it. Absent: never. */
     highWaterSubmissions?: number;
+    /** Most runs purged in one run of the janitor, in batches of what one executor call takes. */
     maxPurgesPerRun: number;
     /** Most oldest-first purge candidates previewed (the hub's dry run) while looking for `maxPurgesPerRun` purgeable ones. */
     purgePreviewLimit: number;
@@ -89,6 +90,7 @@ export function parseProfile(config: unknown): Profile {
     need(typeof health.minFreeDiskGiB === "number" && Number.isFinite(health.minFreeDiskGiB) && health.minFreeDiskGiB > 0 && health.minFreeDiskGiB <= 1_000_000, "health.minFreeDiskGiB must be a positive number");
   }
 
+  const maxPurgesPerRun = integer("history.maxPurgesPerRun", history.maxPurgesPerRun, MAX_PURGE_BATCH, 1, MAX_PURGES_PER_RUN);
   const resolved: Profile = {
     name: config.name.trim(),
     apply: config.apply === true,
@@ -106,8 +108,8 @@ export function parseProfile(config: unknown): Profile {
       purgeAfterDays: integer("history.purgeAfterDays", history.purgeAfterDays, 90, 2, MAX_DAYS),
       maxArchivesPerRun: integer("history.maxArchivesPerRun", history.maxArchivesPerRun, MAX_ARCHIVE_BATCH, 1, MAX_ARCHIVES_PER_RUN),
       ...(history.highWaterSubmissions !== undefined ? { highWaterSubmissions: integer("history.highWaterSubmissions", history.highWaterSubmissions, 0, 1, MAX_HIGH_WATER) } : {}),
-      maxPurgesPerRun: integer("history.maxPurgesPerRun", history.maxPurgesPerRun, MAX_PURGE_BATCH, 1, MAX_PURGE_BATCH),
-      purgePreviewLimit: integer("history.purgePreviewLimit", history.purgePreviewLimit, 200, 1, MAX_PREVIEW_LIMIT),
+      maxPurgesPerRun,
+      purgePreviewLimit: integer("history.purgePreviewLimit", history.purgePreviewLimit, Math.max(DEFAULT_PREVIEW_LIMIT, 2 * maxPurgesPerRun), 1, MAX_PREVIEW_LIMIT),
     },
   };
   // A purge counts from the archive time, so it must wait longer than any archive age: a run is never purged sooner than it could have been archived.

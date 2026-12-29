@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "hub-janitor";
-export const GRAPH_VERSION = "0.3.0";
+export const GRAPH_VERSION = "0.4.0";
 export const PRIVATE_STATE_SCHEMA = "hub-janitor-private-v1";
 
 /** The graph's one node: it inspects, plans, applies (with `apply: true`) and reports, as jobs in that order. */
@@ -33,8 +33,8 @@ export const READ_GRANT = "hubMaintenance.allowUnrestricted";
 export const WRITE_GRANT = "hubMaintenance.allowWrites";
 
 /**
- * Per-call caps of the executors (executors/hub-maintenance/src/executors.ts). The per-run caps of purges and removals stay within
- * them; archives go in as many calls as `history.maxArchivesPerRun` needs.
+ * Per-call caps of the executors (executors/hub-maintenance/src/executors.ts). The per-run cap of removals stays within them;
+ * archives and purges go in as many calls as `history.maxArchivesPerRun` and `history.maxPurgesPerRun` need.
  */
 export const MAX_ARCHIVE_BATCH = 50;
 export const MAX_PURGE_BATCH = 20;
@@ -51,16 +51,19 @@ export const MAX_PREVIEW_BATCH = 20;
 export const MAX_LOOKUP_BATCH = 50;
 /** The most `history.maxArchivesPerRun` may be (docs/design-hub-janitor.md section 7 has the jobs it takes); absent, it stays one batch. */
 export const MAX_ARCHIVES_PER_RUN = 1000;
+/** The most `history.maxPurgesPerRun` may be; absent, it stays one batch. */
+export const MAX_PURGES_PER_RUN = 500;
 /** Most further inventory pages one run reads for the archive candidates, all categories together (a page lists what fits 16 KiB, about 75 entries). */
 export const MAX_ARCHIVE_PAGES = 30;
 /** The most `history.highWaterSubmissions` may be: the hub never retains more. Absent, nothing is archived before its age. */
 export const MAX_HIGH_WATER = 10_000;
 /** A succeeded run is never archived younger than this, however full the hub is. */
 export const EARLY_MIN_AGE_DAYS = 1;
-/** `history.purgePreviewLimit` goes up to the most one run-inventory call may ask for (the executor takes 500). */
-export const MAX_PREVIEW_LIMIT = 500;
+/** The most `history.purgePreviewLimit` may be, and what it is unless the profile raises `maxPurgesPerRun` over half of it. */
+export const MAX_PREVIEW_LIMIT = 1000;
+export const DEFAULT_PREVIEW_LIMIT = 200;
 /** Most inventory pages one run reads for the purge candidates (each lists what fits 16 KiB, about 75 entries). */
-export const MAX_PURGE_PAGES = 10;
+export const MAX_PURGE_PAGES = 20;
 /** Runs looked up for the containers are at most this many times the removal cap. */
 export const LOOKUP_FACTOR = 2;
 /** Most entries one run-inventory call returns. */

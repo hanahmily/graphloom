@@ -88,11 +88,11 @@ const definition: GraphDefinition = {
     { requirementId: REQUIREMENT_REPORT, validatorId: "report", version: "1" },
   ],
   // No agent job exists, so the allowance is the smallest legal declaration (every budget is positive and the
-  // reserve is below the allowance). The jobs budget covers the longest run a profile allows, about 121 jobs: 85 inspect jobs (4 probes,
-  // 6 inventories, up to 30 further pages of archive and 9 of purge candidates, about 34 purge previews at the largest `purgePreviewLimit`
-  // (25 full batches and up to 9 partial ones, one per later page), 2 run lookups), up to 12 parts of a plan of 1,000 archives, 22 write
-  // batches (20 of archives), the apply record and the report record; about 45 clear 500 due runs. The rest is room for retries.
-  defaultBudgets: { agentInvocations: 2, recoveryReserve: 1, jobs: 160 },
+  // reserve is below the allowance). The jobs budget covers the longest run a profile allows, about 195 jobs: 131 inspect jobs (4 probes,
+  // 6 inventories, up to 30 further pages of archive and 19 of purge candidates, about 70 purge previews at the largest `purgePreviewLimit`
+  // (50 full batches and up to 20 partial ones, one per page), 2 run lookups), up to 15 parts of a plan of 1,000 archives and 500 purges, 46 write
+  // batches (20 of archives, 25 of purges), the apply record and the report record; about 45 archive 500 due runs, and about 75 purge 500. The rest is room for retries.
+  defaultBudgets: { agentInvocations: 2, recoveryReserve: 1, jobs: 240 },
 };
 
 export function createGraph(): GraphPlugin {

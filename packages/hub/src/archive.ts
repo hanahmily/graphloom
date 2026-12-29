@@ -71,6 +71,40 @@ export class HubArchiveIndex {
   }
 }
 
+/** Most refused purges remembered; beyond it the oldest is forgotten, and asked about again. */
+export const PURGE_REFUSALS = 10_000;
+export const PURGE_REFUSALS_FILE = "purge-refusals.json";
+const REFUSAL_CHARS = 120;
+
+/**
+ * Which archived submissions' last purge, or dry run of one, the hub refused, and why (docs/design-run-hub.md §4.3), so whoever
+ * clears a backlog can ask about the others first. A hint in its own small file: a lost or damaged one starts empty, and
+ * scheduler.json, whose room admission counts and older GraphLooms read, never grows with it.
+ */
+export class HubPurgeRefusals {
+  private constructor(private readonly file: string, private readonly hubId: string, private refused: Map<string, string>) {}
+
+  static async open(directory: string, hubId: string): Promise<HubPurgeRefusals> {
+    const file = path.join(directory, PURGE_REFUSALS_FILE);
+    const value = await readFile(file, "utf8").then((text) => JSON.parse(text) as { hubId?: unknown; refused?: unknown } | null).catch(() => undefined);
+    const rows = value?.hubId === hubId && Array.isArray(value.refused) ? value.refused as unknown[] : [];
+    return new HubPurgeRefusals(file, hubId, new Map(rows.flatMap((row) => Array.isArray(row) && typeof row[0] === "string" && typeof row[1] === "string" ? [[row[0], row[1]] as const] : [])));
+  }
+
+  reason(id: string): string | undefined { return this.refused.get(id); }
+
+  /** Remembers the refusal, or forgets it without a `reason`. Written only when something changes. */
+  async set(id: string, reason: string | undefined): Promise<void> {
+    const short = reason === undefined ? undefined : clip(reason, REFUSAL_CHARS);
+    if (this.refused.get(id) === short) return;
+    const next = new Map(this.refused);
+    if (short === undefined) next.delete(id); else next.set(id, short);
+    for (const oldest of next.keys()) { if (next.size <= PURGE_REFUSALS) break; next.delete(oldest); }
+    await durableWrite(this.file, `${JSON.stringify({ schemaVersion: 1, hubId: this.hubId, refused: [...next] })}\n`);
+    this.refused = next;
+  }
+}
+
 function serialize(hubId: string, entries: HubArchiveEntry[]): string {
   return `${JSON.stringify({ schemaVersion: 1, hubId, entries } satisfies ArchiveIndexFile)}\n`;
 }

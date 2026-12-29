@@ -474,10 +474,18 @@ async function hubPurge(ids: string[], values: Record<string, string | boolean |
     const { before, rehearsal, ...search } = values;
     const filter = listFilter({ ...Object.fromEntries(Object.entries(search).filter(([name]) => PURGE_FILTERS.includes(name))), archived: true, limit: String(HUB_LIST_LIMIT_MAX) }, now);
     const cutoff = typeof before === "string" ? Date.parse(pointInTime(before, now, "before")) : undefined;
-    const status = await hubRequest<HubStatus>("GET", `/v1/submissions?${listQuery(filter).toString()}`, undefined, socket);
+    // A run the archive index no longer holds has only its age to be found by: any other filter leaves it out.
+    const byAge = filters.every((name) => name === "before");
+    const list = (unpurged: boolean) => hubRequest<HubStatus>("GET", `/v1/submissions?${listQuery({ ...filter, ...(unpurged ? { unpurged } : {}) }).toString()}`, undefined, socket);
+    const status = await list(byAge).catch((error: unknown) => {
+      // The running hub may be older than this command until it restarts.
+      if (byAge && error instanceof HubHttpError && error.status === 400) return list(false);
+      throw error;
+    });
     const entries = (status.archived ?? []).filter((entry) => (cutoff === undefined || Date.parse(entry.archivedAt) < cutoff) && (rehearsal !== true || entry.rehearsal !== undefined));
     skipped = entries.filter((entry) => entry.purgedAt !== undefined).length;
-    targets = entries.filter((entry) => entry.purgedAt === undefined).map((entry) => entry.id);
+    const unindexed = (status.unpurged?.unindexed ?? []).filter((item) => cutoff === undefined || Date.parse(item.archivedBy) < cutoff);
+    targets = [...unindexed.map((item) => item.id), ...entries.filter((entry) => entry.purgedAt === undefined).map((entry) => entry.id)];
   }
   const results: HubPurgeResult[] = [];
   for (const id of targets) {

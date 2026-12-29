@@ -22,11 +22,13 @@ export interface HubListFilter {
   grep?: string;
   limit?: number;
   archived?: boolean;
+  /** Also answer which archived submissions are not purged yet (§4.3), whatever the other filters. */
+  unpurged?: boolean;
 }
 
 export const HUB_STATES: readonly HubSchedulingState[] = ["queued", "starting", "running", "exiting", "stopping", "waiting", "paused", "blocked", "succeeded", "failed", "canceled"];
 export const HUB_LIST_LIMIT_MAX = 10_000;
-const SEARCH_PARAMS = ["state", "graph", "repo", "key", "since", "until", "grep", "limit", "archived"];
+const SEARCH_PARAMS = ["state", "graph", "repo", "key", "since", "until", "grep", "limit", "archived", "unpurged"];
 
 /** The search a `GET /v1/submissions` query names, or undefined for the plain queue listing. */
 export function parseListQuery(query: URLSearchParams): HubListFilter | undefined {
@@ -51,6 +53,8 @@ export function parseListQuery(query: URLSearchParams): HubListFilter | undefine
   if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > HUB_LIST_LIMIT_MAX)) throw new Error(`limit must be an integer from 1 to ${HUB_LIST_LIMIT_MAX}`);
   const archived = one("archived");
   if (archived !== undefined && !["true", "false"].includes(archived)) throw new Error("archived must be true or false");
+  const unpurged = one("unpurged");
+  if (unpurged !== undefined && !["true", "false"].includes(unpurged)) throw new Error("unpurged must be true or false");
   const filter: HubListFilter = {
     ...(states.length ? { states: states as HubSchedulingState[] } : {}),
     ...(one("graph") !== undefined ? { graph: one("graph")! } : {}),
@@ -61,6 +65,7 @@ export function parseListQuery(query: URLSearchParams): HubListFilter | undefine
     ...(one("grep") !== undefined ? { grep: one("grep")! } : {}),
     ...(limit !== undefined ? { limit } : {}),
     ...(archived === "true" ? { archived: true } : {}),
+    ...(unpurged === "true" ? { unpurged: true } : {}),
   };
   return filter;
 }
@@ -72,6 +77,7 @@ export function listQuery(filter: HubListFilter): URLSearchParams {
   for (const name of ["graph", "repo", "key", "since", "until", "grep"] as const) if (filter[name] !== undefined) query.set(name, filter[name]!);
   if (filter.limit !== undefined) query.set("limit", String(filter.limit));
   if (filter.archived) query.set("archived", "true");
+  if (filter.unpurged) query.set("unpurged", "true");
   return query;
 }
 

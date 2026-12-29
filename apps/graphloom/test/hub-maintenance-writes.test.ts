@@ -185,6 +185,62 @@ describe("hub-purge against a real hub", () => {
   });
 });
 
+/** Drops the oldest `n` entries of the hub's archive index, as archiving past its 5,000 entries does. */
+function evict(hub: Hub, n: number): void {
+  const index = (hub.service.hub as unknown as { archiveIndex: { entries: unknown[] } }).archiveIndex;
+  index.entries = index.entries.slice(n);
+}
+
+describe("runs the hub's archive index dropped, and refused purges, against a real hub", () => {
+  it("finds, previews and purges a dropped run by its age, never before the cutoff, and then has nothing left of it", async () => {
+    const hub = await realHub();
+    const [dropped, kept] = [await settled(hub, "dropped"), await settled(hub, "kept")];
+    await call("hub-archive", { items: [planned(dropped), planned(kept)] });
+    const [files, keptFiles] = [await runFiles(hub, dropped), await runFiles(hub, kept)];
+    evict(hub, 1);
+    const cutoff = new Date(Date.now() + 60_000).toISOString();
+    const list = await call("run-inventory", { scope: "archived", before: cutoff, unindexed: true });
+    expect(list["entries"]).toEqual([expect.objectContaining({ id: dropped.id, runId: dropped.runId, state: "unknown", unindexed: true }), expect.objectContaining({ id: kept.id, state: "canceled" })]);
+    expect(list["unpurged"]).toEqual({ total: 2, refused: 0, reasons: [], unindexed: 1 });
+    const archivedAt = list["entries"][0].archivedAt as string;
+    expect((await call("run-inventory", { scope: "archived", before: archivedAt, unindexed: true }))["entries"]).toEqual([]);
+
+    const early = await call("hub-purge", { items: [{ id: dropped.id, archivedBefore: archivedAt }] });
+    expect(outcomes(early)).toEqual({ [dropped.id]: "refused" });
+    expect(existsSync(files.stateDir)).toBe(true);
+    expect(outcomes(await call("hub-purge-preview", { ids: [dropped.id] }))).toEqual({ [dropped.id]: "would-remove" });
+    const out = await call("hub-purge", { items: [{ id: dropped.id, archivedBefore: cutoff }] });
+    expect(outcomes(out)).toEqual({ [dropped.id]: "purged" });
+    expect(existsSync(files.stateDir) || existsSync(files.worktreePath)).toBe(false);
+    expect(existsSync(keptFiles.stateDir)).toBe(true);
+    expect((await call("run-inventory", { scope: "archived", before: cutoff, unindexed: true }))["unpurged"]).toEqual({ total: 1, refused: 0, reasons: [], unindexed: 0 });
+  });
+
+  it("remembers what the hub refused, so the others can be asked for alone, until the hub would purge it", async () => {
+    const hub = await realHub();
+    const [dirty, clean] = [await settled(hub, "dirty"), await settled(hub, "clean")];
+    await call("hub-archive", { items: [planned(dirty), planned(clean)] });
+    const files = await runFiles(hub, dirty);
+    await runFiles(hub, clean);
+    const note = path.join(files.worktreePath, "notes.txt");
+    await writeFile(note, "uncommitted work\n");
+    const before = new Date(Date.now() + 60_000).toISOString();
+    const names = async (purgeRefused: boolean) => (await call("run-inventory", { scope: "archived", before, purgeRefused }))["entries"].map((e: { id: string }) => e.id);
+    expect(await names(false)).toEqual([dirty.id, clean.id]);
+    await call("hub-purge-preview", { ids: [dirty.id, clean.id] });
+    expect(await names(false)).toEqual([clean.id]);
+    expect(await names(true)).toEqual([dirty.id]);
+    expect(existsSync(note)).toBe(true);
+    expect((await call("run-inventory", { scope: "archived", before, purgeRefused: false }))["unpurged"]).toMatchObject({ total: 2, refused: 1, reasons: [{ reason: "its worktree has uncommitted changes", count: 1 }] });
+    // Looking at what a forced purge would remove is not the hub agreeing to an unforced one.
+    await hubRequest("POST", `/v1/submissions/${dirty.id}/purge`, { dryRun: true, force: true }, hub.socket);
+    expect(await names(true)).toEqual([dirty.id]);
+    await rm(note);
+    await call("hub-purge-preview", { ids: [dirty.id] });
+    expect(await names(false)).toEqual([dirty.id, clean.id]);
+  });
+});
+
 describe("docker-remove against a real hub", () => {
   it("removes only stopped GraphLoom containers whose run the hub holds as terminal (queued or archived, purged or not), through the fake docker", async () => {
     const hub = await realHub();

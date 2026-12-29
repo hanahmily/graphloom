@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -115,7 +115,7 @@ describe("package declaration", () => {
 describe("input validation", () => {
   const refused = (op: string, input: unknown) => checkExecutorInput(executor(op), input);
 
-  for (const op of ["hub-health", "docker-health", "disk-usage", "docker-list"]) {
+  for (const op of ["hub-health", "docker-health", "docker-list"]) {
     it(`${op} takes no input and refuses unknown properties and non-objects`, () => {
       expect(refused(op, {})).toBeUndefined();
       expect(refused(op, { extra: 1 })).toMatch(/extra/);
@@ -248,6 +248,72 @@ describe("disk-usage", () => {
     expect(payload(await run("disk-usage"))["disk"]).toEqual({ ok: false, problem: expect.stringContaining(HUB_STATE_ENV) });
     vi.stubEnv(HUB_STATE_ENV, path.join(os.tmpdir(), "hm-missing-state-dir"));
     expect(payload(await run("disk-usage"))["disk"]).toMatchObject({ ok: false, problem: expect.stringMatching(/ENOENT|cannot/) });
+  });
+});
+
+describe("disk-usage of the run files", () => {
+  async function runs(...names: string[]): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "hm-runs-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    vi.stubEnv(HUB_STATE_ENV, dir);
+    for (const name of names) {
+      await mkdir(path.join(dir, "runs", name, "scratch"), { recursive: true });
+      await writeFile(path.join(dir, "runs", name, "scratch", "cache"), "x".repeat(100 * 1024));
+    }
+    return dir;
+  }
+  /** A `du` first on PATH that prints `lines` and then does `rest`. */
+  async function fakeDu(lines: string, rest: string): Promise<void> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "hm-du-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(path.join(dir, "du"), `#!/bin/sh\nprintf '${lines}'\n${rest}\n`);
+    await chmod(path.join(dir, "du"), 0o755);
+    vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);
+  }
+  const measure = async (timeoutMs?: number) => payload(await run("disk-usage", { runFiles: true }, timeoutMs))["disk"];
+
+  it("measures the run directories only when asked", async () => {
+    await runs("hub-a", "hub-b");
+    const { runFiles } = await measure();
+    expect(runFiles).toEqual({ ok: true, bytes: expect.any(Number), runs: 2, measured: 2, complete: true });
+    expect(runFiles.bytes).toBeGreaterThanOrEqual(2 * 100 * 1024);
+    expect(runFiles.bytes).toBeLessThan(4 * 100 * 1024);
+    expect(payload(await run("disk-usage"))["disk"]).not.toHaveProperty("runFiles");
+  });
+
+  it("stops at its time limit with the directories it finished, and a line cut short is not counted", async () => {
+    const dir = await runs("hub-a", "hub-b", "hub-c");
+    await fakeDu(`100\\t${dir}/runs/hub-a\\n50\\t${dir}/runs/hub-b\\n9999\\t${dir}/ru`, "exec sleep 20");
+    const started = Date.now();
+    expect((await measure(1500)).runFiles).toEqual({ ok: true, bytes: 150 * 1024, runs: 3, measured: 2, complete: false });
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it("adds the worktrees of the hub's runs that exist, from a few of them", async () => {
+    const dir = await runs("hub-a");
+    const repo = path.join(dir, "repo");
+    for (const name of ["hub-a", "hub-b"]) {
+      await mkdir(path.join(repo, "graphloom", name), { recursive: true });
+      await writeFile(path.join(repo, "graphloom", name, "file"), "x".repeat(200 * 1024));
+    }
+    const entry = (runId: string, over = {}) => ({ archived: true, id: `s-${runId}`, runId, state: "succeeded", acceptedAt: "2026-07-01T00:00:00.000Z", repoPath: repo, ...over });
+    await hub((r) => hubListReply({ submissions: [{ id: "s-a", runId: "hub-a", state: "succeeded", acceptedAt: "2026-07-01T00:00:00.000Z", input: { repoPath: repo } }], archive: [entry("hub-b"), entry("hub-gone"), entry("../../runs", {}), entry("hub-c", { purgedAt: "2026-08-01T00:00:00.000Z" })] }, r.url));
+    const { worktrees } = (await measure()).runFiles;
+    expect(worktrees).toEqual({ count: 2, measured: 2, bytes: expect.any(Number) });
+    expect(worktrees.bytes).toBeGreaterThanOrEqual(400 * 1024);
+    expect(worktrees.bytes).toBeLessThan(600 * 1024);
+    await hub(() => ({ status: 503, body: { error: "hub is shutting down" } }));
+    expect((await measure()).runFiles).not.toHaveProperty("worktrees");
+  });
+
+  it("keeps a whole measure although a file went away under it, and says when there is none", async () => {
+    const dir = await runs("hub-a");
+    await fakeDu(`8\\t${dir}/runs/hub-a\\n12\\t${dir}/runs\\n`, "echo 'du: cannot access x' >&2; exit 1");
+    expect((await measure()).runFiles).toEqual({ ok: true, bytes: 8 * 1024, runs: 1, measured: 1, complete: true });
+    await fakeDu("", "echo 'du: broken' >&2; exit 1");
+    expect(await measure()).toMatchObject({ ok: true, runFiles: { ok: false, problem: "du: du: broken" } });
+    await rm(path.join(dir, "runs"), { recursive: true });
+    expect((await measure()).runFiles).toEqual({ ok: true, bytes: 0, runs: 0, measured: 0, complete: true });
   });
 });
 
@@ -465,6 +531,54 @@ describe("run-inventory", () => {
     expect(await q({ rehearsal: false })).toEqual(["a-00001", "a-00003", "a-00004"]);
     expect(await q({ graph: "fix-graph" })).toEqual(["a-00001"]);
     expect(await q({ notGraph: "fix-graph" })).toEqual(["a-00002", "a-00003", "a-00004"]);
+  });
+
+  describe("runs the archive index dropped and purges the hub refused before", () => {
+    const at = (day: number) => `2026-08-${String(day).padStart(2, "0")}T00:00:00.000Z`;
+    const entry = (name: string, day: number) => ({ archived: true, id: name, runId: `run-${name}`, state: "succeeded", acceptedAt: "2026-07-01T00:00:00.000Z", archivedAt: at(day), settledAt: at(day), repoPath: "/r", taskPath: "/t", requestDigest: "d" });
+    const data: FakeHubData = {
+      submissions: [], archive: [entry("s-a", 3), entry("s-b", 4)],
+      unpurged: { total: 9, refused: [{ id: "s-a", reason: "dirty" }, { id: "s-old", reason: "dirty" }], unindexed: [{ id: "s-older", runId: "run-older", archivedBy: at(1) }, { id: "s-old", runId: "run-old", archivedBy: at(2) }, { id: "s-late", runId: "run-late", archivedBy: at(10) }] },
+    };
+    const list = async (input: Record<string, unknown> = {}) => payload(await run("run-inventory", { scope: "archived", before: at(10), ...input }));
+    const names = (out: Record<string, any>) => out["entries"].map((e: { id: string }) => e.id);
+
+    it("lists dropped runs among the others only when asked, by the time they were archived at or before, with what is not purged in all", async () => {
+      await hub((r) => hubListReply(data, r.url));
+      const out = await list({ unindexed: true });
+      expect(names(out)).toEqual(["s-older", "s-old", "s-a", "s-b"]);
+      expect(out["entries"][0]).toEqual({ id: "s-older", runId: "run-older", archivedAt: at(1), state: "unknown", rehearsal: false, unindexed: true });
+      expect(out["unpurged"]).toEqual({ total: 9, refused: 2, reasons: [{ reason: "dirty", count: 2 }], unindexed: 3 });
+      expect(names(await list({ unindexed: true, notBefore: at(2) }))).toEqual(["s-old", "s-a", "s-b"]);
+      expect(names(await list({ unindexed: true, notBefore: at(2), afterId: "s-old" }))).toEqual(["s-a", "s-b"]);
+      expect(names(await list({ unindexed: true, notBefore: at(2), afterId: "s-olc" }))).toEqual(["s-old", "s-a", "s-b"]);
+      expect(names(await list())).toEqual(["s-a", "s-b"]);
+    });
+
+    it("leaves out the refused ones, counting them, or lists only those", async () => {
+      await hub((r) => hubListReply(data, r.url));
+      const others = await list({ unindexed: true, purgeRefused: false });
+      expect(names(others)).toEqual(["s-older", "s-b"]);
+      expect(others["counts"]).toEqual({ matched: 2, returned: 2, refused: 2 });
+      expect(names(await list({ unindexed: true, purgeRefused: true }))).toEqual(["s-old", "s-a"]);
+    });
+
+    it("asks a hub older than the question again without it: every indexed run, none refused", async () => {
+      const fake = await hub((r) => hubListReply({ submissions: [], archive: data.archive }, r.url));
+      const out = await list({ unindexed: true, purgeRefused: false });
+      expect(names(out)).toEqual(["s-a", "s-b"]);
+      expect(out["counts"]).toEqual({ matched: 2, returned: 2, refused: 0 });
+      expect(out).not.toHaveProperty("unpurged");
+      expect(fake.requests).toHaveLength(2);
+    });
+
+    it("refuses either on live runs, and dropped runs with a filter on what is not known of them", () => {
+      const refused = (input: unknown) => checkExecutorInput(executor("run-inventory"), input);
+      expect(refused({ scope: "live", before: at(10), unindexed: true })).toMatch(/unindexed: only with scope archived/);
+      expect(refused({ scope: "archived", before: at(10), afterId: "s-1" })).toMatch(/afterId: only with notBefore/);
+      expect(refused({ scope: "live", before: at(10), purgeRefused: false })).toMatch(/purgeRefused: only with scope archived/);
+      for (const extra of [{ states: ["failed"] }, { graph: "hello" }, { notGraph: "hello" }, { rehearsal: false }]) expect(refused({ scope: "archived", before: at(10), unindexed: true, ...extra }), JSON.stringify(extra)).toMatch(/unindexed: only with every state/);
+    });
   });
 
   it("filters live submissions by state, rehearsal, graph and notGraph", async () => {

@@ -577,7 +577,28 @@ export interface HubStorage {
   /** Live submissions of an older GraphLoom, whose launches hold the hub to that version's smaller bounds (`HubSubmission.stateBounds`). */
   olderReaders?: number;
 }
-export interface HubArchivedSubmission { archived: true; id: string; runId: string; requestDigest: string; contentDigest: string; key?: string; }
+export interface HubArchivedSubmission {
+  archived: true; id: string; runId: string; requestDigest: string; contentDigest: string; key?: string;
+  /** When it was archived, so its run files can still be purged by age once the archive index dropped its entry; absent from a tombstone an older GraphLoom wrote. */
+  archivedAt?: string;
+}
+/**
+ * The archived submissions not purged yet, as `GET /v1/submissions?archived=true&unpurged=true` answers
+ * (docs/design-run-hub.md §4.3): those the archive index holds and does not mark purged, and those it no longer holds
+ * whose run directory still exists.
+ */
+export interface HubUnpurgedArchives {
+  total: number;
+  /** The ones whose last purge, or dry run of one, the hub refused, and why in a few words. */
+  refused: { id: string; reason: string }[];
+  /** The ones the archive index no longer holds, longest archived first; at most 10,000, those the hub did not refuse before the others. */
+  unindexed: HubUnindexedArchive[];
+}
+export interface HubUnindexedArchive {
+  id: string; runId: string;
+  /** It was archived at this time or before it: its own archive time, or for an older GraphLoom's tombstone the next later one the hub knows. */
+  archivedBy: string;
+}
 /**
  * What a key lookup finds (`Hub.lookupKey`): a live submission, or the tombstone of an archived one. `state` is the live
  * submission's scheduling state, or an archived one's final state while the archive index still holds its entry.
@@ -689,6 +710,8 @@ export interface HubStatus {
   summaries?: Record<string, HubRequestSummary>;
   /** Search replies with archived entries requested: matching archive index entries. */
   archived?: HubArchiveEntry[];
+  /** Search replies that asked for them (`unpurged=true`): the archived submissions not purged yet, whatever the other filters. */
+  unpurged?: HubUnpurgedArchives;
   /** Search replies only: matches before `limit` applied. */
   matched?: number;
   /** Each listed rehearsal submission's recorded verdict, by submission id. */

@@ -6,7 +6,7 @@
  * write executors reported. They are recorded through the record executor, which carries at most 12,000 bytes,
  * so each stays under MAX_RECORD_BYTES: lists are cut (and the cut counted) before anything is left out silently.
  */
-import { MAX_RECORD_BYTES } from "./constants.js";
+import { GIB, MAX_PURGE_BATCH, MAX_RECORD_BYTES } from "./constants.js";
 import { retainedOf, type Observations } from "./observations.js";
 import { bytesOf, notPreviewedText, purgePreviewOf, type Finding, type Plan } from "./plan.js";
 import type { Profile } from "./profile.js";
@@ -52,8 +52,50 @@ export function queueOf(obs: Observations, profile: Profile, removed: number): Q
   return { retained, ...(highWater !== undefined ? { highWater } : {}), afterwards: Math.max(0, retained - removed) };
 }
 
+const gib = (bytes: number): string => `${(bytes / GIB).toFixed(1)} GiB`;
+
+/**
+ * What the hub's run files take on the disk, and how many archived runs are not purged yet, whatever their age (of them, how many
+ * the hub refused to purge the last time). Each measure stops at a time limit: `bytes` is what the `measured` directories take,
+ * `aboutBytes` what all of them take at the same average. The sizes are from before this run
+ * `archived` and `purged` any, the count from after.
+ */
+export function runFilesOf(obs: Observations, archived: number, purged: number): Record<string, unknown> | undefined {
+  const files = obs.disk.runFiles;
+  const unpurged = obs.inventories.purge?.unpurged;
+  if (files === undefined && unpurged === undefined) return undefined;
+  const about = (part: { bytes: number; measured: number }, all: number): number | undefined => (part.measured > 0 && part.measured < all ? Math.round(part.bytes / part.measured * all) : undefined);
+  const texts: string[] = [];
+  const figures: Record<string, unknown> = {};
+  if (files?.ok === false) texts.push(`the run files could not be measured: ${files.problem}`);
+  if (files?.ok === true) {
+    const { bytes, runs, measured, complete, worktrees } = files;
+    const all = complete ? undefined : about(files, runs);
+    texts.push(complete ? `${gib(bytes)} in ${measured} run directories`
+      : measured === 0 ? `the run files were not measured in time (${runs} run directories)`
+      : `at least ${gib(bytes)} in the ${measured} of ${runs} run directories measured in time${all !== undefined ? `, about ${gib(all)} in all` : ""}`);
+    Object.assign(figures, { bytes, runs, measured, complete, ...(all !== undefined ? { aboutBytes: all } : {}) });
+    if (worktrees !== undefined && worktrees.count > 0) {
+      const trees = about(worktrees, worktrees.count);
+      texts.push(worktrees.measured === 0 ? `${worktrees.count} worktrees, not measured in time`
+        : trees === undefined ? `${gib(worktrees.bytes)} in ${worktrees.count} worktrees`
+        : `about ${gib(trees)} in ${worktrees.count} worktrees (${worktrees.measured} measured)`);
+      figures["worktrees"] = { ...worktrees, ...(trees !== undefined ? { aboutBytes: trees } : {}) };
+    }
+    // They often take more than the run directories, so a figure without them says so.
+    if (worktrees === undefined) texts.push("the runs' worktrees, which come on top, were not measured");
+  }
+  if (purged > 0 && texts.length > 0) texts.push("measured before this run's purges");
+  if (unpurged !== undefined) {
+    const left = Math.max(0, unpurged.total + archived - purged);
+    texts.push(`${left} archived run(s) not purged${unpurged.refused > 0 ? `; the hub had refused to purge ${unpurged.refused} before this run${unpurged.reasons.length > 0 ? ` (${unpurged.reasons.map((r) => `${r.count}: ${r.reason}`).join("; ")})` : ""}` : ""}`);
+    Object.assign(figures, { notPurged: left, refusedBefore: unpurged.refused, ...(unpurged.reasons.length > 0 ? { refusedReasons: unpurged.reasons } : {}) });
+  }
+  return { text: texts.join("; "), ...figures };
+}
+
 const LIST_LIMITS = [200, 50, 25, 10, 5, 0] as const;
-/** How many archived ids the report keeps when a large run's do not all fit. */
+/** How many archived ids, and purged ones of more than a batch, the report keeps when a large run's do not all fit. */
 const ARCHIVED_LIMITS = [250, 200, 150, 100, 50, 25, 10, 0] as const;
 
 function limited<T>(list: readonly T[], limit: number, cut: Record<string, number>, name: string): T[] {
@@ -67,6 +109,7 @@ export function buildReport(obs: Observations, plan: Plan, profile: Profile, res
   const outcomes = outcomesOf(results);
   const planned = plannedOf(plan);
   const archivedCount = outcomes.acted["hub-archive"].length;
+  const runFiles = runFilesOf(obs, archivedCount, outcomes.acted["hub-purge"].length);
   const queue = queueOf(obs, profile, applied ? archivedCount : planned.archive);
   // The plan's last `archiveEarly` archives are the ones taken before their configured age.
   const earlyIds = new Set(plan.archive.slice(plan.archive.length - (plan.archiveEarly ?? 0)).map((i) => i.id));
@@ -87,10 +130,10 @@ export function buildReport(obs: Observations, plan: Plan, profile: Profile, res
 
   /**
    * `limit` cuts the informational lists (blocked purges, the ids a report-only run would act on, refusals and failures: their
-   * counts stay); `archived` cuts the list of archived ids, and `acted` the lists of what was purged, removed or has an unknown
-   * outcome: each is WHOLE until the ones before it are cut.
+   * counts stay); `archived` cuts the list of archived ids, `purged` that of the purged ones, and `acted` the lists of what was purged,
+   * removed or has an unknown outcome: each is WHOLE until the ones before it are cut.
    */
-  const build = (limit: number, keep: { findings: number; notes: number }, archived = WHOLE, acted = WHOLE): Record<string, unknown> => {
+  const build = (limit: number, keep: { findings: number; notes: number }, archived = WHOLE, acted = WHOLE, purged = WHOLE): Record<string, unknown> => {
     const cut: Record<string, number> = {};
     const base: Record<string, unknown> = {
       ...(plan.observedAt !== undefined ? { observedAt: plan.observedAt } : {}),
@@ -101,6 +144,7 @@ export function buildReport(obs: Observations, plan: Plan, profile: Profile, res
       candidates: plan.candidates,
       planned: { ...planned, ...(earlyIds.size > 0 ? { archiveEarly: earlyIds.size } : {}) },
       ...(queue !== undefined ? { queue } : {}),
+      ...(runFiles !== undefined ? { runFiles } : {}),
     };
     if (blocked.length > 0) {
       base["purgeBlocked"] = {
@@ -120,7 +164,7 @@ export function buildReport(obs: Observations, plan: Plan, profile: Profile, res
     } else {
       base["result"] = {
         archived: limited(outcomes.acted["hub-archive"], archived, cut, "result.archived"),
-        purged: limited(outcomes.acted["hub-purge"], acted, cut, "result.purged"),
+        purged: limited(outcomes.acted["hub-purge"], Math.min(acted, purged), cut, "result.purged"),
         removed: limited(outcomes.acted["docker-remove"], acted, cut, "result.removed"),
         unknown: limited(outcomes.unknown, acted, cut, "result.unknown"),
         refused: limited(outcomes.refused, limit, cut, "result.refused"),
@@ -155,9 +199,20 @@ export function buildReport(obs: Observations, plan: Plan, profile: Profile, res
       if (archived < archivedCount && fits(report)) return report;
     }
   }
-  // 3. Findings and notes alone are too long: keep their heads, still with every purged, removed and unknown id.
+  // So are more than a batch of purged ids: a few of each list then, never fewer purged ones than a batch.
+  const purgedCount = outcomes.acted["hub-purge"].length;
+  const purgedLimit = purgedCount > MAX_PURGE_BATCH ? MAX_PURGE_BATCH : WHOLE;
+  if (purgedCount > MAX_PURGE_BATCH) {
+    for (const limit of [10, 0]) {
+      for (const kept of ARCHIVED_LIMITS.filter((n) => n < Math.max(archivedCount, purgedCount) && n >= MAX_PURGE_BATCH)) {
+        const report = build(limit, all, kept, WHOLE, kept);
+        if (fits(report)) return report;
+      }
+    }
+  }
+  // 3. Findings and notes alone are too long: keep their heads, still with every purged (of a large run a batch), removed and unknown id.
   for (const keep of [{ findings: 10, notes: 6 }, { findings: 5, notes: 3 }, { findings: 0, notes: 0 }]) {
-    const report = build(0, keep, 0);
+    const report = build(0, keep, 0, WHOLE, purgedLimit);
     if (fits(report)) return report;
   }
   // 4. Only now cut those, and say so in the report (`actedCut`).
