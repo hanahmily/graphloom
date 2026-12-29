@@ -93,7 +93,7 @@ describe("Fix, Review and Deliver", () => {
       ["a workflow edit", { fixStatus: "A\tseries/merge_test.go\nM\t.github/workflows/ci.yml\n" }, undefined, "never lets a fix change"],
       ["no test file", { fixStatus: "M\tseries/merge.go\n" }, { fix: { ...fixed, regressionTests: ["series/merge.go"] } }, "no test file"],
       ["nothing changed", { fixStatus: "" }, undefined, "changed nothing"],
-      ["too many files", { fixStatus: Array.from({ length: 201 }, (_, i) => `A\tf${i}.go`).join("\n") + "\n" }, undefined, "more than 200 files"],
+      ["too many files", { fixStatus: Array.from({ length: 201 }, (_, i) => `A\tf${i}.go`).join("\n") + "\n" }, undefined, "more than 200"],
       ["a deleted test", { fixStatus: "A\tseries/merge_test.go\nD\tseries/old_test.go\n" }, undefined, "deletes a test"],
       ["a test the status does not show", {}, { fix: { ...fixed, regressionTests: ["series/other_test.go"] } }, "not among the changed files"],
       ["a test that passes at the base", { baseExit: 0 }, undefined, "does not reproduce the failure"],
@@ -168,10 +168,10 @@ describe("the scripts, in a real repository", () => {
   const sh = (script: string, ...args: string[]) => spawnSync("sh", ["-c", script, "id", ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GRAPHLOOM_REPORT_FILE: path.join(repo, "..", "report.txt") } });
 
   it("lists the staged change without .graphloom, runs a check at the base with only the tests applied, and the same check with the change", () => {
-    expect(changedFiles(sh(STATUS_SCRIPT).stdout)).toEqual([["M", "a.txt"], ["A", "t_test.go"]]);
+    expect((sh(STATUS_SCRIPT).stdout, changedFiles(readFileSync(path.join(repo, "..", "report.txt"), "utf8")))).toEqual([["M", "a.txt"], ["A", "t_test.go"]]);
     const check = ["sh", "-c", "grep -q fixed a.txt || ! test -f t_test.go"];
-    expect(sh(BASE_SCRIPT, "unit", "1", "t_test.go", ...check).stdout).toContain("base unit 1");
-    expect(sh(BASE_SCRIPT, "unit", "1", "t_test.go", "sh", "-c", "exit 3").stdout).toContain("base unit control-failed");
+    expect(sh(BASE_SCRIPT, "unit", "t_test.go", ...check).stdout).toContain("base unit 1");
+    expect(sh(BASE_SCRIPT, "unit", "t_test.go", "sh", "-c", "exit 3").stdout).toContain("base unit control-failed");
     expect(sh(CHECK_SCRIPT, "unit", ...check).stdout).toContain("check unit 0");
     expect(execFileSync("git", ["worktree", "list"], { cwd: repo, encoding: "utf8" }).trim().split("\n")).toHaveLength(1);
   });

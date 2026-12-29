@@ -354,7 +354,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
       case "status":
         return command(FIX_STAGE, "List what the change touches against the base head", { id: STATUS_ID, argv: ["sh", "-c", STATUS_SCRIPT, STATUS_ID], timeoutMs: 60_000 }, true);
       case "base":
-        return command(FIX_STAGE, `Run the check ${s.check.id} at the base head with only the new test files applied: it must fail`, { id: baseCheckId(s.check.id), argv: ["sh", "-c", BASE_SCRIPT, baseCheckId(s.check.id), s.check.id, String(s.files.length), ...s.files, ...s.check.argv], timeoutMs: s.check.timeoutMs });
+        return command(FIX_STAGE, `Run the check ${s.check.id} at the base head with only the new test files applied: it must fail`, { id: baseCheckId(s.check.id), argv: ["sh", "-c", BASE_SCRIPT, baseCheckId(s.check.id), s.check.id, s.files.join("\n"), ...s.check.argv], timeoutMs: s.check.timeoutMs });
       case "check":
         return command(FIX_STAGE, `Run the check ${s.check.id} with the change: it must pass`, { id: checkId(s.check.id), argv: ["sh", "-c", CHECK_SCRIPT, checkId(s.check.id), s.check.id, ...s.check.argv], timeoutMs: s.check.timeoutMs });
       default:

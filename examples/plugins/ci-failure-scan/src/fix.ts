@@ -89,7 +89,10 @@ const MAX_CHANGED_FILES = 200;
 export const STATUS_SCRIPT = String.raw`set -u
 ${GIT}
 g add -A -- . ':!.graphloom' >/dev/null 2>&1
-g diff --cached --name-status --no-renames | head -n 201`;
+list=$(g diff --cached --name-status --no-renames)
+n=$(printf '%s\n' "$list" | grep -c . || true)
+{ printf 'status %s\n' "$n"; printf '%s\n' "$list" | head -n 201; } | head -c 60000 > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
+printf 'status %s\n' "$n"`;
 
 /** The staged change against the base head as one diff, cut at the bound; the first line says whether it was cut. */
 export const DIFF_SCRIPT = String.raw`set -u
@@ -107,9 +110,8 @@ printf '%s\n' "$h"`;
  */
 export const BASE_SCRIPT = String.raw`set -u
 ${GIT}
-id="$1"; n="$2"; shift 2
-files=""; while [ "$n" -gt 0 ]; do files="$files$1
-"; shift; n=$((n - 1)); done
+id="$1"; files="$2
+"; shift 2
 root=$(g rev-parse --show-toplevel); tmp=$(mktemp -d)
 if ! g worktree add --detach -q "$tmp/w" HEAD >/dev/null 2>&1; then echo "base $id error"; rm -rf "$tmp"; exit 0; fi
 ( cd "$tmp/w" && "$@" ) >"$tmp/control" 2>&1; control=$?
@@ -307,13 +309,17 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (status === undefined) return { kind: "next", step: { kind: "status" } };
   if (isProblem(status)) return { kind: "problem", problem: status.problem };
   const files = changedFiles(status.text);
+  const total = /^status (\d+)$/m.exec(status.text);
+  if (total === null) return { kind: "problem", problem: `the status command printed no count: ${status.text.slice(0, 120)}` };
+  if (Number(total[1]) > MAX_CHANGED_FILES) return { kind: "unfixed", at: "fix", reason: `the change touches ${total[1]} files, more than ${MAX_CHANGED_FILES}; the graph cannot check a list that long for protected paths` };
+  if (files.length !== Number(total[1])) return { kind: "problem", problem: `the status list holds ${files.length} of ${total[1]} files` };
   if (files.length === 0) return { kind: "unfixed", at: "fix", reason: "the implementer changed nothing" };
-  if (files.length > MAX_CHANGED_FILES) return { kind: "unfixed", at: "fix", reason: `the change touches more than ${MAX_CHANGED_FILES} files; the graph cannot check a list that long for protected paths` };
   const protectedHit = files.find(([, p]) => isProtectedPath(p));
   if (protectedHit !== undefined) return { kind: "unfixed", at: "fix", reason: `the change touches ${protectedHit[1]}, a path the graph never lets a fix change` };
   const paths = files.map(([, p]) => p);
   const tests = paths.filter(isTestPath).filter((p) => files.some(([s, q]) => q === p && (s === "A" || s === "M")));
   if (tests.length === 0) return { kind: "unfixed", at: "fix", reason: "the change adds or changes no test file" };
+  if (tests.join("\n").length > 3000) return { kind: "unfixed", at: "fix", reason: "the change adds or changes too many test files to run the base check on them" };
   if (fix.regressionTests.length === 0 || !fix.regressionTests.every((p) => paths.includes(p))) return { kind: "unfixed", at: "fix", reason: "the regression tests the implementer named are not among the changed files" };
   if (files.some(([s, p]) => s === "D" && isTestPath(p))) return { kind: "unfixed", at: "fix", reason: "the change deletes a test" };
 

@@ -114,7 +114,11 @@ export function simulate(options: SimulateOptions): Simulated {
     }
     if (command.id === COMMAND.ledgerRead) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: options.world.ledger ?? "ledger absent\nend\n", argv: command.argv }));
     else if (command.id.startsWith("fixclaim-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `claimed ${"e".repeat(40)}\n`, argv: command.argv }));
-    else if (command.id === "fix-status") evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: options.fixStatus ?? "A\tseries/merge_test.go\nM\tseries/merge.go\n", argv: command.argv }));
+    else if (command.id === "fix-status") {
+      const list = options.fixStatus ?? "A\tseries/merge_test.go\nM\tseries/merge.go\n";
+      const n = list.split("\n").filter((l) => l !== "").length;
+      evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `status ${n}\n`, report: `status ${n}\n${list}`, argv: command.argv }));
+    }
     else if (command.id === "fix-diff") {
       const text = "diff whole 90\ndiff --git a/series/merge.go b/series/merge.go\n-\treturn len(a) + len(b) + 1\n+\treturn len(a) + len(b)\n";
       evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: "diff whole 90\n", report: text, argv: command.argv }));
