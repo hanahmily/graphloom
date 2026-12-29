@@ -181,6 +181,43 @@ function classifierAgent(answer: Record<string, unknown> | "fail", jobs: JobSpec
   };
 }
 
+/** The ways an approval in force at Describe is gone, or cannot be told, when Approve reads the reviews again after the branch write (#578). */
+const LOST = ["dismissed", "unread", "partial"] as const;
+type Lost = (typeof LOST)[number];
+const REVIEWS_PATH = "/repos/acme/widget/pulls/7/reviews";
+
+/**
+ * A repository that dismisses stale approvals on a push, as the fake GitHub shows it: once `moved` says the head is another one,
+ * every approval reads DISMISSED. Then `unread` refuses the reviews from then on, and `partial` has more of them than the run reads.
+ */
+function losesApproval(g: FakeGitHub, lost: Lost, moved: () => boolean): void {
+  let done = false;
+  const before = g.onRequest;
+  g.onRequest = (req) => {
+    before?.(req);
+    if (!done && moved()) {
+      done = true;
+      const reviews = (g.reviews.get(7) ?? []).map((r) => (r.state === "APPROVED" ? { ...r, state: "DISMISSED" as const } : r));
+      const comment = (id: number): FakeReview => ({ id, user: "passer-by", body: "", state: "COMMENTED", commitId: HEAD, comments: [] });
+      g.reviews.set(7, lost === "partial" ? [...reviews, ...Array.from({ length: 301 }, (_, i) => comment(1_000 + i))] : reviews);
+      if (lost === "unread") g.refuseNext("GET", REVIEWS_PATH, 403, "Resource not accessible", 20);
+    }
+  };
+}
+const LOST_TEXT: Record<Lost, string> = { dismissed: "is dismissed after the branch write", unread: "could not be read again", partial: "not all read again" };
+/** Who approved (docs/design-pr-maintain.md §13.4): the maintainer a contributor's pull request, or, live on apache/skywalking-banyandb#1611, another committer the maintainer's own (`merge.selfApproval`). */
+const APPROVERS = {
+  "a contributor's, approved by the maintainer": { author: "contributor", by: { user: "maintainer", association: "MEMBER" }, includeAuthor: false },
+  "the maintainer's own, approved by another committer": { author: "maintainer", by: { user: "carol", association: "MEMBER" }, includeAuthor: true },
+} as const;
+const lostCases = (Object.keys(APPROVERS) as Array<keyof typeof APPROVERS>).flatMap((who) => [false, true].flatMap((reapproveAfterUpdate) => LOST.filter((lost) => lost === "dismissed" || !APPROVERS[who].includeAuthor).map((lost) => [who, reapproveAfterUpdate, lost] as const)));
+const lostProfile = (who: keyof typeof APPROVERS, reapproveAfterUpdate: boolean): Record<string, unknown> => ({
+  update: { scope: "all" },
+  loop: { author: "maintainer", includeAuthor: APPROVERS[who].includeAuthor },
+  merge: { enabled: false, selfApproval: "committer", ...(reapproveAfterUpdate ? { reapproveAfterUpdate } : {}) },
+});
+const lostReviews = (who: keyof typeof APPROVERS, commitId: string): FakeReview[] => [{ id: 1, ...APPROVERS[who].by, body: "LGTM", state: "APPROVED", commitId, comments: [] }];
+
 const writes = (g: FakeGitHub) => g.requests.filter((r) => r.method !== "GET" && r.path !== "/graphql");
 const pr = (g: FakeGitHub) => g.pulls[0]!;
 const comments = (g: FakeGitHub) => g.comments.get(7) ?? [];
@@ -719,6 +756,23 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
       expect(approvalsOf(withReview.github)).toEqual(["/repos/acme/widget/actions/runs/501/approve"]);
     }, 180_000);
 
+    it.each(lostCases)("%s, reapproveAfterUpdate %s: the update loses the approval (%s), and the run ends updated with CI not approved (#578)", async (who, reapproveAfterUpdate, lost) => {
+      const { report, github } = await run(`prc-lost-update-${lostCases.findIndex((c) => c[0] === who && c[1] === reapproveAfterUpdate && c[2] === lost)}`, {
+        ...trusted, maintain: lostProfile(who, reapproveAfterUpdate), reviews: lostReviews(who, HEAD), approveToken: true,
+        pull: { ...behind, author: APPROVERS[who].author, updateRuns: [ci(601)] },
+        setup: (g) => losesApproval(g, lost, () => pr(g).headSha !== HEAD),
+      });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "updated", nothingToDeliver: true });
+      expect(report.blocker).toContain(`CI not approved: no maintainer approval (`);
+      expect(report.blocker).toContain(LOST_TEXT[lost]);
+      if (lost === "dismissed") expect(report.blocker).toContain(`${APPROVERS[who].by.user}'s latest decision is dismissed after the branch write`);
+      expect(pr(github).headSha).not.toBe(HEAD);
+      expect(approvalsOf(github)).toEqual([]);
+      const state = await loadRunState(report.stateDir);
+      expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "update", "approve"]);
+    }, 120_000);
+
     it("the trust policy still holds an approved pull request's new head whose runs are not pull_request", async () => {
       const { report, github } = await run("prc-all-untrusted", { ...trusted, reviews: approved(), pull: { ...behind, updateRuns: [ci(601), ci(602, { event: "pull_request_target" })] } });
       expect(report.outcome?.label).toBe("held");
@@ -900,6 +954,26 @@ describe("pr-maintain's contributor loop: a changelog-only conflict (docs/design
       expect(report.blocker).toContain("CI not approved: no maintainer approval");
       expect(remote("rev-parse", "fix")).not.toBe(head);
       expect(await stages(report)).toEqual(["inspect", "describe", "integrate", "push"]);
+    }, 180_000);
+
+    it.each(lostCases)("%s, reapproveAfterUpdate %s: the push loses the approval (%s), and the run ends pushed with CI not approved (#578)", async (who, reapproveAfterUpdate, lost) => {
+      const { report, github, remote, head } = await branchRun(`prc-lost-push-${lostCases.findIndex((c) => c[0] === who && c[1] === reapproveAfterUpdate && c[2] === lost)}`, ...entries, {
+        ...trusted, reviews: lostReviews(who, "d".repeat(40)), maintain: lostProfile(who, reapproveAfterUpdate), approve: true, pull: { author: APPROVERS[who].author },
+        setup: (g, { remote }) => {
+          const before = remote("rev-parse", "fix");
+          // The fake GitHub does not see the git push: once the branch moves, the pull request it serves is at the pushed head.
+          g.onRequest = (req) => { if (req.method === "GET" && req.path === "/repos/acme/widget/pulls/7") g.pulls[0]!.headSha = remote("rev-parse", "fix"); };
+          losesApproval(g, lost, () => remote("rev-parse", "fix") !== before);
+        },
+      });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "pushed", nothingToDeliver: true });
+      expect(report.blocker).toContain("CI not approved: no maintainer approval (");
+      expect(report.blocker).toContain(LOST_TEXT[lost]);
+      if (lost === "dismissed") expect(report.blocker).toContain(`${APPROVERS[who].by.user}'s latest decision is dismissed after the branch write`);
+      expect(remote("rev-parse", "fix")).not.toBe(head);
+      expect(writes(github).filter((r) => r.path.endsWith("/approve") || r.path === REVIEWS_PATH)).toEqual([]);
+      expect(await stages(report)).toEqual(["inspect", "describe", "integrate", "push", ...(reapproveAfterUpdate ? ["reapprove"] : []), "approve"]);
     }, 180_000);
 
     it("a behind pull request GitHub's update reports conflicting only on the 422 goes to the changelog merge in the same run when the conflict is the changelog's", async () => {

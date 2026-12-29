@@ -198,6 +198,22 @@ export function maintainerApprovalInForce(reviews: readonly unknown[], maintaine
   return { inForce: decision?.state === "approved", decision: decision?.state, commit: decision?.commit ?? null };
 }
 
+/** Each reviewer's latest decision on the pull request (an approval, a request for changes or a dismissal), keyed by lower-cased login. */
+function latestDecisions(reviews: readonly unknown[]): Map<string, { user: string; state: string; commit: string | null; committer: boolean }> {
+  const latest = new Map<string, { user: string; state: string; commit: string | null; committer: boolean }>();
+  for (const r of reviews) {
+    if (r === null || typeof r !== "object") continue;
+    const x = r as { user?: unknown; state?: unknown; commitId?: unknown; commit?: unknown; authorAssociation?: unknown; association?: unknown };
+    if (typeof x.user !== "string" || typeof x.state !== "string") continue;
+    const state = lower(x.state);
+    if (state !== "approved" && state !== "changes_requested" && state !== "dismissed") continue;
+    const assoc = typeof x.authorAssociation === "string" ? x.authorAssociation : typeof x.association === "string" ? x.association : "";
+    const commit = typeof x.commitId === "string" ? x.commitId : typeof x.commit === "string" ? x.commit : null;
+    latest.set(lower(x.user), { user: x.user, state, commit, committer: COMMITTER_ASSOCIATIONS.includes(lower(assoc)) });
+  }
+  return latest;
+}
+
 /** The associations of a repository's committers: GitHub's `author_association` of a reviewer who may approve a merge. */
 const COMMITTER_ASSOCIATIONS = ["owner", "member", "collaborator"];
 
@@ -208,19 +224,8 @@ const COMMITTER_ASSOCIATIONS = ["owner", "member", "collaborator"];
  * `authorAssociation` (`list-pull-reviews`) or `association` (`list-pull-states`).
  */
 export function committerApproves(reviews: readonly unknown[], author: string, head: string | undefined): boolean {
-  const latest = new Map<string, { state: string; commit: string | null; committer: boolean }>();
-  for (const r of reviews) {
-    if (r === null || typeof r !== "object") continue;
-    const x = r as { user?: unknown; state?: unknown; commitId?: unknown; commit?: unknown; authorAssociation?: unknown; association?: unknown };
-    if (typeof x.user !== "string" || typeof x.state !== "string") continue;
-    const state = lower(x.state);
-    if (state !== "approved" && state !== "changes_requested" && state !== "dismissed") continue;
-    const assoc = typeof x.authorAssociation === "string" ? x.authorAssociation : typeof x.association === "string" ? x.association : "";
-    const commit = typeof x.commitId === "string" ? x.commitId : typeof x.commit === "string" ? x.commit : null;
-    latest.set(lower(x.user), { state, commit, committer: COMMITTER_ASSOCIATIONS.includes(lower(assoc)) });
-  }
   let approved = false;
-  for (const [user, d] of latest) {
+  for (const [user, d] of latestDecisions(reviews)) {
     if (d.state === "changes_requested") return false;
     if (d.state === "approved" && (head === undefined || d.commit === head) && d.committer && user !== lower(author)) approved = true;
   }
@@ -575,12 +580,31 @@ export function updating(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
 // ---------------------------------------------------------------------------
 // The approval gate (§13.4)
 
+/**
+ * Whose approval is gone after the branch write, from the reviews read again: the maintainer's own, or, for the maintainer's own pull
+ * request under `selfApproval: "committer"`, the requests for changes in force, else the other committers' dismissed reviews.
+ */
+function approvalGone(reviews: readonly unknown[], maintainer: string, author: string | null, selfApproval: "committer" | undefined): string {
+  const says = (d: { user: string; state: string }): string => `${d.user}'s latest decision is ${d.state.replace("_", " ")}`;
+  const latest = latestDecisions(reviews);
+  const after = "after the branch write";
+  if (selfApproval === "committer" && author !== null && lower(author) === lower(maintainer)) {
+    const others = [...latest].filter(([user]) => user !== lower(author)).map(([, d]) => d);
+    const against = others.filter((d) => d.state === "changes_requested");
+    const lost = against.length > 0 ? against : others.filter((d) => d.committer && d.state === "dismissed");
+    return lost.length > 0 ? `${lost.slice(0, 3).map(says).join(", ")} ${after} (merge.selfApproval: another committer's approval counts)` : `no committer's approval is in force ${after} (merge.selfApproval)`;
+  }
+  const own = latest.get(lower(maintainer));
+  return own === undefined ? `${maintainer}'s approval is gone ${after}` : `${says(own)} ${after}`;
+}
+
 /** Where Approve is reached from: Describe's own route, an update that made a new head, or a push of the changelog merge. */
 export type ApprovePath = "plain" | "update" | "push";
 
 export type Gate =
   | { kind: "open" }
   | { kind: "job"; job: NextJob }
+  /** `refs` names the reviews read again in Approve; empty when the gate closed on what Describe read, so Approve was not entered. */
   | { kind: "closed"; text: string; refs: string[] };
 
 /**
@@ -607,9 +631,13 @@ export function approvalGate(evidence: readonly EvidenceRecord[], pull: PullSnap
   const items = again.failure === undefined && Array.isArray(again.github?.items) ? (again.github.items as unknown[]) : undefined;
   if (items === undefined) return closed(`the reviews could not be read again after the branch write (${clipped(again.failure ?? "no items")})`, refs);
   if ((again.github?.page as { complete?: unknown } | undefined)?.complete !== true) return closed("the reviews were not all read again after the branch write", refs);
-  const now = maintainerApprovalInForce(items, maintainer);
-  if (now.inForce || approvalInForce(items, maintainer, pull.author, m.merge?.selfApproval)) return { kind: "open" };
-  return closed(now.decision === undefined ? `${maintainer}'s approval is gone after the branch write` : `${maintainer}'s latest decision is ${now.decision.replace("_", " ")} after the branch write`, refs);
+  if (approvalInForce(items, maintainer, pull.author, m.merge?.selfApproval)) return { kind: "open" };
+  return closed(approvalGone(items, maintainer, pull.author, m.merge?.selfApproval), refs);
+}
+
+/** Whether an Approve job approved a workflow run, or may have (its outcome stayed unknown): then "CI not approved" is not what happened. */
+export function ciApprovalWritten(evidence: readonly EvidenceRecord[]): boolean {
+  return jobResults(evidence, APPROVE_WORKFLOW_RUN.id, APPROVE_STAGE).some((r) => r.github?.outcome !== "refused" && r.github?.outcome !== "superseded");
 }
 
 // ---------------------------------------------------------------------------

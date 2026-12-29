@@ -142,7 +142,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_APPROVED,
-      statement: "The head's workflow runs (after an update, the new head the update made, waiting up to 120 s for its first run to appear: none within the wait ends the run as the update did) were read at Approve time: with none of this head awaiting approval there is nothing to approve. Runs awaiting approval were approved, each bound to the inspected head, only when every condition of the trust policy held: the profile's ci.autoApprove; every waiting run a pull_request run; every waiting run's workflow listed in ci.trustedWorkflows and, read from the base branch with the reusable workflows of this repository it calls, running every job on a literal GitHub-hosted runner label; no changed file under .github/, a protected path, a local action those workflows use or a file their scripts name; and the pull request still open at the inspected head (else superseded). Otherwise the first condition that failed, or a refused approval, goes to Hold, named.",
+      statement: "The head's workflow runs (after an update, the new head the update made, waiting up to 120 s for its first run to appear: none within the wait ends the run as the update did) were read at Approve time, but after an update under update.scope \"all\", or a push, only where the reviews, read again first, show the approval still in force: gone, unread or not all read, no run is approved and the run ends as the update or push did. With none of this head awaiting approval there is nothing to approve. Runs awaiting approval were approved, each bound to the inspected head, only when every condition of the trust policy held: the profile's ci.autoApprove; every waiting run a pull_request run; every waiting run's workflow listed in ci.trustedWorkflows and, read from the base branch with the reusable workflows of this repository it calls, running every job on a literal GitHub-hosted runner label; no changed file under .github/, a protected path, a local action those workflows use or a file their scripts name; and the pull request still open at the inspected head (else superseded). Otherwise the first condition that failed, or a refused approval, goes to Hold, named.",
       evidenceSchema: "github-write-v1",
     },
     {
@@ -773,7 +773,8 @@ function reapprove(ctx: Context, pull: PullSnapshot, told: (summary: string) => 
 /**
  * Approve (docs/design-pr-maintain.md §13.7): approve the head's waiting runs only when every condition of the trust
  * policy holds; the first that fails holds the pull request, named. `afterUpdate`: the head is the one Update (or Push) just
- * made, its runs are waited for, and a run with none of them waiting ends as the update or push did, `noRuns` (no Route).
+ * made, its runs are waited for, and a run with none of them waiting ends as the update or push did, `noRuns` (no Route); so
+ * does one whose approval the branch write lost (`gate`), once Approve is accepted on the reviews it read again.
  */
 function approve(ctx: Context, pull: PullSnapshot, told: (summary: string) => string, staleUnless: (stageId: string) => (record: EvidenceRecord) => boolean, afterUpdate: boolean, before: string[] = [], noRuns: string = OUTCOME.updated, gate?: { path: ApprovePath; approval: ApprovalState }): GraphDecision {
   const { view, profile } = ctx;
@@ -781,7 +782,12 @@ function approve(ctx: Context, pull: PullSnapshot, told: (summary: string) => st
   if (gate !== undefined) {
     const g = approvalGate(view.evidence, pull, profile, gate.path, gate.approval, staleUnless(APPROVE_STAGE));
     if (g.kind === "job") return sendJob(view, g.job);
-    if (g.kind === "closed") return complete(noRuns, told(`CI not approved: no maintainer approval (${g.text})`), [...before, ...g.refs]);
+    if (g.kind === "closed") {
+      const why = `CI not approved: no maintainer approval (${g.text})`;
+      // The reviews were read in Approve, which entered the node: not approving is Approve's own outcome, validated before the run ends (#578).
+      if (g.refs.length > 0 && !accepted(view, APPROVE_STAGE)) return validate({ stageId: APPROVE_STAGE }, `validate Approve: ${why}`);
+      return complete(noRuns, told(why), [...before, ...g.refs]);
+    }
   }
   const state = approving(view.evidence, pull, profile, staleUnless(APPROVE_STAGE), executorGranted(view, APPROVE_WORKFLOW_RUN.id) !== false, afterUpdate);
   if (!accepted(view, APPROVE_STAGE)) {

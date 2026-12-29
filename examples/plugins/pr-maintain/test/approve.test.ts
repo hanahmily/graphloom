@@ -2,11 +2,12 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /** Approve under the trust policy (docs/design-pr-maintain.md §13.7): each condition failing alone, and all holding. */
-import type { EvidenceRecord } from "@graphloom/sdk";
+import type { EvidenceRecord, ValidationInput } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { approving, parseMaintainProfile, type NextJob } from "../src/index.js";
 import { approvalGate } from "../src/contributor.js";
 import type { PullSnapshot } from "../src/evidence.js";
+import { approvedValidator } from "../src/validators.js";
 import { fixProfile, profileSet } from "./fixture.js";
 
 const HEAD = "a".repeat(40);
@@ -451,5 +452,66 @@ describe("ci.approveBeforeReview: CI runs before any review (docs/design-pr-main
     expect(profile({}).maintain.ci?.approveBeforeReview).toBeUndefined();
     expect(profile({ approveBeforeReview: true }).maintain.ci?.approveBeforeReview).toBe(true);
     expect(() => profile({ approveBeforeReview: "yes" })).toThrow(/ci.approveBeforeReview must be true or false/);
+  });
+});
+
+describe("the Approve validator after a branch write (docs/design-pr-maintain.md §13.4, #578)", () => {
+  const NEW = "c".repeat(40);
+  const config = profileSet({ ...maintain({ autoApprove: true, trustedWorkflows: [CI] }), update: { scope: "all" }, merge: { enabled: false, selfApproval: "committer" } });
+  const parsed = parseMaintainProfile(config);
+  let op = 0;
+  const job = (executorId: string, stageId: string, github: Record<string, unknown> | undefined, failure?: string): EvidenceRecord => {
+    const operationId = `v-${++op}`;
+    const producer = { operationId, stageId, purpose: "diagnostic", readOnly: true, kind: "command", executorId };
+    return { ref: `v-${op}`, kind: "other", payload: { producer, ...(github !== undefined ? { github } : {}), ...(failure !== undefined ? { executorFailure: { operationId, stageId, attempt: 1, status: "failed", summary: failure } } : {}) } };
+  };
+  type Review = { user: string; state: string; commitId: string; authorAssociation: string };
+  const by = (user: string, state = "APPROVED"): Review => ({ user, state, commitId: HEAD, authorAssociation: "MEMBER" });
+  const reviews = (stage: string, items: Review[], complete = true) => job("graphloom.github/list-pull-reviews", stage, { items, page: { complete } });
+  /** Inspect, Describe and an update that made NEW, for a pull request of `author` with `before` reviews at Describe. */
+  const updated = (author: string, before: Review[]): EvidenceRecord[] => [
+    job("graphloom.github/get-pull", "inspect", { item: { number: 7, title: "fix: x", body: "", state: "open", draft: false, merged: false, mergeable: true, mergeableState: "behind", head: { sha: HEAD, ref: "fix", repository: "acme/widget" }, base: { ref: "main", repository: "acme/widget" }, user: author, author, labels: ["bug"], milestone: { number: 1, title: "0.9.0" } } }),
+    job("graphloom.github/list-labels", "describe", { items: [{ name: "bug" }], page: { complete: true } }),
+    job("graphloom.github/list-pull-files", "describe", { items: [{ path: "server/widget.go", previousPath: null }], page: { complete: true } }),
+    reviews("describe", before),
+    job("graphloom.github/update-pull-branch", "update", { operation: "update-pull-branch", outcome: "updated", newHead: NEW }),
+  ];
+  const judge = (evidence: EvidenceRecord[]) => approvedValidator.evaluate({ requirementId: "approved", request: `Keep acme/widget#7 at ${HEAD} current.`, config, evidence } as unknown as ValidationInput);
+  const contributors = updated("contributor", [by("maintainer")]);
+
+  it("accepts not approving on the reviews Approve read again: dismissed, a request for changes, unread or not all read", () => {
+    expect(judge([...contributors, reviews("approve", [by("maintainer", "DISMISSED")])])).toMatchObject({ status: "passed", reason: "CI was not approved: no maintainer approval (maintainer's latest decision is dismissed after the branch write)", evidenceRefs: [`v-${op}`] });
+    expect(judge([...contributors, reviews("approve", [by("maintainer", "CHANGES_REQUESTED")])])).toMatchObject({ status: "passed", reason: expect.stringContaining("changes requested after the branch write") });
+    expect(judge([...contributors, job("graphloom.github/list-pull-reviews", "approve", undefined, "502")])).toMatchObject({ status: "passed", reason: expect.stringContaining("could not be read again") });
+    expect(judge([...contributors, reviews("approve", [by("maintainer")], false)])).toMatchObject({ status: "passed", reason: expect.stringContaining("not all read again") });
+  });
+
+  it("accepts nothing without that read: not read again, or an approval that was not in force before the write", () => {
+    expect(judge(contributors)).toMatchObject({ status: "failed", reason: expect.stringContaining("was not read again") });
+    const never = updated("contributor", []);
+    expect(judge(never)).toMatchObject({ status: "failed", reason: expect.stringContaining("CI may not be approved") });
+    // A dismissal read in another node is not what Approve judged.
+    expect(judge([...contributors, reviews("reapprove", [by("maintainer", "DISMISSED")])])).toMatchObject({ status: "failed" });
+  });
+
+  it("does not say CI was not approved when a run was, or may have been; a refused approval changed nothing", () => {
+    const gone = reviews("approve", [by("maintainer", "DISMISSED")]);
+    const approval = (outcome: string, failure?: string) => job("graphloom.github/approve-workflow-run", "approve", { outcome, target: { runId: 11 } }, failure);
+    for (const wrote of [approval("approved"), approval("reconciled"), approval("ambiguous", "unknown")]) expect(judge([...contributors, wrote, gone])).toMatchObject({ status: "failed" });
+    expect(judge([...contributors, approval("refused", "403"), gone])).toMatchObject({ status: "passed" });
+  });
+
+  it("an approval still in force opens the gate: the runs are read next, not a pass", () => {
+    expect(judge([...contributors, reviews("approve", [by("maintainer")])])).toMatchObject({ status: "inconclusive", reason: expect.stringContaining("read the workflow runs") });
+  });
+
+  it("names whose approval is gone: the other committer's on the maintainer's own pull request (merge.selfApproval)", () => {
+    const own = updated("maintainer", [by("carol")]);
+    expect(judge([...own, reviews("approve", [by("carol", "DISMISSED")])])).toMatchObject({ status: "passed", reason: expect.stringContaining("(carol's latest decision is dismissed after the branch write (merge.selfApproval") });
+    expect(judge([...own, reviews("approve", [by("carol"), by("dave", "CHANGES_REQUESTED")])])).toMatchObject({ status: "passed", reason: expect.stringContaining("(dave's latest decision is changes requested after the branch write") });
+    expect(judge([...own, reviews("approve", [])])).toMatchObject({ status: "passed", reason: expect.stringContaining("no committer's approval is in force after the branch write") });
+    // On a contributor's pull request only the maintainer's approval counts, whatever became of another committer's.
+    const gate = approvalGate([reviews("approve", [by("carol", "DISMISSED")])], pull({ headSha: NEW }), parsed, "update", { inForce: true, read: true, text: "" });
+    expect(gate).toMatchObject({ kind: "closed", text: "maintainer's approval is gone after the branch write" });
   });
 });

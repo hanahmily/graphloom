@@ -697,7 +697,12 @@ a pull request about to merge). Under `all`:
   replaced the head, Approve reads them **again** before approving (a repository that dismisses
   stale approvals records the dismissal then; a request for changes may have come meanwhile), and
   GitHub's state at that moment decides: `approvalGate` in `contributor.ts`, one function the graph
-  and the Approve validator share. By default (`scope: "approved"`) an update is not gated (it ran
+  and the Approve validator share. When that read shows the approval gone, fails or does not return every
+  review, no run is approved, and that is Approve's own outcome (0.22.0): the validator accepts it only on the
+  reviews recorded in Approve after the write, and only when no approval was written there; the run then ends
+  `updated` or `pushed`, naming whose approval is gone (the maintainer's, or the other committer's under
+  `merge.selfApproval`). Before, the run asked to end with Approve entered and not accepted, which the
+  controller does not admit, and stopped as a possible defect (found on apache/skywalking-banyandb #1611). By default (`scope: "approved"`) an update is not gated (it ran
   because the pull request was about to merge) and a push is.
 
 #### 13.4.1 A pending review pauses the branch work (0.14.0; off by default since 0.16.0)
