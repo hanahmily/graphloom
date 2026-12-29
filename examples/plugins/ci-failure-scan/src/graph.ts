@@ -90,6 +90,10 @@ const stages: GraphDefinition["stages"] = [
  * produces: their receipts then carry no workspace identity, and an edit never invalidates them. Fix and Review rest on their agents'
  * results; the tree check in Deliver (the staged tree must be the one the status, the diff and the review saw) holds the change.
  */
+/** Model requests allowed per analysed cluster, for the implementer, and for the reviewer. */
+const ANALYZE_REQUESTS = 80;
+const FIX_REQUESTS = 300;
+const REVIEW_REQUESTS = 80;
 const STABLE = "ci-stable-v1";
 
 const REQUIREMENTS: GraphDefinition["requirements"] = [
@@ -200,8 +204,8 @@ function definitionFor(profile: Profile): GraphDefinition {
       { requirementId: REQUIREMENT_REVIEW, validatorId: "review-converged", version: "1" },
       { requirementId: REQUIREMENT_DELIVERY, validatorId: "delivery-whole", version: "1" },
     ],
-    // Only Analyze (profile `analyze.enabled`) runs an agent: one invocation per cluster it analyses; the smallest legal declaration otherwise.
-    defaultBudgets: { agentInvocations: (profile.analyze.enabled ? 2 + profile.analyze.maxPerRun : 2) + (profile.fix.enabled ? 2 : 0), recoveryReserve: 1, jobs: jobsBudget(profile) },
+    // Only Analyze and Fix (profile `analyze.enabled`, `fix.enabled`) run agents. The budget counts model requests, not jobs: an agent reads, edits and runs tests over many turns, so each analysed cluster, the one implementer and the one reviewer get a turn allowance; the smallest legal declaration otherwise.
+    defaultBudgets: { agentInvocations: 2 + (profile.analyze.enabled ? ANALYZE_REQUESTS * profile.analyze.maxPerRun : 0) + (profile.fix.enabled ? FIX_REQUESTS + REVIEW_REQUESTS : 0), recoveryReserve: 1, jobs: jobsBudget(profile) },
   };
 }
 
