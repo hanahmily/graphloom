@@ -1179,7 +1179,7 @@ describe("pr-maintain's CI triage: rerun an unrelated failure once (docs/design-
   }, 240_000);
 
   it("ci.triage off: the red path as before, nothing is rerun and no job or log is read", async () => {
-    const { report, github } = await run("prc-triage-off", { ...base(), ci: undefined });
+    const { report, github } = await run("prc-triage-off", (() => { const { ci: _ci, ...rest } = base(); return rest; })());
     expect(report.outcome).toMatchObject({ label: "routed" });
     expect(stageOf(github)).toEqual(["gl:awaiting-author"]);
     expect(reruns(github)).toHaveLength(0);
