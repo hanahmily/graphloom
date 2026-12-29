@@ -34,11 +34,12 @@ export async function dropScratch(state: Pick<DurableRunState, "status" | "state
 
 /**
  * The same for a run no controller drives, under the run's lock: the hub, once
- * a launch drained. Nothing is removed while a live controller owns the run.
+ * a launch drained. Nothing is removed while a live controller owns the run,
+ * and a run deleted or purged meanwhile stays gone.
  */
 export async function dropEndedRunScratch(stateDir: string, isOwned: () => Promise<boolean>): Promise<boolean> {
   return withDirectoryLock(stateDir, "run.exec.lock", async () => {
-    if (await isOwned()) return false;
+    if (!existsSync(path.join(stateDir, "state.json")) || await isOwned()) return false;
     return dropScratch({ ...(await loadRunState(stateDir)), stateDir });
-  });
+  }, { createDirectory: false });
 }

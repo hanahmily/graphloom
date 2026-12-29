@@ -3453,8 +3453,9 @@ launch has drained, outside the launch: a large tree takes time to remove, and t
 watchdog stops a launch whose run is final while its controller has not exited.
 
 **How.** Directories a job made read-only are made writable first; a symbolic link in it
-is removed, never followed. The run's lock is held, and nothing is removed while a live
-controller owns the run. A removal that fails, or that a crash or a hub restart
+is removed, never followed. In a standalone run its own controller does this while it
+still owns the run; the hub, and a `resume` that finds the run already succeeded, take the
+run's lock and leave a run that a live controller owns alone. A removal that fails, or that a crash or a hub restart
 interrupts, changes nothing about how the run ended: what is left goes with the delete or
 the purge, which names what it cannot remove. A run that an older GraphLoom started keeps
 its scratch until then too, since its own version ends it.

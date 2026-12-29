@@ -84,7 +84,7 @@ const succeeds: Parameters<typeof createScriptedGraph>[0]["advances"] = [
   stop({ reason: "complete", blocker: "done" }, "complete"),
 ];
 
-/** Every job fills the run's scratch; `teardownFails` answers the run-end teardown. */
+/** Every job fills the run's scratch; `teardown` says how the run-end teardown ends and records what it saw. */
 function runner(outside: string, teardown: { fails: boolean; sawScratch?: boolean } = { fails: false }): Runner {
   return {
     async runJob(job, ctx) {
@@ -152,5 +152,13 @@ describe("a run's scratch directory (docs/design-typescript-core.md §22)", () =
     const again = await createController().resume({ runRef: report.stateDir, runner: runner(env.outside), validators, plugin: createScriptedGraph({ definition, advances: [] }) });
     expect(again.status).toBe("succeeded");
     expect(existsSync(path.join(report.stateDir, "scratch"))).toBe(false);
+  });
+
+  it("leaves a run purged meanwhile gone: no directory comes back", async () => {
+    const env = await makeEnv();
+    const report = await run(env, succeeds);
+    await rm(report.stateDir, { recursive: true });
+    expect(await dropEndedRunScratch(report.stateDir, async () => false)).toBe(false);
+    expect(existsSync(report.stateDir)).toBe(false);
   });
 });
