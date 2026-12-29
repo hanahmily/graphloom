@@ -5,13 +5,13 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { HUB_OBSERVATION_BYTES, HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, STOP_OUTCOME, hubStopBlocker, isRunDelivery } from "@graphloom/sdk";
-import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubRunCost, HubStatus, HubSubjectHolder, HubSubmission, RunOutcome } from "@graphloom/sdk";
+import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubRunCost, HubStatus, HubStorage, HubSubjectHolder, HubSubmission, RunOutcome } from "@graphloom/sdk";
 import { acquireHubLock } from "./lock.js";
 import { diskHoldReason, freeDiskBytes, launchDiskPaths, lowFreeDisk } from "./disk.js";
 import { formatBytes, latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
 import { HubArchiveIndex } from "./archive.js";
 import { newLaunchUnit } from "./unit.js";
-import { assertCapacity, durableWrite, HubStore, RECORD_LIMIT, syncDirectory, validateConfig } from "./store.js";
+import { assertAdmission, durableWrite, finished, HubStore, RECORD_LIMIT, serializeSnapshot, STATE_BOUNDS, storageUse, syncDirectory, validateConfig } from "./store.js";
 import type { HubSnapshot } from "./store.js";
 import { HUB_SUBJECT_MAX_BYTES, HubSubjectHeldError, validSubject, type HubDriver, type HubSubmitRequest, type OpenHubOptions } from "./types.js";
 
@@ -68,7 +68,7 @@ export async function openHub(options: OpenHubOptions): Promise<Hub> {
       const next: HubSnapshot = { ...snapshot, submissions: Object.fromEntries(Object.entries(snapshot.submissions).map(([id, s]) => [id, backfilled[id] !== undefined ? { ...s, lastLaunchMemory: backfilled[id] } : s])) };
       // Observability only: a snapshot near its capacity starts without the records rather than not at all.
       let fits = true;
-      try { assertCapacity(next); } catch { fits = false; }
+      try { assertAdmission(next); } catch { fits = false; }
       if (fits) { await store.save(next); snapshot = next; }
     }
     await options.driver.probe({ lockPid: lock.pid });
@@ -108,6 +108,9 @@ export class Hub {
    */
   private readonly watched = new Map<string, { pressureSince?: number; highEvents?: number }>();
   private readonly driver: HubDriver;
+  /** The snapshot file as this hub last wrote it. */
+  private written: string | undefined;
+  private measured: { snapshot: HubSnapshot; use: HubStorage } | undefined;
   constructor(private readonly store: HubStore, private snapshot: HubSnapshot, private readonly options: OpenHubOptions, private readonly release: () => Promise<void>, private readonly archiveIndex: HubArchiveIndex) {
     this.now = options.now ?? Date.now;
     this.monotonic = options.monotonic ?? (() => performance.now());
@@ -130,13 +133,25 @@ export class Hub {
   }
   private async commit(change: (next: HubSnapshot) => void): Promise<void> {
     if (this.fault) throw new Error(`hub persistence fault: ${this.fault}`);
-    const next = copy(this.snapshot);
+    // Only what `change` touches is copied: the other records are the ones the current snapshot holds, which nothing edits in place.
+    const submissions = { ...this.snapshot.submissions };
+    const copied = new Set<string>();
+    const next: HubSnapshot = { ...this.snapshot, config: copy(this.snapshot.config), submissions: new Proxy(submissions, {
+      get(target, id: string) {
+        if (Object.hasOwn(target, id) && !copied.has(id)) { copied.add(id); target[id] = copy(target[id]!); }
+        return target[id];
+      },
+    }) };
     change(next);
-    assertCapacity(next);
-    try { await this.store.save(next); } catch (error) {
+    next.submissions = submissions;
+    // Never the admission bound: a change of a submission the hub holds is not refused because others took the room (§4.4).
+    const bytes = serializeSnapshot(next);
+    // A poll that saw nothing new leaves the stored snapshot as it is (each live launch reads it again whenever it is replaced).
+    try { if (bytes !== this.written) await this.store.write(bytes); } catch (error) {
       this.fault = message(error);
       throw error;
     }
+    this.written = bytes;
     this.snapshot = next;
   }
   private get(id: string): HubSubmission {
@@ -144,10 +159,15 @@ export class Hub {
     if (!submission) throw new Error(`unknown hub submission ${id}`);
     return submission;
   }
+  /** How full the hub's state is, measured once per snapshot. */
+  private storage(): HubStorage {
+    if (this.measured?.snapshot !== this.snapshot) this.measured = { snapshot: this.snapshot, use: storageUse(this.snapshot) };
+    return this.measured.use;
+  }
   private stamp(): string { return new Date(this.now()).toISOString(); }
   private occupied(): number { return Object.values(this.snapshot.submissions).filter((s) => s.launch).length; }
   list(): HubStatus {
-    return copy({ hubId: this.snapshot.hubId, maxConcurrentRuns: this.snapshot.config.maxConcurrentRuns, occupiedSlots: this.occupied(), submissions: Object.values(this.snapshot.submissions).sort((a, b) => a.queueSequence - b.queueSequence), ...(this.fault ? { fault: this.fault } : {}), ...(this.held !== undefined ? { launchesHeld: this.held } : {}) });
+    return copy({ hubId: this.snapshot.hubId, maxConcurrentRuns: this.snapshot.config.maxConcurrentRuns, occupiedSlots: this.occupied(), submissions: Object.values(this.snapshot.submissions).sort((a, b) => a.queueSequence - b.queueSequence), storage: this.storage(), ...(this.fault ? { fault: this.fault } : {}), ...(this.held !== undefined ? { launchesHeld: this.held } : {}) });
   }
   /**
    * Starts no new launch from now on, for this process's lifetime: running launches
@@ -274,11 +294,10 @@ export class Hub {
         id, runId: `${request.input.rehearsal !== undefined ? "rehearsal-" : ""}hub-${randomUUID()}`, hubId: this.snapshot.hubId, acceptedAt: this.stamp(), updatedAt: this.stamp(), requestDigest: request.requestDigest, contentDigest: canonicalDigest(request.input),
         ...(request.key === undefined ? {} : { key: request.key }), ...(request.subject === undefined ? {} : { subject: request.subject }), input: stored, desiredAction: "execute", state: "queued", queueSequence: this.snapshot.sequence + 1,
         generation: 0, automaticResumes: 0, retry: copy(this.snapshot.config.retry), failureRepeats: 0, progressRevision: 0, journalBytes: 0,
+        stateBounds: STATE_BOUNDS,
       };
       // Capacity rejection is an ordinary admission error, not a store fault.
-      const preview = copy(this.snapshot);
-      preview.submissions[id] = submission;
-      assertCapacity(preview);
+      assertAdmission({ ...this.snapshot, submissions: { ...this.snapshot.submissions, [id]: submission } });
       await mkdir(directory, { recursive: true, mode: 0o700 });
       // File fsync alone does not persist this new submission directory's entry.
       await syncDirectory(path.dirname(directory));
@@ -346,6 +365,11 @@ export class Hub {
       // A resume held by a pause is replaced by a new remedy; any other pending command is not.
       const held = submission.desiredAction === "hold" && !submission.launch ? submission.pendingCommand : undefined;
       if (kind === "resume" && remedy && (submission.launch || (submission.pendingCommand && submission.pendingCommand !== held))) throw new Error("a remedy needs a drained submission with no pending command");
+      // A finished submission made live again takes a live one's room: admitted like a new one, before anything is recorded (§4.4).
+      if (kind !== "cancel" && finished(submission)) {
+        const again: HubSubmission = { ...submission, state: "queued", pendingCommand: { id: commandId, kind, acceptedAt: this.stamp(), ...(remedy ? { remedy } : {}) } };
+        assertAdmission({ ...this.snapshot, submissions: { ...this.snapshot.submissions, [submission.id]: again } });
+      }
       // A retried held command keeps its identity; its remedy is the retry's (the same request,
       // with the plugin bundle the hub resolved again for an --update-plugin).
       const command: HubCommand = retried && submission.pendingCommand?.id === commandId
@@ -455,7 +479,7 @@ export class Hub {
         ...(s.lastLaunchMemory !== undefined ? { lastLaunchMemory: s.lastLaunchMemory } : {}),
         ...(s.state === "canceled" && s.canceledWhileBlocked === true ? { canceledWhileBlocked: true as const } : {}),
       });
-      await this.commit((next) => { delete next.submissions[s.id]; next.tombstones.push(tombstone); });
+      await this.commit((next) => { delete next.submissions[s.id]; next.tombstones = [...next.tombstones, tombstone]; });
       return tombstone;
     });
   }
@@ -728,6 +752,8 @@ export class Hub {
       delete s.blocker;
       s.updatedAt = this.stamp();
       if (observation) s.observation = observation;
+      // An applied --upgrade moved the run to this GraphLoom, whose launches read the hub's state by its size (§4.4).
+      if (applied && resume?.remedy?.upgrade === true) s.stateBounds = STATE_BOUNDS;
       if (inputUpdate) { s.input.bundlePath = inputUpdate.bundlePath; s.input.bundleDigest = inputUpdate.bundleDigest; }
       if (resume !== undefined && s.lastResume?.commandId === resume.id) {
         if (refusal) s.lastResume = { commandId: resume.id, status: "refused", reason: refusal.reason.slice(0, 512), at: this.stamp() };

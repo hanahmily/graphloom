@@ -112,6 +112,7 @@ Each event prints as `[attention] <id> <time> <type>: <message>`, then one
 | `submission.succeeded`, info (`[info]`: skipped, no repository, rehearsal) | Nothing to act on: quote its result in one line; at most offer `hub archive` |
 | `submission.failed`, `canceled`, `memory-killed` | graphloom-triage |
 | `submission.disk-low` | A launch is held on low free disk: name the volume and the numbers in one line; the hub starts it by itself when space is back, and freeing space is the user's to do; offer `graphloom hub doctor` |
+| `hub.storage-high` | The hub's state is nearly full and at 100% it refuses new submissions: say the percentage in one line; offer `graphloom hub archive` for finished submissions the user no longer needs, only on their yes |
 | `loop.held`, `loop.blocked` | graphloom-loop section 6 |
 
 ## 4. Catch up

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HubStatus, HubSubmission } from "@graphloom/sdk";
+import { buildDigest, formatDigest } from "../src/hub-digest.js";
 import { HubEvents, type HubEvent } from "../src/hub-events.js";
 
 const roots: string[] = [];
@@ -66,6 +67,56 @@ it("raises one attention event when a launch is held for low disk, not one per p
   // It starts when space is back.
   await events.capture({ ...status(), submissions: [item({ state: "running" })] });
   expect(events.read(cursor).events.filter((event) => event.severity === "attention")).toEqual([]);
+});
+
+describe("hub.storage-high: how full the hub's state is (docs/design-run-hub.md §4.4)", () => {
+  const storage = (usedPercent: number) => ({ reservedBytes: usedPercent, limitBytes: 100, usedPercent, room: 100 - usedPercent, live: 2, finished: 2310, archived: 8000, archivedBytes: 1 });
+  const done = (id: string, updatedAt: string) => ({
+    id, runId: `r-${id}`, hubId: "h", acceptedAt: updatedAt, updatedAt, input: { repoPath: "/repos/x" }, desiredAction: "execute", state: "failed", queueSequence: 1, generation: 0, automaticResumes: 0, failureRepeats: 0, progressRevision: 0, journalBytes: 0, retry: {},
+  }) as unknown as HubSubmission;
+  const at = (usedPercent: number): HubStatus => ({ ...status(), storage: storage(usedPercent), submissions: [done("s-new", "2026-12-24T00:00:00.000Z"), done("s-old", "2026-12-20T00:00:00.000Z")] });
+  const raised = (events: HubEvents): HubEvent[] => events.history().events.filter((event) => event.type === "hub.storage-high");
+
+  it("raises one attention event at the mark, none while it stays high or wavers around it, and resolves it below the clearing mark", async () => {
+    const root = await directory(); let events = await HubEvents.open(root, status().hubId);
+    await events.capture(at(79));
+    expect(raised(events)).toEqual([]);
+    await events.capture(at(80));
+    expect(raised(events)).toEqual([expect.objectContaining({ severity: "attention", next: ["graphloom hub status", "graphloom hub list", "graphloom hub archive s-old"],
+      message: "Hub storage 80% full (2,310 finished and 2 live submissions retained, 8,000 archived; room for 20 more). At 100% the hub refuses new submissions, a loop's too: archive finished submissions" })]);
+    for (const percent of [85, 79, 80, 76, 81]) await events.capture(at(percent));
+    // A restart remembers it, and an acknowledgement does not raise it again.
+    events = await HubEvents.open(root, status().hubId);
+    await events.acknowledge({ ids: [raised(events)[0]!.id] });
+    await events.capture(at(90));
+    expect(raised(events)).toHaveLength(1);
+    expect(raised(events)[0]!.resolvedAt).toBeUndefined();
+    await events.capture(at(74));
+    expect(raised(events)[0]).toMatchObject({ resolvedReason: "the hub's storage is below 75%" });
+    await events.capture(at(80));
+    expect(raised(events)).toHaveLength(2);
+    expect(events.inbox({ all: true }, false).events.map((event) => event.type)).toContain("hub.storage-high");
+    // Hub-wide: a wait on one submission or loop never gets it.
+    expect(events.inbox({ loops: ["x"], submissions: ["s-old"] }, false).events.map((event) => event.type)).not.toContain("hub.storage-high");
+  });
+
+  it("raises it on the first capture of a log, and says nothing for a hub without the figure", async () => {
+    const first = await HubEvents.open(await directory(), status().hubId);
+    await first.capture(at(95));
+    expect(raised(first)).toHaveLength(1);
+    const without = await HubEvents.open(await directory(), status().hubId);
+    await without.capture(status());
+    expect(raised(without)).toEqual([]);
+  });
+
+  it("the digest lists it as the hub's own need, not as a count", async () => {
+    const events = await HubEvents.open(await directory(), status().hubId);
+    await events.capture(at(82));
+    const { events: all, floor } = events.history();
+    const reply = buildDigest({ hubId: "h", since: "2000-01-01T00:00:00.000Z", until: "2100-01-01T00:00:00.000Z", scope: { all: true }, submissions: [], archived: [], events: all, floor });
+    expect(reply).toMatchObject({ needsYou: 1, hubNeedsYou: [expect.objectContaining({ type: "hub.storage-high" })] });
+    expect(formatDigest(reply)).toContain("hub: needs you (1):");
+  });
 });
 
 describe("resolution: the hub marks an attention event whose condition ended (docs/design-run-hub.md §8.1)", () => {

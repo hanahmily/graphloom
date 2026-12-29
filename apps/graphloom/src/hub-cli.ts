@@ -19,7 +19,7 @@ import { launchesDropIn, launchesMemoryLimits, limitsDropIn, memoryLines } from 
 import { loadRunnerConfig } from "./runner-config.js";
 import { blockerOf, outcomeOf, HUB_LIST_LIMIT_MAX, HUB_STATES, listQuery, type HubListFilter } from "./hub-history.js";
 import { serveHub, type HubLogPage } from "./hub-server.js";
-import { blockMarkText, type HubEventPage } from "./hub-events.js";
+import { blockMarkText, STORAGE_HIGH_PERCENT, storageText, type HubEventPage } from "./hub-events.js";
 import { parseRemedy } from "./hub-managed.js";
 import { HubHttpError } from "./hub-client.js";
 import { HubStateFormatError } from "@graphloom/hub";
@@ -539,6 +539,7 @@ export function formatHubStatus(health: HubHealth, socket: string): string {
     `Socket: ${health.socket ?? socket}`,
     `Limit ${health.maxConcurrentRuns} · occupied ${health.occupiedSlots}/${health.maxConcurrentRuns}${health.occupiedSlots > health.maxConcurrentRuns ? " · new starts held" : ""} · queued ${counts.queued ?? 0}`,
     `Submissions: ${health.submissions.length}${states.length ? ` (${states.join(", ")})` : ""}${health.archivedEntries !== undefined ? ` · archive index ${health.archivedEntries}` : ""}`,
+    ...(health.storage !== undefined ? [`S${storageText(health.storage).slice(1)}${health.storage.usedPercent >= STORAGE_HIGH_PERCENT ? ": archive finished submissions (graphloom hub archive <submission>), at 100% new ones are refused" : ""}`] : []),
     ...rehearsalCountLine(health.rehearsalCounts),
     ...health.submissions.flatMap((item) => { const note = submissionExiting(item); return note !== undefined ? [`Exiting: ${item.id} ${item.runId}: ${note}`] : []; }),
     ...health.submissions.filter((item) => item.state === "queued" && item.diskHold !== undefined).map((item) => `Held for disk: ${item.id} ${item.runId}: ${safeText(item.blocker ?? "")} (since ${item.diskHold!.since})`),

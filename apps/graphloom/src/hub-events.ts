@@ -2,9 +2,9 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import path from "node:path";
-import type { ApprovalDeclaration, HubBlockMark, HubRunCost, HubStatus, HubSubmission } from "@graphloom/sdk";
+import type { ApprovalDeclaration, HubBlockMark, HubRunCost, HubStatus, HubStorage, HubSubmission } from "@graphloom/sdk";
 import { HUB_REHEARSAL_KEY_PREFIX, approvalCommands, stableHash } from "@graphloom/sdk";
-import { submissionOutcome } from "@graphloom/hub";
+import { describeStorage, olderReaderAdvice, submissionOutcome } from "@graphloom/hub";
 import { boundedText, writePrivateJsonOrText } from "./hub-input.js";
 import { compactTokens, formatDuration } from "./stats.js";
 
@@ -12,10 +12,11 @@ import { compactTokens, formatDuration } from "./stats.js";
 export type HubEventSeverity = "attention" | "info";
 /**
  * What an event records (docs/design-run-hub.md §8.1). Submission events come from the hub's own state changes; loop events from
- * a live tick's result and the operator's release. `submission.moved` and `hub.capacity` are every other observed change.
+ * a live tick's result and the operator's release. `hub.storage-high` is the hub's own; `submission.moved` and `hub.capacity`
+ * are every other observed change.
  */
 export const HUB_EVENT_TYPES = [
-  "hub.capacity", "submission.moved", "submission.blocked", "submission.plugin-defect", "submission.possible-defect", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed", "submission.disk-low", "submission.long-blocked",
+  "hub.capacity", "hub.storage-high", "submission.moved", "submission.blocked", "submission.plugin-defect", "submission.possible-defect", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed", "submission.disk-low", "submission.long-blocked",
   "loop.started", "loop.blocked", "loop.held", "loop.subject-blocked", "loop.released",
 ] as const;
 export type HubEventType = typeof HUB_EVENT_TYPES[number];
@@ -24,7 +25,7 @@ export type HubEventType = typeof HUB_EVENT_TYPES[number];
  * An end (`submission.succeeded`, `.failed`, `.canceled`) is a fact, not a condition: the hub never resolves it, and a success
  * to deliver waits for the operator's delivery.
  */
-const CONDITION_TYPES: ReadonlySet<HubEventType> = new Set(["submission.blocked", "submission.plugin-defect", "submission.possible-defect", "submission.memory-killed", "submission.disk-low", "submission.long-blocked", "loop.blocked", "loop.held", "loop.subject-blocked"]);
+const CONDITION_TYPES: ReadonlySet<HubEventType> = new Set(["hub.storage-high", "submission.blocked", "submission.plugin-defect", "submission.possible-defect", "submission.memory-killed", "submission.disk-low", "submission.long-blocked", "loop.blocked", "loop.held", "loop.subject-blocked"]);
 /** The types `--until done` adds to attention: a submission's end, a skip included. */
 const DONE_TYPES: ReadonlySet<HubEventType> = new Set(["submission.succeeded", "submission.failed", "submission.canceled"]);
 
@@ -101,6 +102,9 @@ export const HUB_ATTENTION_WINDOW_MS = 30 * 24 * 3_600_000;
 /** The most events one wait or inbox reply carries; the cursor then stops at the last one returned. */
 const REPLY_EVENTS = 100;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
+/** `hub.storage-high` (docs/design-run-hub.md §4.4) is raised at the first percentage and ends below the second: a hub that wavers around the mark raises one. */
+export const STORAGE_HIGH_PERCENT = 80;
+export const STORAGE_CLEAR_PERCENT = 75;
 
 interface Seen {
   state: string; blocker?: string; oom?: string; disk?: string;
@@ -118,6 +122,8 @@ interface State {
   /** False until the first capture recorded each submission's state without raising old news as new. */
   seeded: boolean;
   marks: Record<string, string>; seen: Record<string, Seen>; loops: Record<string, LoopMarks>; events: HubEvent[];
+  /** Set from the capture that raised `hub.storage-high` until one that finds the storage below the clearing mark. */
+  storageHigh?: true;
 }
 type NewEvent = Omit<HubEvent, "id" | "sequence" | "at" | "kind" | "next"> & { kind?: string; next?: string[] };
 
@@ -126,6 +132,11 @@ export interface CaptureHints {
   repository?(submission: HubSubmission): boolean | undefined;
   /** Milliseconds a block lasts before its `submission.long-blocked` event (docs/design-run-hub.md §8.1); 0 or absent: never. */
   longBlockedMs?: number;
+}
+
+/** `storage 82% full (2,310 finished and 12 live submissions retained, 8,000 archived; room for 190 more)`, with why it holds fewer when an older GraphLoom's runs are live. */
+export function storageText(use: HubStorage): string {
+  return [`storage ${use.usedPercent}% full (${describeStorage(use)}; room for ${Math.max(0, use.room).toLocaleString("en-US")} more)`, ...olderReaderAdvice(use)].join("; ");
 }
 
 /** `2nd`, `3rd`, `11th`. */
@@ -315,6 +326,14 @@ export class HubEvents {
       const seen: Record<string, Seen> = {};
       marks.hub = stableHash({ limit: status.maxConcurrentRuns, occupied: status.occupiedSlots, fault: status.fault });
       if (marks.hub !== copy.marks.hub) add({ kind: "capacity", type: "hub.capacity", severity: "info", message: `Hub occupied ${status.occupiedSlots}/${status.maxConcurrentRuns}${status.fault ? `; ${status.fault}` : ""}` });
+      const wasHigh = copy.storageHigh === true;
+      if (status.storage !== undefined && status.storage.usedPercent >= STORAGE_HIGH_PERCENT && !wasHigh) {
+        // A condition of now, not old news: raised on the first capture too.
+        copy.storageHigh = true;
+        const oldest = status.submissions.filter((item) => ["succeeded", "failed", "canceled"].includes(item.state) && !item.launch).sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))[0];
+        add({ kind: "storage", type: "hub.storage-high", severity: "attention", message: clip(`Hub ${storageText(status.storage)}. At 100% the hub refuses new submissions, a loop's too: archive finished submissions`, 1500),
+          next: ["graphloom hub status", "graphloom hub list", ...(oldest !== undefined ? [`graphloom hub archive ${oldest.id}`] : [])] });
+      } else if (wasHigh && status.storage !== undefined && status.storage.usedPercent < STORAGE_CLEAR_PERCENT) delete copy.storageHigh;
       for (const item of status.submissions) {
         const previous = copy.seen[item.id];
         const memory = item.lastLaunchMemory;
@@ -372,7 +391,7 @@ export class HubEvents {
       copy.seen = seen;
       const wasSeeded = copy.seeded;
       copy.seeded = true;
-      return !wasSeeded;
+      return !wasSeeded || wasHigh !== (copy.storageHigh === true);
     });
   }
 
@@ -545,6 +564,7 @@ export class HubEvents {
 /** Which condition an attention event reports: a later event of the same condition takes its place. */
 function conditionOf(event: HubEvent): string | undefined {
   if (!CONDITION_TYPES.has(event.type)) return undefined;
+  if (event.type === "hub.storage-high") return event.type;
   if (event.type.startsWith("loop.")) return event.loop === undefined ? undefined : `${event.type}\n${event.loop}`;
   if (event.submissionId === undefined) return undefined;
   const kind = event.type === "submission.memory-killed" ? "memory" : event.type === "submission.disk-low" ? "disk" : event.type === "submission.long-blocked" ? "long" : "blocked";
@@ -560,6 +580,7 @@ function conditionOf(event: HubEvent): string | undefined {
  * - `submission.disk-low`: the submission's launch is no longer held for disk, or it is archived;
  * - `loop.held`, `loop.blocked`, `loop.subject-blocked`: the loop's mark for it is cleared (a release, a tick that is not
  *   blocked, no subject blocked any more);
+ * - `hub.storage-high`: the hub's storage fell below the clearing mark;
  * - any of them: a later event of the same condition took its place (a new blocker, another hold, another set of subjects).
  *
  * Read from the state kept with the log (each submission's last seen state, each loop's marks), so it is restart-safe and also
@@ -577,6 +598,7 @@ function resolveEnded(state: State, added: readonly HubEvent[], at: string): num
     let reason: string | undefined;
     let by: string | undefined;
     if (newer !== undefined && newer.sequence > event.sequence) { reason = `superseded by ${newer.id}`; by = newer.id; }
+    else if (event.type === "hub.storage-high") { if (state.storageHigh !== true) reason = `the hub's storage is below ${STORAGE_CLEAR_PERCENT}%`; }
     else if (event.type.startsWith("loop.")) {
       const marks = state.loops[event.loop!];
       if (event.type === "loop.held" && marks?.held === undefined) reason = `loop ${event.loop} is no longer held`;

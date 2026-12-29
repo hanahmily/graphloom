@@ -552,6 +552,30 @@ export interface HubSubmission {
   journalBytes: number;
   /** The memory its latest finished launch's cgroup recorded at the launch's end (§6.2). */
   lastLaunchMemory?: HubLaunchMemoryRecord;
+  /**
+   * Which bounds on the hub's state the launches of the GraphLoom this run is pinned to read by (docs/design-run-hub.md §4.4):
+   * 2 is the state's size alone. Absent: an older GraphLoom's, a whole reserve for every retained submission, which the hub
+   * keeps to while such a submission is live.
+   */
+  stateBounds?: 2;
+}
+/** How full the hub's durable state is, as admission counts it (docs/design-run-hub.md §4.4). */
+export interface HubStorage {
+  /** The bytes admission has set aside, of `limitBytes`: a full reserve per live submission, a finished one's record, the archived ones' tombstones. */
+  reservedBytes: number;
+  limitBytes: number;
+  /** The share taken of whichever bound is the tightest now, in percent. */
+  usedPercent: number;
+  /** How many more submissions are admitted now. */
+  room: number;
+  /** Retained submissions that can still change on their own, and those that ended. */
+  live: number;
+  finished: number;
+  /** Archived submissions, whose tombstones (`archivedBytes`) stay for the life of the hub store. */
+  archived: number;
+  archivedBytes: number;
+  /** Live submissions of an older GraphLoom, whose launches hold the hub to that version's smaller bounds (`HubSubmission.stateBounds`). */
+  olderReaders?: number;
 }
 export interface HubArchivedSubmission { archived: true; id: string; runId: string; requestDigest: string; contentDigest: string; key?: string; }
 /**
@@ -673,6 +697,8 @@ export interface HubStatus {
   blocks?: Record<string, HubBlockMark>;
   /** Why the hub starts no new launch until it restarts (docs/design-run-hub.md §9.2); absent: it admits as usual. */
   launchesHeld?: string;
+  /** How full the hub's durable state is; absent from a hub older than the figure. */
+  storage?: HubStorage;
 }
 /** `GET /v1/health`: the hub's status with aggregate counts and service health. */
 export interface HubHealth extends HubStatus {
