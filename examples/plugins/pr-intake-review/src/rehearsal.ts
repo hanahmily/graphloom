@@ -1169,8 +1169,10 @@ const VALIDITY_ANSWERS: RehearsalAnswer[] = [
   { approval: VALIDITY_APPROVAL, decision: "decline", expect: VALIDITY_STOP },
 ];
 
-/** A supported finding stops the run only when an answer checker can support it: a profile without the role (the shipped one) leaves it unchecked, so every question is asked and nothing waits (design §5.6.2). */
-const stopsOnFinding = (profile: { checkers: { answer: boolean } }): Pick<RehearsalScenario, "expect" | "answers"> => (profile.checkers.answer ? { expect: VALIDITY_STOP, answers: VALIDITY_ANSWERS } : { expect: CLEAN });
+/** A cited finding stops the run for the maintainer: when the answer checker supports it, or, with no answer checker (the shipped profile), on the deterministic checks alone, said to be unchecked (design §5.6.2). */
+const STOPS = { expect: VALIDITY_STOP, answers: VALIDITY_ANSWERS } as const;
+/** A finding the checker finds only partial stops nothing; with no checker there is no judgment, so it stops like any cited one. */
+const partialFinding = (profile: { checkers: { answer: boolean } }): Pick<RehearsalScenario, "expect" | "answers"> => (profile.checkers.answer ? { expect: CLEAN } : STOPS);
 
 /** The scenarios, for the profile the run is described with (design-pr-review-split §11 item 4). */
 export function rehearsal(config: unknown): GraphRehearsal {
@@ -1235,10 +1237,10 @@ export function rehearsal(config: unknown): GraphRehearsal {
         },
       }).scenario,
       // N1 gives a finding the checker supports (design §5.6.2): the run stops for the maintainer's pr-validity decision before another question or the post; valid goes on, invalid skips the other questions and posts the verdict.
-      "finding-rare-edge-case": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: withFinding(RARE_EDGE_CASE) }).scenario, ...stopsOnFinding(profile) },
-      "finding-over-strict-scope": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: withFinding(OVER_STRICT_SCOPE) }).scenario, ...stopsOnFinding(profile) },
+      "finding-rare-edge-case": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: withFinding(RARE_EDGE_CASE) }).scenario, ...STOPS },
+      "finding-over-strict-scope": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: withFinding(OVER_STRICT_SCOPE) }).scenario, ...STOPS },
       // A finding the checker finds partial or unsupported is recorded and changes nothing: no stop, every question asked.
-      "finding-partial": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: withFinding(RARE_EDGE_CASE, "partial") }).scenario, expect: CLEAN },
+      "finding-partial": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: withFinding(RARE_EDGE_CASE, "partial") }).scenario, ...partialFinding(profile) },
       // A finding with no citation is no finding: the plugin drops it, so nothing stops.
       "finding-uncited": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: withFinding({ ...RARE_EDGE_CASE, evidence: [], changed: [] }) }).scenario, expect: CLEAN },
       // N1 concludes unnecessary (the change breaks the write path design) and the checker confirms it: no other question is asked.

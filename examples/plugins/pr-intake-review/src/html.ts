@@ -20,7 +20,7 @@ import { describeChecks } from "./kit/report.js";
 import { clip, esc } from "./kit/escape.js";
 import { changeMapSvg, stateDiagramSvg, type BarRow } from "./kit/htmlsvg.js";
 import { STATIC_ONLY_NOTE } from "./kit/measurements.js";
-import { brokenNote, effectiveConclusion, NECESSITY_ID, parseNecessityRecord, SKIPPED_NOTE, findingText, type NecessityRecord } from "./necessity.js";
+import { brokenNote, effectiveConclusion, NECESSITY_ID, parseNecessityRecord, SKIPPED_NOTE, findingText, UNCHECKED_FINDING, type NecessityRecord } from "./necessity.js";
 import { itemIds, NO_OPEN_ITEMS, OPEN_ITEMS_LABEL, ROUND1_LABEL } from "./round1.js";
 import { DIVE_COLUMNS, DIVE_COMMAND, DIVE_HEADING, DIVE_LINE, DIVE_TEXT, diveRow } from "./kit/dive.js";
 import { hotspots, hotspotText, SCOPE_KINDS, SCOPE_TITLES, type Scope } from "./kit/scope.js";
@@ -209,7 +209,7 @@ function necessityFindings(n: NecessityRecord): string {
     `<ul class="plain">`,
     ...given.map((f) => {
       const c = judged.get(f.kind);
-      return `<li>${esc(findingText(f))} <span class="muted">checker: ${c === undefined ? "not judged" : `${esc(c.verdict)}${c.note !== "" ? ` (${esc(clip(c.note, 300))})` : ""}`}</span></li>`;
+      return `<li>${esc(findingText(f))} <span class="muted">checker: ${c === undefined ? (n.final.check.verdict === "unchecked" ? UNCHECKED_FINDING : "not judged") : `${esc(c.verdict)}${c.note !== "" ? ` (${esc(clip(c.note, 300))})` : ""}`}</span></li>`;
     }),
     `</ul>`,
     v !== undefined ? para(`The maintainer's decision (pr-validity, by ${v.operator}): ${v.verdict}. ${v.reason}`) : "",

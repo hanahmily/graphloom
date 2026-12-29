@@ -392,7 +392,11 @@ type Judged = { necessity?: Pick<Necessity, "conclusion"> & { principles?: reado
  */
 export function supportedFindings(a: Judged): FindingKind[] {
   const given = a.necessity?.findings ?? [];
-  if (given.length === 0 || a.check.verdict === "unchecked" || a.check.verdict === "downgraded" || a.check.verdict === "unsupported") return [];
+  // No answer checker ran: the finding stands on the deterministic checks alone (cited, quotes located, citations resolved, searches re-run:
+  // the answer reached here only after them), and the stop is only a question for the maintainer, whose answer is the independent check.
+  // An uncited finding never stops (design §5.6.2).
+  if (a.check.verdict === "unchecked") return FINDING_KINDS.filter((k) => given.some((f) => f.kind === k && findingGaps(f, a.necessity?.principles ?? []).length === 0));
+  if (given.length === 0 || a.check.verdict === "downgraded" || a.check.verdict === "unsupported") return [];
   const ok = new Set((a.check.findings ?? []).filter((c) => c.verdict === "supported").map((c) => c.kind));
   return FINDING_KINDS.filter((k) => ok.has(k) && given.some((f) => f.kind === k));
 }
@@ -435,10 +439,32 @@ export function findingText(f: NecessityFinding): string {
   return `${f.kind}. ${l.claim}: ${oneLineText(f.claim)} ${l.explanation}: ${oneLineText(f.explanation)}${evidence}${changed}`;
 }
 
-/** The supported findings of a checked N1 answer, in text (see `findingText`); empty when none is supported. */
-export function supportedFindingTexts(a: Judged): string[] {
+/** What a finding says of its checking when no answer checker ran. */
+export const UNCHECKED_FINDING = "unchecked (no answer checker ran)";
+
+const quoted = (c: Cite): string => `${spot(c)}: "${oneLineText(c.quote).slice(0, 160)}"`;
+const MAX_QUOTED = 3;
+const MAX_FINDING_DETAIL = 1400;
+
+/**
+ * One finding with its citations' quotes inline, bounded, for the stop's question: the trigger condition and its citations, or the
+ * design statement and the changed lines, so the maintainer can judge from the inbox without opening a file.
+ */
+export function findingDetail(f: NecessityFinding): string {
+  const l = findingLabel[f.kind];
+  const lines = (title: string, cites: readonly Cite[]): string[] => (cites.length === 0 ? [] : [`  ${title}:`, ...cites.slice(0, MAX_QUOTED).map((c) => `    ${quoted(c)}`), ...(cites.length > MAX_QUOTED ? [`    (and ${cites.length - MAX_QUOTED} more in the report)`] : [])]);
+  const text = [`${f.kind}. ${l.claim}: ${oneLineText(f.claim)}`, `  ${l.explanation}: ${oneLineText(f.explanation)}`, ...lines(f.kind === "rare-edge-case" ? "Evidence in the base" : "Design statement", f.evidence), ...lines("Changed lines", f.changed)].join("\n");
+  return text.length <= MAX_FINDING_DETAIL ? text : `${text.slice(0, MAX_FINDING_DETAIL - 1)}…`;
+}
+
+/**
+ * The findings that stop the run, in text (see `findingText`), each marked unchecked when no answer checker ran; empty when none stops.
+ * `detail` gives the quotes inline (`findingDetail`).
+ */
+export function supportedFindingTexts(a: Judged, detail = false): string[] {
   const kinds = new Set<string>(supportedFindings(a));
-  return (a.necessity?.findings ?? []).filter((f) => kinds.has(f.kind)).map(findingText);
+  const note = a.check.verdict === "unchecked" ? ` [${UNCHECKED_FINDING}]` : "";
+  return (a.necessity?.findings ?? []).filter((f) => kinds.has(f.kind)).map((f) => `${detail ? findingDetail(f) : findingText(f)}${note}`);
 }
 
 /** The sentence that names the principles a supported break rests on, or empty. */

@@ -1036,8 +1036,9 @@ function validityStop(ctx: Context, view: RunView, final: Parameters<typeof supp
   const blocker = validityBlocker({
     pull: `${pr.owner}/${pr.repo}#${pr.number} at ${pr.head.slice(0, 12)}`,
     resume,
-    findings: supportedFindingTexts(final),
+    findings: supportedFindingTexts(final, true),
     ...(answered !== undefined ? { answered } : {}),
+    ...(final.check.verdict === "unchecked" ? { unchecked: true } : {}),
     closingGranted: view.executors?.find((e) => e.id === CLOSE_PULL.id)?.effectGranted !== false,
     report: `The change report is ${REVIEW_MD}, with report.json beside it, in the run's worktree; the report page is published with the review, when the profile publishes one. Answering takes the maintainer's word for the pinned commit.`,
   });

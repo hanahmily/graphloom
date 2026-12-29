@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.20.0",
+  "version": "0.20.1",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -24,17 +24,17 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "5e0e4ada54901adf1f8b98b2813d348d9c1c551760d7315dd83c9950d870c867",
+    "sourceTree": "ddb1db99fc1d0aa71f80c6bd45a913772ec45f6c614a8b43c251fd8dfcf307b6",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "55d71a89746b653ae7e55a7b05801ee1ec2a5d5c848ff707700998a1f6018167",
+      "package.json": "3f4183b9c5398fd6cc6cb3c52652f19b4f58a08df28b109fd2793553561fbf59",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "feb999c7c483b9327c38813551b9cc59a9b71ad38d09f93c75f172d38847595d",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "ff336c87b6d49f9a7b2ae42e39cc963bcc1593997b1637e8a6492c9c0f2d72fd",
+      "src/constants.ts": "a8663ab2f1ebf20db80fe6f1e4d6384c8da0d76fbfed35c0fc695302461a7af7",
       "src/contributor.ts": "711f7362512111b912f1ea62126583dc0cc14e9bc666e16ec2ebf671ef863582",
       "src/evidence.ts": "b09bb381419f5f72f04824c8e28ce5ad367bfe92d623e20cd26907456134f53b",
       "src/flow.ts": "f0ed6934079e768c8d397dd5dccf00bd220fee55990c0ddc21f0afcc8ebf8092",
@@ -123,7 +123,7 @@
       "src/kit/similarity.ts": "2c0dc231912aca81e04e0785f1b57f00a4258bf9508ec02b64184f420257d022",
       "src/kit/snapshot.ts": "dc712a9004c7a59a7caba9cb8b3c40d6e526db10b82ff15c84ccb157846a8268",
       "src/kit/stack.ts": "330bb7ddd2e44985961b00049216d0aa4a94b50c9713404cb94d806324d60c61",
-      "src/kit/stagelabels.ts": "86b6f1a00101696c43f5d80bdcfcc6898d8008cc37bcc143f520f89366cacab5",
+      "src/kit/stagelabels.ts": "4e441b7f8111dad817d120f7a7b5c0ca981a963e21c0b72bfe54e674b0d8139c",
       "src/kit/statecandidates.ts": "0d40b977003750a81d1407545e0344e4cfd21d8475bd420d1f2eec2f72363395",
       "src/kit/symbols.ts": "87317ee66ce07dc4512724d01deda2112d3a1167bd2d920a83cbc29d373a1350",
       "src/kit/taskplan.ts": "065b9ce8c1f3eeac4d10965c142d7005927b2ba21342eb8a307b011630afd3d0",

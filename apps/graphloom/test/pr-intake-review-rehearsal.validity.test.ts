@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-// The pr-intake-review rehearsal's pr-validity stop (design-pr-intake-review.md §5.6.2), through the real controller: a supported
-// finding stops the run on the declared approval, and the maintainer's answers go on (valid) or to the review of an invalid
+// The pr-intake-review rehearsal's pr-validity stop (design-pr-intake-review.md §5.6.2), through the real controller: a cited
+// finding the checker supports (or, with no checker, any cited one) stops the run on the declared approval, and the maintainer's answers go on (valid) or to the review of an invalid
 // pull request (full tier; test/tiers.ts). The offline stand-in never grants the post, so both ends stop at `posting not enabled`.
 
 import { readFile } from "node:fs/promises";
@@ -41,10 +41,12 @@ describe.skipIf(GO === undefined)(SUITE, () => {
     }
   }
 
-  it("finding-rare-edge-case under the shipped profile (no answer checker) leaves the finding unchecked: no stop, the scenario's own expectation holds", async () => {
+  it("finding-rare-edge-case under the shipped profile (no answer checker) stops all the same, the finding said to be unchecked", async () => {
     const env = await rehearsal.ready();
-    const report = await rehearse(env.taskPath, { scenario: "finding-rare-edge-case", offline: true, commands: "stub" });
+    let stateDir: string | undefined;
+    const report = await rehearse(env.taskPath, { scenario: "finding-rare-edge-case", offline: true, commands: "stub", keep: true, onRunCreated: ({ stateDir: dir }: { stateDir: string }) => void (stateDir = dir) } as Parameters<typeof rehearse>[1]);
     expect(report.convergence.met, JSON.stringify(report.convergence)).toBe(true);
-    expect(report.convergence.actual).toMatchObject({ status: "stopped", stopReason: "posting not enabled" });
+    expect(report.convergence.actual).toMatchObject({ status: "stopped", stopReason: "pr validity needs the maintainer" });
+    expect(stateDir).toBeDefined();
   }, 300_000);
 });

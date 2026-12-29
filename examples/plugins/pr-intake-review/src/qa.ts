@@ -11,7 +11,7 @@
  */
 import type { FinalAnswer } from "./answers.js";
 import type { Groundwork } from "./kit/groundwork.js";
-import { brokenNote, effectiveConclusion, NECESSITY_ID, necessityJson, skippedNote, findingText, supportedBreaks, type NecessityRecord } from "./necessity.js";
+import { brokenNote, effectiveConclusion, NECESSITY_ID, necessityJson, skippedNote, findingText, UNCHECKED_FINDING, supportedBreaks, type NecessityRecord } from "./necessity.js";
 import { incrementalLine, type IncrementalNote } from "./incremental.js";
 import { describeReasons, type ReviewMode } from "./kit/mode.js";
 import { BUG_TYPE, DECISION_TYPE, DESIGN_TYPE, TEST_GAP_TYPE, type PurposeRecord, type Question } from "./questions.js";
@@ -240,10 +240,10 @@ function findingBlock(r: NecessityRecord): string[] {
   const judged = new Map((r.final.check.findings ?? []).map((c) => [c.kind, c] as const));
   const v = r.decision.validity;
   return [
-    "Findings (the maintainer decides whether the pull request is valid when the checker supports one):",
+    "Findings (the maintainer decides whether the pull request is valid when the checker supports one, or, with no answer checker, when the finding is cited):",
     ...given.map((f) => {
       const c = judged.get(f.kind);
-      return `- ${findingText(f)} Checker: ${c === undefined ? "not judged" : `${c.verdict}${c.note !== "" ? `: ${oneLine(c.note)}` : ""}`}.`;
+      return `- ${findingText(f)} Checker: ${c === undefined ? (r.final.check.verdict === "unchecked" ? UNCHECKED_FINDING : "not judged") : `${c.verdict}${c.note !== "" ? `: ${oneLine(c.note)}` : ""}`}.`;
     }),
     ...(v !== undefined ? [`The maintainer's decision (pr-validity, by ${v.operator}): **${v.verdict}**. ${oneLine(v.reason)}`] : []),
   ];

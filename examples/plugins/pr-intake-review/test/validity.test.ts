@@ -113,12 +113,35 @@ describe("a finding that is not supported, or has no citation, changes nothing",
     });
   }
 
-  it("the shipped profile names no answer checker, so a finding stays unchecked and nothing waits", () => {
-    for (const name of FINDINGS) {
+  it("with no answer checker (the shipped profile) a cited finding stops the run, said to be unchecked, with its evidence inline", () => {
+    for (const name of [...FINDINGS, "finding-partial"]) {
       const sim = simulate({ scenarioName: name, maxSteps: 900, through: "end", config: SHIPPED });
-      expect(stopOf(sim)?.reason).not.toBe(VALIDITY_STOP_REASON);
-      expect(qaOf(sim).questions.length).toBeGreaterThan(1);
+      const stop = stopOf(sim);
+      expect(stop?.reason, name).toBe(VALIDITY_STOP_REASON);
+      expect(stop?.needs).toBe("decision");
+      expect(stop?.blocker).toContain("no answer checker ran");
+      expect(stop?.blocker).toContain("[unchecked (no answer checker ran)]");
+      // The trigger condition or design statement and the changed lines, as quotes, so the inbox is enough to judge.
+      expect(stop?.blocker).toMatch(/Changed lines:\n\s+`pkg\/schema\/ttl\.go:6` \(head\): "func ParseTTL"/);
+      expect(stop?.blocker).toMatch(/(Evidence in the base|Design statement):\n\s+`/);
+      expect(sim.github.creates).toEqual([]);
     }
+  });
+
+  it("with no answer checker an uncited finding never stops; valid and invalid answers go on as with a checker", () => {
+    const sim = simulate({ scenarioName: "finding-uncited", maxSteps: 900, through: "end", config: SHIPPED });
+    expect(stopOf(sim)?.reason).not.toBe(VALIDITY_STOP_REASON);
+    expect(qaOf(sim).questions.length).toBeGreaterThan(1);
+    const invalid = simulate({ scenarioName: FINDINGS[0], maxSteps: 900, through: "end", config: SHIPPED, seed: INVALID, executors: GRANTED });
+    expect(invalid.github.closes).toHaveLength(1);
+    expect(String(invalid.github.creates[0]!.body)).toContain("unchecked (no answer checker ran)");
+    const valid = simulate({ scenarioName: FINDINGS[0], maxSteps: 900, through: "end", config: SHIPPED, seed: VALID, executors: GRANTED });
+    expect(valid.github.closes).toEqual([]);
+    expect(qaOf(valid).questions.length).toBeGreaterThan(1);
+  });
+
+  it("with an answer checker a partial finding still stops nothing", () => {
+    expect(stopOf(end("finding-partial"))?.reason).not.toBe(VALIDITY_STOP_REASON);
   });
 
   it("a run without a finding behaves as before: no approval is asked, no close", () => {
@@ -138,7 +161,8 @@ describe("the necessity result", () => {
   it("drops a finding with no citation, and says so", () => {
     const read = parseNecessity({ ...base, findings: [{ kind: "rare-edge-case", claim: "c", explanation: "e", evidence: [], changed: [], principle: "" }] });
     if ("problems" in read) throw new Error(read.problems.join("; "));
-    expect(supportedFindings(read.answers[0] as never)).toEqual([]);
+    expect((read.answers[0] as unknown as { necessity: { findings: unknown[] } }).necessity.findings).toEqual([]);
+    expect(supportedFindings({ necessity: { conclusion: "necessary", findings: [] }, check: { verdict: "unchecked" } })).toEqual([]);
     expect([...read.notes.values()].flat().join(" ")).toMatch(/citation|finding/);
   });
 });

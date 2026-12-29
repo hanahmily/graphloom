@@ -73,10 +73,10 @@ export const validityOf = (a: Extract<ValidityAnswer, { state: "answered" }>, fi
  * The stop that waits for the maintainer: the commands that answer it first (a view that bounds the blocker keeps them whole), then
  * the findings with their evidence and where the report is.
  */
-export function validityBlocker(i: { pull: string; resume: string; findings: readonly string[]; answered?: ValidityAnswer; closingGranted: boolean; report: string }): string {
+export function validityBlocker(i: { pull: string; resume: string; findings: readonly string[]; answered?: ValidityAnswer; unchecked?: boolean; closingGranted: boolean; report: string }): string {
   const note = i.answered?.state === "declined" ? ` The maintainer declined to answer${i.answered.reason !== "" ? ` (${i.answered.reason})` : ""}; the run keeps waiting.` : i.answered?.state === "incomplete" ? ` The last answer was not usable: ${i.answered.why}.` : "";
   return [
-    `The intake review of ${i.pull} found ${i.findings.length === 1 ? "a finding" : "findings"} the answer checker supports, so no other question is asked and nothing is posted until the maintainer decides whether the pull request is valid (approval ${VALIDITY_APPROVAL}).${note}`,
+    `The intake review of ${i.pull} found ${i.findings.length === 1 ? "a finding" : "findings"} ${i.unchecked === true ? "that passes the deterministic checks (no answer checker ran, so you are the check)" : "the answer checker supports"}, so no other question is asked and nothing is posted until the maintainer decides whether the pull request is valid (approval ${VALIDITY_APPROVAL}).${note}`,
     `Valid, the review goes on: ${i.resume} --approve ${VALIDITY_APPROVAL} --input verdict=valid --input reason="..."`,
     `Invalid, one review gives your reason and the evidence, then the pull request is closed${i.closingGranted ? "" : " (the runner does not grant closing: set the runner config's github.closeTokenEnv, or the run stops after the review)"}: ${i.resume} --approve ${VALIDITY_APPROVAL} --input verdict=invalid --input reason="..."`,
     ...i.findings.map((f) => `- ${f}`),
