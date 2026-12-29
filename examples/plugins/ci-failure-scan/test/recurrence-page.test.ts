@@ -32,10 +32,10 @@ describe("the day's page", () => {
   it("is published once per scan, after the summary and before the ledger, and its link is in the result", () => {
     const r = simulate({ config: withReport(), world: ONE_CLUSTER_WORLD, executors: granted });
     expect(r.calls.slice(-3)).toEqual(["summary-record", PUBLISH_REPORT.id, "ledger-write"]);
-    expect(stopOf(r).blocker).toContain("(page: https://pages.example/pages/ci/acme-app/2026-12-28/index.html)");
+    expect(stopOf(r).blocker).toContain("(page: https://pages.example/pages/ci/acme/app/2026-12-28/index.html)");
     const job = r.jobs.find((j) => j.executor?.id === PUBLISH_REPORT.id)!;
     expect(job).toMatchObject({ effect: "write", purpose: "diagnostic" });
-    expect(job.input).toMatchObject({ owner: "acme", repo: "pages", path: "ci/acme-app/2026-12-28", keep: 10, idempotencyKey: "ci-2026-12-28T14Z" });
+    expect(job.input).toMatchObject({ owner: "acme", repo: "pages", path: "ci/acme/app/2026-12-28", keep: 10, idempotencyKey: "ci-2026-12-28T14Z" });
   });
 
   it("is not published when the profile does not ask, the runner grants no write, or the scan is quiet", () => {
@@ -65,7 +65,7 @@ describe("the day's page", () => {
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
     expect(html.match(/<section id="c-/g)).toHaveLength(2);
-    expect(pagePath(profile, WINDOW)).toBe("ci/acme-app/2026-12-28");
+    expect(pagePath(profile, WINDOW)).toBe("ci/acme/app/2026-12-28");
     expect(planPage(parseProfile(sampleConfig()), WINDOW, summary, new Map())).toMatchObject({ state: "skip" });
   });
 

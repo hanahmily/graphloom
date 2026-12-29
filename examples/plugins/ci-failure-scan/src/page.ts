@@ -47,8 +47,11 @@ export function renderPage(profile: Profile, w: Window, summary: Summary, earlie
 
 export type PagePlan = { state: "publish"; input: Record<string, unknown>; path: string } | { state: "skip"; reason: string };
 
-/** The directory of a day's page: `ci/<owner>-<repo>/<yyyy-mm-dd>`, in the characters a Pages path may hold. */
-export const pagePath = (profile: Profile, w: Window): string => `ci/${`${profile.owner}-${profile.repo}`.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^\.+/, "") || "repo"}/${w.name.slice(0, 10)}`;
+/** The directory of a day's page: `ci/<owner>/<repo>/<yyyy-mm-dd>`, in the characters a Pages path may hold. */
+export const pagePath = (profile: Profile, w: Window): string => {
+  const part = (v: string): string => v.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^\.+/, "") || "x";
+  return `ci/${part(profile.owner)}/${part(profile.repo)}/${w.name.slice(0, 10)}`;
+};
 
 export function planPage(profile: Profile, w: Window, summary: Summary, earlier: ReadonlyMap<string, string>): PagePlan {
   if (profile.report.repo === null) return { state: "skip", reason: "no pages repository" };
