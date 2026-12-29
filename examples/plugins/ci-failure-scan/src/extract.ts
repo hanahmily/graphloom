@@ -111,7 +111,8 @@ export function signalsOf(view: LogView): Signals {
       if (/^---|^===|^\[(?:FAIL|PASS)\]|^FAIL\b|^PASS\b|^ok\b|^Ran \d+ of|^panic:/.test(t)) break;
       after.push(texts[i]!);
     }
-    assertion = assertionOf(after);
+    // A panic's message is its own line; the lines after it are the goroutine's stack.
+    assertion = marker === panicAt ? texts[marker]!.trim() : assertionOf(after);
     // `go test -v` prints a test's diagnostics between its `=== RUN` line and its `--- FAIL:` line: the indented lines just before the
     // marker, when none follow it (a following line may belong to the next test).
     if (marker === failAt && (assertion === null || !/^\s/.test(texts[marker + 1] ?? ""))) {

@@ -56,6 +56,13 @@ describe("fingerprints", () => {
     expect(fp(testify("3", "4"))).toBe(a);
   });
 
+  it("fingerprints a panic by its message, not by the stack that follows it", () => {
+    const panic = (message: string, frame: string): string => ["##[group]Run make test", "panic: " + message, "", "goroutine 51 [running]:", `${frame}(0xc000123456)`, "\t/home/runner/work/app/app/banyand/x.go:88 +0x1f", "##[error]Process completed with exit code 2."].join("\n");
+    const a = fp(panic("bad configuration", "github.com/acme/app/banyand.Start"));
+    expect(fp(panic("bad configuration", "github.com/acme/app/banyand.Other"))).toBe(a);
+    expect(fp(panic("nil pointer dereference", "github.com/acme/app/banyand.Start"))).not.toBe(a);
+  });
+
   it("classify a Ginkgo spec, a timeout and the platform's own failures", () => {
     expect(classify(failure(), buildExcerpt(1, viewOf(LOGS.ginkgo()), 6000)).kind).toBe("test");
     expect(classify(failure({ conclusion: "timed_out" }), buildExcerpt(1, viewOf(LOGS.timeout()), 6000)).kind).toBe("timeout");
