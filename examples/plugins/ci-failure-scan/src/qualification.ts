@@ -4,7 +4,7 @@
 import type { EvidenceRecord, ValidationStatus, Validator } from "@graphloom/sdk";
 import { COMMAND, GET_JOB_LOG, LIST_JOBS, LIST_WORKFLOW_RUNS } from "./constants.js";
 import { createGraph } from "./graph.js";
-import { MIXED_WORLD, ONE_CLUSTER_WORLD, PR_CAUSED_WORLD, QUIET_WORLD, REQUEST, commandEvidence, readEvidence, sampleConfig } from "./samples.js";
+import { CONSISTENT_WORLD, MIXED_WORLD, ONE_CLUSTER_WORLD, PR_CAUSED_WORLD, QUIET_WORLD, REQUEST, commandEvidence, readEvidence, sampleConfig } from "./samples.js";
 import { simulate } from "./simulate.js";
 
 /** One expected outcome, derived from a requirement statement rather than from any validator's code. */
@@ -13,6 +13,8 @@ export interface QualificationCase {
   name: string;
   evidence: EvidenceRecord[];
   expected: ValidationStatus;
+  /** The profile set the case is judged under (the sample's when absent). */
+  config?: unknown;
 }
 
 export interface QualificationReport {
@@ -32,6 +34,26 @@ const oneCluster = full();
 const quiet = full(QUIET_WORLD);
 const prCaused = full(PR_CAUSED_WORLD);
 const mixed = full(MIXED_WORLD);
+
+const ANALYZE_CONFIG = sampleConfig({ analyze: { enabled: true } });
+const FP = "fdf026ad633b";
+const analysed = simulate({
+  config: ANALYZE_CONFIG,
+  world: CONSISTENT_WORLD,
+  repo: { "series/merge.go": ["package series", "func Merge(a, b []int) int {", "\treturn len(a) + len(b) + 1", "}"] },
+  agent: () => ({
+    output: {
+      fingerprint: FP,
+      merges: [],
+      rootCause: "Merge counts one series too many",
+      claims: [{ statement: "Merge adds one", citations: [{ source: "repo", fingerprint: "", path: "series/merge.go", line: 3, quote: "len(a) + len(b) + 1" }] }],
+      proposedChange: "drop the + 1",
+      confidence: "established",
+    },
+  }),
+}).evidence;
+const isAgent = (e: EvidenceRecord): boolean => (e as { resultSchema?: string }).resultSchema !== undefined;
+const rootCause = (name: string, evidence: EvidenceRecord[], expected: ValidationStatus): QualificationCase => ({ validatorId: "root-cause-evidenced", name, evidence, expected, config: ANALYZE_CONFIG });
 
 const executorOf = (e: EvidenceRecord): string | undefined => {
   const p = (e.payload as { producer?: { executorId?: string } }).producer;
@@ -63,6 +85,12 @@ const foreignWrite = readEvidence("w1", "summarize", "graphloom.github/create-pu
 
 /** Positive and negative cases for every shipped validator. */
 export const QUALIFICATION_CASES: readonly QualificationCase[] = [
+  rootCause("an analysis claimed, answered and its citation checked", analysed, "passed"),
+  rootCause("the agent's answer missing", without(analysed, isAgent), "inconclusive"),
+  rootCause("the check of the citations missing", without(analysed, (e) => commandOf(e) === `cite-${FP}`), "inconclusive"),
+  rootCause("no claim taken", without(analysed, (e) => commandOf(e) === `claim-${FP}`), "inconclusive"),
+  rootCause("a claim command that failed", rewriteCommand(analysed, `claim-${FP}`, { exitCode: 1, stdout: "" }), "failed"),
+  rootCause("a scan with no cluster to analyse", oneCluster, "failed"),
   window("a window with failures, listed and read", oneCluster, "passed"),
   window("a window with no failure is a complete scan", quiet, "passed"),
   window("a window of pull request, base and mixed failures", prCaused, "passed"),
@@ -126,11 +154,11 @@ function mismatches(lookup: ValidatorLookup): string[] {
 function outcome(lookup: ValidatorLookup, c: QualificationCase): string {
   const validator = lookup(c.validatorId);
   if (validator === undefined) return "no validator";
-  const definition = createGraph().describe(CONFIG);
+  const definition = createGraph().describe(c.config ?? CONFIG);
   const requirementId = definition.defaultValidators.find((b) => b.validatorId === c.validatorId)!.requirementId;
   const statement = definition.requirements.find((r) => r.id === requirementId)!.statement;
   try {
-    const result = validator.evaluate({ requirementId, statement, evidence: c.evidence, config: CONFIG, request: REQUEST });
+    const result = validator.evaluate({ requirementId, statement, evidence: c.evidence, config: c.config ?? CONFIG, request: REQUEST });
     return (result as { status: string }).status;
   } catch (err) {
     return `a throw (${err instanceof Error ? err.message : String(err)})`;

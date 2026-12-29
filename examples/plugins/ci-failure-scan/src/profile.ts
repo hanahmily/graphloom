@@ -43,6 +43,21 @@ export interface Profile {
   cluster: { crossPullThreshold: number; similarity: number };
   ledger: { retainDays: number };
   /** The daily page of summaries in the pr-reports repository (design §4, phase 2): off by default. */
+  analyze: {
+    enabled: boolean;
+    minFailures: number;
+    minRuns: number;
+    horizonDays: number;
+    maxPerRun: number;
+    maxPerDay: number;
+    flaky: boolean;
+    /** A cluster analysed within this many days is claimed: it is not analysed again until the claim ages out. */
+    cooldownDays: number;
+    harness: string;
+    model: string | null;
+    effort: string | null;
+    timeoutMs: number | null;
+  };
   report: { publish: boolean; repo: string | null; branch: string | null; keep: number; pagesBaseUrl: string | null };
 }
 
@@ -81,12 +96,13 @@ const PROJECT = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/;
 
 /** The sections of the design's profile shape that phases 2 to 6 build, with the keys each may carry. */
 const LATER: Record<string, readonly string[]> = {
-  analyze: ["enabled", "minFailures", "minRuns", "horizonDays", "maxPerRun", "maxPerDay", "flaky"],
   covered: ["maxPulls", "maxPullReads", "maxAgentJobs", "maxDiffBytes", "maxCommentBytes", "staleDays", "reproduce"],
   fix: ["enabled", "maxPerDay", "maxInFlight", "maxOpenPulls", "cooldownDays", "flakyReproRuns"],
   deliver: ["mode", "pushRepo", "branchPrefix", "allowReady"],
 };
-const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", "report", ...Object.keys(LATER)];
+const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", "report", "analyze", ...Object.keys(LATER)];
+const ANALYZE_KEYS = ["enabled", "minFailures", "minRuns", "horizonDays", "maxPerRun", "maxPerDay", "flaky", "cooldownDays", "harness", "model", "effort", "timeoutMs"];
+const HARNESSES = ["claude-code", "codex", "pi"];
 
 /**
  * The profile the task's config holds, checked, or a ProfileError naming the first problem. The config is a profile set:
@@ -108,7 +124,7 @@ export function parseProfile(config: unknown): Profile {
   }
   for (const [name, keys] of Object.entries(LATER)) {
     const later = section(graph, where, name, keys);
-    if (name === "analyze" || name === "fix") need(later.enabled === undefined || later.enabled === false, `${where}${name}.enabled is not available in this version (0.1.0 has Scan, Extract, Cluster and Summarize only)`);
+    if (name === "fix") need(later.enabled === undefined || later.enabled === false, `${where}fix.enabled is not available in this version (0.3.0 has Scan, Extract, Cluster, Summarize and Analyze)`);
     if (name === "deliver") need(later.mode === undefined || later.mode === "branch", `${where}deliver.mode "${String(later.mode)}" is not available in this version`);
   }
 
@@ -143,13 +159,21 @@ export function parseProfile(config: unknown): Profile {
   const cluster = section(graph, where, "cluster", ["crossPullThreshold", "similarity"]);
   need(cluster.similarity === undefined || (typeof cluster.similarity === "number" && cluster.similarity > 0 && cluster.similarity <= 1), `${where}cluster.similarity must be a number above 0 and at most 1`);
   const extract = section(graph, where, "extract", ["maxBytesPerJob"]);
+  const ledger = section(graph, where, "ledger", ["retainDays"]);
+  const analyze = section(graph, where, "analyze", ANALYZE_KEYS);
+  need(analyze.enabled === undefined || typeof analyze.enabled === "boolean", `${where}analyze.enabled must be true or false`);
+  need(analyze.flaky === undefined || typeof analyze.flaky === "boolean", `${where}analyze.flaky must be true or false`);
+  need(analyze.harness === undefined || (typeof analyze.harness === "string" && HARNESSES.includes(analyze.harness)), `${where}analyze.harness must be one of ${HARNESSES.join(", ")}`);
+  for (const key of ["model", "effort"]) need(analyze[key] === undefined || (typeof analyze[key] === "string" && /^[A-Za-z0-9._:\/-]{1,80}$/.test(analyze[key] as string)), `${where}analyze.${key} must be a model or effort name`);
+  const horizonDays = integer(`${where}analyze.horizonDays`, analyze.horizonDays, 14, 1, 90);
+  const retainDays = integer(`${where}ledger.retainDays`, ledger.retainDays, 14, 1, 90);
+  need(horizonDays <= retainDays, `${where}analyze.horizonDays (${horizonDays}) is more than ledger.retainDays (${retainDays}): the ledger keeps no longer history than that`);
   const report = section(graph, where, "report", ["publish", "repo", "branch", "keep", "pagesBaseUrl"]);
   need(report.publish === undefined || typeof report.publish === "boolean", `${where}report.publish must be true or false`);
   need(report.repo === undefined || (typeof report.repo === "string" && PROJECT.test(report.repo)), `${where}report.repo must be the pages repository as owner/name`);
   need(report.branch === undefined || (typeof report.branch === "string" && /^[A-Za-z0-9_.-]{1,100}$/.test(report.branch)), `${where}report.branch must be a branch name without a slash`);
   need(report.pagesBaseUrl === undefined || (typeof report.pagesBaseUrl === "string" && /^https:\/\/[A-Za-z0-9.-]+(\/[A-Za-z0-9._~-]+)*$/.test(report.pagesBaseUrl)), `${where}report.pagesBaseUrl must be an https URL without a trailing slash`);
   need(report.publish !== true || typeof report.repo === "string", `${where}report.repo is required when report.publish is true`);
-  const ledger = section(graph, where, "ledger", ["retainDays"]);
 
   const maxRuns = integer(`${scanWhere}maxRuns`, scan.maxRuns, 300, 1, RUNS_PER_PAGE * 10);
   return {
@@ -168,7 +192,21 @@ export function parseProfile(config: unknown): Profile {
     refresh: { maxRuns: integer(`${ciWhere}refresh.maxRuns`, refresh.maxRuns, 20, 0, 100), maxAgeHours: integer(`${ciWhere}refresh.maxAgeHours`, refresh.maxAgeHours, 24, 1, 168) },
     extract: { maxBytesPerJob: integer(`${where}extract.maxBytesPerJob`, extract.maxBytesPerJob, 6000, 500, 12_000) },
     cluster: { crossPullThreshold: integer(`${where}cluster.crossPullThreshold`, cluster.crossPullThreshold, 3, 2, 50), similarity: (cluster.similarity as number | undefined) ?? 0.85 },
-    ledger: { retainDays: integer(`${where}ledger.retainDays`, ledger.retainDays, 14, 1, 90) },
+    ledger: { retainDays },
+    analyze: {
+      enabled: analyze.enabled === true,
+      minFailures: integer(`${where}analyze.minFailures`, analyze.minFailures, 3, 1, 1000),
+      minRuns: integer(`${where}analyze.minRuns`, analyze.minRuns, 2, 1, 1000),
+      horizonDays,
+      maxPerRun: integer(`${where}analyze.maxPerRun`, analyze.maxPerRun, 1, 1, 3),
+      maxPerDay: integer(`${where}analyze.maxPerDay`, analyze.maxPerDay, 3, 1, 20),
+      flaky: analyze.flaky !== false,
+      cooldownDays: integer(`${where}analyze.cooldownDays`, analyze.cooldownDays, 7, 1, 90),
+      harness: (analyze.harness as string | undefined) ?? "claude-code",
+      model: (analyze.model as string | undefined) ?? null,
+      effort: (analyze.effort as string | undefined) ?? null,
+      timeoutMs: analyze.timeoutMs === undefined ? null : integer(`${where}analyze.timeoutMs`, analyze.timeoutMs, 600_000, 60_000, 3_600_000),
+    },
     report: { publish: report.publish === true, repo: (report.repo as string | undefined) ?? null, branch: (report.branch as string | undefined) ?? null, keep: integer(`${where}report.keep`, report.keep, 10, 1, 10), pagesBaseUrl: (report.pagesBaseUrl as string | undefined) ?? null },
   };
 }

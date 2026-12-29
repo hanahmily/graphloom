@@ -200,6 +200,20 @@ export const REPO_WIDE_WORLD: World = {
   logs: { 4001: LOGS.goTest("TestMergeSeries", "4"), 4002: LOGS.goTest("TestMergeSeries", "4", "series_test.go:143"), 4003: LOGS.goTest("TestMergeSeries", "4") },
 };
 
+/** The same test failing in every attempt of three base runs: consistent, the repository's, and with three failures in three runs it recurs. */
+export const CONSISTENT_WORLD: World = {
+  runs: [run(700, WORKFLOWS.base, { event: "push", attempt: 2 }), run(701, WORKFLOWS.base, { event: "push", attempt: 2 }), run(702, WORKFLOWS.base, { event: "push", attempt: 2 })],
+  jobs: [
+    job(7001, 700, "unit (ubuntu-latest)", { attempt: 1, completedAt: at("14", "02") }),
+    job(7002, 700, "unit (ubuntu-latest)", { attempt: 2, completedAt: at("14", "10") }),
+    job(7011, 701, "unit (ubuntu-latest)", { attempt: 1, completedAt: at("14", "03") }),
+    job(7012, 701, "unit (ubuntu-latest)", { attempt: 2, completedAt: at("14", "11") }),
+    job(7021, 702, "unit (ubuntu-latest)", { attempt: 1, completedAt: at("14", "04") }),
+    job(7022, 702, "unit (ubuntu-latest)", { attempt: 2, completedAt: at("14", "12") }),
+  ],
+  logs: { 7001: LOGS.goTest(), 7002: LOGS.goTest(), 7011: LOGS.goTest(), 7012: LOGS.goTest(), 7021: LOGS.goTest(), 7022: LOGS.goTest() },
+};
+
 /** Infra and timeouts: a lost runner, a registry rate limit, a timeout, a run that never started, and an expired log. */
 export const MIXED_WORLD: World = {
   runs: [

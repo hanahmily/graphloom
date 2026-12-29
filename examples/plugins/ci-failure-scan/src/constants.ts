@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "ci-failure-scan";
-export const GRAPH_VERSION = "0.2.0";
+export const GRAPH_VERSION = "0.3.0";
 export const PRIVATE_STATE_SCHEMA = "ci-failure-scan-private-v1";
 
 /** The nodes, in order: scan -> extract -> cluster -> summarize (docs/design-ci-failure-graph.md §3.1). Scan and Summarize are terminal. */
@@ -12,16 +12,24 @@ export const SCAN_STAGE = "scan";
 export const EXTRACT_STAGE = "extract";
 export const CLUSTER_STAGE = "cluster";
 export const SUMMARIZE_STAGE = "summarize";
-export const STAGE_ORDER = [SCAN_STAGE, EXTRACT_STAGE, CLUSTER_STAGE, SUMMARIZE_STAGE] as const;
+export const ANALYZE_STAGE = "analyze";
+export const STAGE_ORDER = [SCAN_STAGE, EXTRACT_STAGE, CLUSTER_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE] as const;
 
 export const REQUIREMENT_WINDOW = "window-listed";
 export const REQUIREMENT_EXCERPTS = "excerpts-recorded";
 export const REQUIREMENT_CLUSTERS = "clusters-recorded";
 export const REQUIREMENT_SUMMARY = "summary-recorded";
+export const REQUIREMENT_ROOT_CAUSE = "root-cause-evidenced";
 
 /** `StopSpec.outcome` labels: `quiet` ends the run at Scan with no failure, `scanned` ends it at Summarize. */
 export const QUIET_OUTCOME = "quiet";
 export const SCANNED_OUTCOME = "scanned";
+/** Analyze ran for at least one cluster group (whatever it established): the causes are in the result as leads. */
+export const ANALYZED_OUTCOME = "analyzed";
+
+/** The read-only agent that analyses a cluster group, and the result contract it answers with (design §3.5). */
+export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", version: "1" };
+export const ROOT_CAUSE_CONTRACT = "ci-root-cause-v1";
 
 /** The executors the graph reads with (a plugin cannot import the package; the ids and the version are the contract). */
 export const LIST_WORKFLOW_RUNS: ExecutorPin = { id: "graphloom.github/list-workflow-runs", version: "1" };
@@ -37,6 +45,9 @@ export const READ_GRANT = "github.tokenEnv";
 /** The ledger: a Git ref in the run's repository, advanced by compare-and-swap (design §2.4). */
 export const LEDGER_REF = "refs/graphloom/ci-failures";
 export const COMMAND = { ledgerRead: "ledger-read", ledgerWrite: "ledger-write", summaryRecord: "summary-record" } as const;
+/** The ids of Analyze's commands for the cluster `fp`: the claim in the ledger and the check of the citations in the repository. */
+export const claimCommandId = (fp: string): string => `claim-${fp}`;
+export const citeCommandId = (fp: string): string => `cite-${fp}`;
 /** `ledger-write` exits with this code when the compare-and-swap lost three races. */
 export const LEDGER_MOVED = 75;
 

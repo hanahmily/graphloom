@@ -305,9 +305,9 @@ describe("failures", () => {
 });
 
 describe("validators", () => {
-  it("are the four the graph binds, by id", () => {
+  it("are the five the graph binds, by id", () => {
     const bound = createGraph().describe(config).defaultValidators.map((b) => b.validatorId);
-    expect(bound).toEqual(["window-listed", "excerpts-recorded", "clusters-recorded", "summary-recorded"]);
+    expect(bound).toEqual(["window-listed", "excerpts-recorded", "clusters-recorded", "summary-recorded", "root-cause-evidenced"]);
     for (const id of bound) expect(validatorById(id)).toBeDefined();
     expect(validatorById("other")).toBeUndefined();
   });
