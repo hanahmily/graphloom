@@ -3,8 +3,10 @@
 
 import { isDeepStrictEqual } from "node:util";
 import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
-import { COMMAND, COVERED_READS, MAX_SUMMARY_BYTES, PUBLISH_REPORT, READ_EXECUTORS } from "./constants.js";
+import { COMMAND, COVERED_READS, CREATE_PULL, MAX_SUMMARY_BYTES, PUBLISH_BRANCH, PUBLISH_REPORT, READ_EXECUTORS } from "./constants.js";
 import { commandRuns, isObject } from "./evidence.js";
+import { writeResults } from "./publish-pr.js";
+import type { Profile } from "./profile.js";
 import { scrubText } from "./scrub.js";
 import { analysisLines, analysisOf, finishedAnalyses } from "./analyze.js";
 import { coverageLine, coverageState, establishedOf } from "./covered.js";
@@ -72,9 +74,9 @@ export const clustersRecordedValidator: Validator = {
   },
 };
 
-/** The evidence holds a GitHub executor that is not one of the three reads: the graph writes nothing, and a write is a defect. */
-function foreignExecutor(evidence: readonly EvidenceRecord[]): string | undefined {
-  const reads = new Set<string>([...READ_EXECUTORS.map((e) => e.id), ...COVERED_READS.map((e) => e.id), PUBLISH_REPORT.id]);
+/** The evidence holds a GitHub executor that is none of the reads, the page's publication or, in draft-pr mode, the fork push and the draft pull request: any other write is a defect. */
+function foreignExecutor(evidence: readonly EvidenceRecord[], publishing = false): string | undefined {
+  const reads = new Set<string>([...READ_EXECUTORS.map((e) => e.id), ...COVERED_READS.map((e) => e.id), PUBLISH_REPORT.id, ...(publishing ? [PUBLISH_BRANCH.id, CREATE_PULL.id] : [])]);
   for (const record of evidence) {
     const producer = isObject(record.payload) ? record.payload["producer"] : undefined;
     const id = isObject(producer) ? producer["executorId"] : undefined;
@@ -91,7 +93,7 @@ export const summaryRecordedValidator: Validator = {
   evaluate(input: ValidationInput): ValidationResult {
     const loaded = loadAll(input.config, input.request, input.evidence);
     if (!loaded.ok) return { status: loaded.status, reason: loaded.reason };
-    const foreign = foreignExecutor(input.evidence);
+    const foreign = foreignExecutor(input.evidence, loaded.value.profile.deliver.mode === "draft-pr");
     if (foreign !== undefined) return { status: "failed", reason: `${foreign} ran: this graph only reads GitHub`, evidenceRefs: refer(input) };
     const recorded = recordedSummary(input.evidence);
     if (!recorded.found) return { status: "inconclusive", reason: "the summary has not been recorded" };
@@ -117,7 +119,7 @@ export const rootCauseEvidencedValidator: Validator = {
   evaluate(input: ValidationInput): ValidationResult {
     const loaded = loadAll(input.config, input.request, input.evidence);
     if (!loaded.ok) return { status: loaded.status, reason: loaded.reason };
-    const foreign = foreignExecutor(input.evidence);
+    const foreign = foreignExecutor(input.evidence, loaded.value.profile.deliver.mode === "draft-pr");
     if (foreign !== undefined) return { status: "failed", reason: `${foreign} ran: this graph only reads GitHub`, evidenceRefs: refer(input) };
     const view = analysisOf(loaded.value, input.evidence, () => false);
     if (view.candidates.length === 0) return { status: "failed", reason: "no cluster qualifies for analysis, yet Analyze ran", evidenceRefs: refer(input) };
@@ -141,7 +143,7 @@ export const coverageRecordedValidator: Validator = {
   evaluate(input: ValidationInput): ValidationResult {
     const loaded = loadAll(input.config, input.request, input.evidence);
     if (!loaded.ok) return { status: loaded.status, reason: loaded.reason };
-    const foreign = foreignExecutor(input.evidence);
+    const foreign = foreignExecutor(input.evidence, loaded.value.profile.deliver.mode === "draft-pr");
     if (foreign !== undefined) return { status: "failed", reason: `${foreign} ran: this graph only reads GitHub`, evidenceRefs: refer(input) };
     const view = analysisOf(loaded.value, input.evidence, () => false);
     const done = finishedAnalyses(view);
@@ -176,17 +178,17 @@ const withHistory = (input: ValidationInput): EvidenceRecord[] => {
   return [...(input.history ?? []).filter((e) => !seen.has(String(e.ref)) && !bound(e)), ...input.evidence];
 };
 
-function fixCheck(input: ValidationInput): { ctx: Extract<FixContext, { kind: "target" }> } | ValidationResult {
+function fixCheck(input: ValidationInput): { ctx: Extract<FixContext, { kind: "target" }>; profile: Profile; all: EvidenceRecord[] } | ValidationResult {
   const all = withHistory(input);
   const loaded = loadAll(input.config, input.request, all);
   if (!loaded.ok) return { status: loaded.status, reason: loaded.reason };
-  const foreign = foreignExecutor(all);
+  const foreign = foreignExecutor(all, loaded.value.profile.deliver.mode === "draft-pr");
   if (foreign !== undefined) return { status: "failed", reason: `${foreign} ran: this graph only reads GitHub`, evidenceRefs: refer(input) };
   const ctx = fixContext(loaded.value, all, () => false);
   if (ctx.kind === "unsettled") return { status: "inconclusive", reason: ctx.reason };
   if (ctx.kind === "none") return { status: "failed", reason: "no uncovered, consistent cluster to fix, yet the fix ran", evidenceRefs: refer(input) };
   if (ctx.progress.kind === "problem") return { status: "failed", reason: ctx.progress.problem, evidenceRefs: refer(input) };
-  return { ctx };
+  return { ctx, profile: loaded.value.profile, all };
 }
 
 /**
@@ -217,7 +219,7 @@ export const reviewConvergedValidator: Validator = {
   },
 };
 
-/** `delivery-whole`: the change is committed on `graphloom/ci-fix/<fingerprint>` and the pull request text carries the cluster's marker; nothing was pushed or opened. */
+/** `delivery-whole`: the change is committed on `graphloom/ci-fix/<fingerprint>` and the pull request text carries the cluster's marker. Any push or pull request must be the draft-pr mode's: the fork's branch at that commit, a draft. */
 export const deliveryWholeValidator: Validator = {
   evaluate(input: ValidationInput): ValidationResult {
     const r = fixCheck(input);
@@ -228,8 +230,14 @@ export const deliveryWholeValidator: Validator = {
     const fp = r.ctx.target.cluster.fingerprint;
     if (p.branch === undefined || p.branch.name !== branchOf(fp)) return { status: "failed", reason: "the branch is not graphloom/ci-fix/<fingerprint>", evidenceRefs: refer(input) };
     if (!p.branch.body.includes(MARKER(fp))) return { status: "failed", reason: "the pull request text does not carry the cluster's marker", evidenceRefs: refer(input) };
-    const writes = withHistory(input).some((e) => isObject(e.payload) && isObject(e.payload["producer"]) && typeof e.payload["producer"]["executorId"] === "string" && /^graphloom\.github\/(push|create|publish-branch)/.test(e.payload["producer"]["executorId"] as string));
-    if (writes) return { status: "failed", reason: "a push or a pull request ran: this version only commits a local branch", evidenceRefs: refer(input) };
+    const { profile, all } = r;
+    if (profile.deliver.mode === "draft-pr") {
+      for (const push of writeResults(all, PUBLISH_BRANCH, "publish-branch")) if (push.outcome !== "failed" && (push.github["repository"] !== profile.deliver.pushRepo || push.github["branch"] !== p.branch.name || push.github["commit"] !== p.branch.sha)) return { status: "failed", reason: "a push went to a repository, branch or commit other than the fork's fix branch at the delivered commit", evidenceRefs: refer(input) };
+      for (const pull of writeResults(all, CREATE_PULL, "create-pull")) {
+        const made = isObject(pull.github["pull"]) ? pull.github["pull"] : undefined;
+        if (made !== undefined && made["draft"] !== true) return { status: "failed", reason: "a pull request opened by this graph is not a draft", evidenceRefs: refer(input) };
+      }
+    }
     return { status: "passed", reason: `${p.branch.name} at ${p.branch.sha.slice(0, 12)}`, evidenceRefs: refer(input) };
   },
 };

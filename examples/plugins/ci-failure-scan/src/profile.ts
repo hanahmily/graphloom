@@ -74,6 +74,8 @@ export interface Profile {
     effort: string | null;
     timeoutMs: number | null;
   };
+  /** Delivery (design §5.1): `branch` leaves a local branch; `draft-pr` also pushes it to `pushRepo` and opens a draft pull request into `baseBranch`. */
+  deliver: { mode: "branch" | "draft-pr"; pushRepo: string | null; baseBranch: string | null };
   report: { publish: boolean; repo: string | null; branch: string | null; keep: number; pagesBaseUrl: string | null };
 }
 
@@ -112,7 +114,7 @@ const PROJECT = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/;
 
 /** The sections of the design's profile shape that phases 2 to 6 build, with the keys each may carry. */
 const LATER: Record<string, readonly string[]> = {
-  deliver: ["mode", "pushRepo", "branchPrefix", "allowReady"],
+  deliver: ["mode", "pushRepo", "baseBranch", "branchPrefix", "allowReady"],
 };
 const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", "report", "analyze", "covered", "fix", ...Object.keys(LATER)];
 const ANALYZE_KEYS = ["enabled", "minFailures", "minRuns", "horizonDays", "maxPerRun", "maxPerDay", "flaky", "cooldownDays", "harness", "model", "effort", "timeoutMs"];
@@ -140,7 +142,7 @@ export function parseProfile(config: unknown): Profile {
   }
   for (const [name, keys] of Object.entries(LATER)) {
     const later = section(graph, where, name, keys);
-    if (name === "deliver") need(later.mode === undefined || later.mode === "branch", `${where}deliver.mode "${String(later.mode)}" is not available in this version`);
+    if (name === "deliver") need(later.mode === undefined || later.mode === "branch" || later.mode === "draft-pr", `${where}deliver.mode "${String(later.mode)}" is not available: it is branch (the default) or draft-pr; a ready pull request is never opened by this graph`);
   }
 
   const ci = section(graph, where, "ci", ["scan", "refresh"]);
@@ -205,6 +207,18 @@ export function parseProfile(config: unknown): Profile {
     }
   }
   need(fixSection.enabled !== true || checks.length > 0, `${where}fix.checks must name at least one check when fix.enabled: the graph proves a fix with them`);
+  const deliver = section(graph, where, "deliver", LATER["deliver"]!);
+  need(deliver.allowReady === undefined || deliver.allowReady === false, `${where}deliver.allowReady must stay false: this graph opens a draft pull request at most`);
+  need(deliver.branchPrefix === undefined || deliver.branchPrefix === "graphloom/ci-fix/", `${where}deliver.branchPrefix is graphloom/ci-fix/ and is not configurable`);
+  const draft = deliver.mode === "draft-pr";
+  need(!draft || fixSection.enabled === true, `${where}deliver.mode draft-pr needs fix.enabled: there is nothing to push otherwise`);
+  need(deliver.pushRepo === undefined || (typeof deliver.pushRepo === "string" && PROJECT.test(deliver.pushRepo)), `${where}deliver.pushRepo must be the fork as owner/name`);
+  need(!draft || typeof deliver.pushRepo === "string", `${where}deliver.pushRepo is required when deliver.mode is draft-pr`);
+  need(!draft || (deliver.pushRepo as string).toLowerCase() !== (config.project as string).toLowerCase(), `${where}deliver.pushRepo is the project itself: the branch goes to a fork or a branch repository, never the upstream`);
+  need(deliver.baseBranch === undefined || (typeof deliver.baseBranch === "string" && BRANCH.test(deliver.baseBranch)), `${where}deliver.baseBranch must be a branch name`);
+  need(!draft || typeof deliver.baseBranch === "string", `${where}deliver.baseBranch is required when deliver.mode is draft-pr: the branch the task's repository ref checks out, which the pull request is opened into`);
+  const scanned = workflows.flatMap((w) => w.branches);
+  need(!draft || (scanned.length > 0 ? scanned : ["main"]).includes(deliver.baseBranch as string), `${where}deliver.baseBranch must be one of the scanned base branches (${(scanned.length > 0 ? scanned : ["main"]).join(", ")}): a fix is proved against a failure on that branch`);
   const report = section(graph, where, "report", ["publish", "repo", "branch", "keep", "pagesBaseUrl"]);
   need(report.publish === undefined || typeof report.publish === "boolean", `${where}report.publish must be true or false`);
   need(report.repo === undefined || (typeof report.repo === "string" && PROJECT.test(report.repo)), `${where}report.repo must be the pages repository as owner/name`);
@@ -258,6 +272,7 @@ export function parseProfile(config: unknown): Profile {
       effort: (analyze.effort as string | undefined) ?? null,
       timeoutMs: analyze.timeoutMs === undefined ? null : integer(`${where}analyze.timeoutMs`, analyze.timeoutMs, 600_000, 60_000, 3_600_000),
     },
+    deliver: { mode: draft ? "draft-pr" : "branch", pushRepo: (deliver.pushRepo as string | undefined) ?? null, baseBranch: (deliver.baseBranch as string | undefined) ?? null },
     report: { publish: report.publish === true, repo: (report.repo as string | undefined) ?? null, branch: (report.branch as string | undefined) ?? null, keep: integer(`${where}report.keep`, report.keep, 10, 1, 10), pagesBaseUrl: (report.pagesBaseUrl as string | undefined) ?? null },
   };
 }

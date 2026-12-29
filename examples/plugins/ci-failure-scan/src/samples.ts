@@ -8,7 +8,7 @@
  * a lost runner, a registry rate limit and an expired log.
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
-import { GET_JOB_LOG, LIST_JOBS, LIST_PULLS, LIST_PULL_FILES, LIST_WORKFLOW_RUNS, PUBLISH_REPORT } from "./constants.js";
+import { CREATE_PULL, PUBLISH_BRANCH, GET_JOB_LOG, LIST_JOBS, LIST_PULLS, LIST_PULL_FILES, LIST_WORKFLOW_RUNS, PUBLISH_REPORT } from "./constants.js";
 import { parseProfile, type Profile } from "./profile.js";
 import { windowAt } from "./window.js";
 
@@ -302,6 +302,12 @@ export function answer(world: World, id: string, input: Record<string, unknown>)
     const pull = (world.pulls ?? []).find((p) => p.number === input["number"]);
     const items = (pull?.files ?? []).map((path) => ({ path, status: "modified", previousPath: null, additions: 1, deletions: 1, sha: null, patch: null, patchOmitted: false }));
     return { operation: "list-pull-files", query: { owner: input["owner"], repo: input["repo"], number: input["number"], perPage: input["perPage"] }, items, page: { complete: pull?.filesCut !== true, nextCursor: null, startCursor: "1", pagesFetched: 1, perPage: 100 } };
+  }
+  if (id === PUBLISH_BRANCH.id) {
+    return { operation: "publish-branch", outcome: "created", repository: `${String(input["owner"])}/${String(input["repo"])}`, branch: input["branch"], commit: input["commit"], idempotencyKey: input["idempotencyKey"] };
+  }
+  if (id === CREATE_PULL.id) {
+    return { operation: "create-pull", outcome: "created", pull: { number: 901, url: "https://github.com/acme/app/pull/901", draft: input["draft"], state: "open", headRef: String(input["head"]).split(":")[1], baseRef: input["base"] } };
   }
   if (id === PUBLISH_REPORT.id) {
     const base = `https://pages.example/${String(input["repo"])}/${String(input["path"])}`;
