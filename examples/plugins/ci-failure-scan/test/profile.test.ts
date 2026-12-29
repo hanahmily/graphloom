@@ -57,10 +57,10 @@ describe("the profile", () => {
     expect(refused(section({ fix: { enabled: false } }))).toBe("");
   });
 
-  it("describes the graph: five nodes, Scan, Summarize and Analyze terminal, a jobs budget from the bounds", () => {
+  it("describes the graph: six nodes, Scan, Summarize, Analyze and Already covered? terminal, a jobs budget from the bounds", () => {
     const d = createGraph().describe(sampleConfig());
-    expect(d.stages.map((s) => s.id)).toEqual(["scan", "extract", "cluster", "summarize", "analyze"]);
-    expect(d.terminal).toEqual(["scan", "summarize", "analyze"]);
+    expect(d.stages.map((s) => s.id)).toEqual(["scan", "extract", "cluster", "summarize", "analyze", "covered"]);
+    expect(d.terminal).toEqual(["scan", "summarize", "analyze", "covered"]);
     expect(d.start).toBe("scan");
     expect(d.defaultBudgets?.jobs).toBeGreaterThan(300);
     expect(() => createGraph().describe({})).toThrow();

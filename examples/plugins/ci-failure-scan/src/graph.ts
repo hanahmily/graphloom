@@ -22,6 +22,10 @@ import {
 import {
   ANALYZE_STAGE,
   ANALYZED_OUTCOME,
+  COVERED_OUTCOME,
+  COVERED_READS,
+  COVERED_STAGE,
+  REQUIREMENT_COVERAGE,
   CLUSTER_STAGE,
   CODING_AGENT,
   COMMAND,
@@ -45,6 +49,7 @@ import {
   SUMMARIZE_STAGE,
 } from "./constants.js";
 import { MAX_CANDIDATES_TRIED, agentJobId, agentServed, analysisLines, analysisOf, analysisOutcomeIsAnalyzed, citeCommand, finishedAnalyses, givenFor, ROOT_CAUSE_SCHEMA, type AnalysisView } from "./analyze.js";
+import { coverageLine, coverageState, establishedOf, type CoverageVerdict } from "./covered.js";
 import { commandRuns, isObject } from "./evidence.js";
 import { extractState } from "./extraction.js";
 import { claimCommand, ledgerReadCommand, ledgerWriteCommand, recordCommand } from "./ledger.js";
@@ -54,7 +59,7 @@ import { listings, scanState, type PlannedRead } from "./scan.js";
 import { histEntries, loadClustered, loadExtracted, loadScan, loadTask, ledgerEntries, recordedSummary, type Scanned, type Task } from "./run-data.js";
 import { resultText } from "./summary.js";
 import { pageStatus, planPage } from "./page.js";
-import { clustersRecordedValidator, excerptsRecordedValidator, rootCauseEvidencedValidator, summaryRecordedValidator, windowListedValidator } from "./validators.js";
+import { clustersRecordedValidator, excerptsRecordedValidator, coverageRecordedValidator, rootCauseEvidencedValidator, summaryRecordedValidator, windowListedValidator } from "./validators.js";
 
 const stages: GraphDefinition["stages"] = [
   { id: SCAN_STAGE, name: "Scan", requirementIds: [REQUIREMENT_WINDOW] },
@@ -62,6 +67,7 @@ const stages: GraphDefinition["stages"] = [
   { id: CLUSTER_STAGE, name: "Cluster", requirementIds: [REQUIREMENT_CLUSTERS] },
   { id: SUMMARIZE_STAGE, name: "Summarize", requirementIds: [REQUIREMENT_SUMMARY] },
   { id: ANALYZE_STAGE, name: "Analyze", requirementIds: [REQUIREMENT_ROOT_CAUSE] },
+  { id: COVERED_STAGE, name: "Already covered?", requirementIds: [REQUIREMENT_COVERAGE] },
 ];
 
 const REQUIREMENTS: GraphDefinition["requirements"] = [
@@ -91,6 +97,11 @@ const REQUIREMENTS: GraphDefinition["requirements"] = [
     statement: "Every cluster claimed for analysis has its analysis recorded: the agent's ci-root-cause-v1 answer (or the failure it returned) with each claim's citations held against the excerpts the agent was given and the repository's lines at the base head; an answer whose citations do not hold is not established.",
     evidenceSchema: ROOT_CAUSE_CONTRACT,
   },
+  {
+    id: REQUIREMENT_COVERAGE,
+    statement: "Every cluster whose cause Analyze established has exactly one verdict (covered-by, possibly-covered-by, fixed-on-base or uncovered) recomputed from the pull request reads: the open and closed listings of the repository's pull requests and the changed files of the likely ones. A read that failed or a list that was cut makes the verdict possibly-covered-by, never uncovered.",
+    evidenceSchema: "ci-coverage-v1",
+  },
 ];
 
 /** The jobs the longest run needs: the ledger read, the listings, the job reads (one per attempt read, at most `maxRuns`), the log reads, the two commands of Summarize, with room for retries. */
@@ -99,7 +110,7 @@ export const historyDays = (profile: Profile): number => (profile.analyze.enable
 
 export function jobsBudget(profile: Profile, w = { startMs: 0, endMs: 0, key: "", name: "", start: "", end: "" }): number {
   const reads = listings(profile, w).length + profile.scan.maxRuns + profile.scan.maxJobs + 4;
-  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun : 0);
+  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + profile.covered.maxPullReads : 0);
 }
 
 function definitionFor(profile: Profile): GraphDefinition {
@@ -116,9 +127,10 @@ function definitionFor(profile: Profile): GraphDefinition {
       { from: EXTRACT_STAGE, to: CLUSTER_STAGE },
       { from: CLUSTER_STAGE, to: SUMMARIZE_STAGE },
       { from: SUMMARIZE_STAGE, to: ANALYZE_STAGE },
+      { from: ANALYZE_STAGE, to: COVERED_STAGE },
     ],
     start: SCAN_STAGE,
-    terminal: [SCAN_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE],
+    terminal: [SCAN_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE, COVERED_STAGE],
     requirements: REQUIREMENTS.map((r) => ({ ...r })),
     defaultValidators: [
       { requirementId: REQUIREMENT_WINDOW, validatorId: "window-listed", version: "1" },
@@ -126,6 +138,7 @@ function definitionFor(profile: Profile): GraphDefinition {
       { requirementId: REQUIREMENT_CLUSTERS, validatorId: "clusters-recorded", version: "1" },
       { requirementId: REQUIREMENT_SUMMARY, validatorId: "summary-recorded", version: "1" },
       { requirementId: REQUIREMENT_ROOT_CAUSE, validatorId: "root-cause-evidenced", version: "1" },
+      { requirementId: REQUIREMENT_COVERAGE, validatorId: "coverage-recorded", version: "1" },
     ],
     // Only Analyze (profile `analyze.enabled`) runs an agent: one invocation per cluster it analyses; the smallest legal declaration otherwise.
     defaultBudgets: { agentInvocations: profile.analyze.enabled ? 2 + profile.analyze.maxPerRun : 2, recoveryReserve: 1, jobs: jobsBudget(profile) },
@@ -156,6 +169,8 @@ function check(view: RunView, requirementId: string): ValidationResult {
       return clustersRecordedValidator.evaluate(input) as ValidationResult;
     case REQUIREMENT_ROOT_CAUSE:
       return rootCauseEvidencedValidator.evaluate(input) as ValidationResult;
+    case REQUIREMENT_COVERAGE:
+      return coverageRecordedValidator.evaluate(input) as ValidationResult;
     default:
       return summaryRecordedValidator.evaluate(input) as ValidationResult;
   }
@@ -220,8 +235,34 @@ export function advanceScanGraph(view: RunView): GraphDecision {
   const done = finishedAnalyses(analysis) ?? [];
   const lines = analysisLines(done);
   const analysed = analysisOutcomeIsAnalyzed(done);
-  const full = `${text}. Analysis: ${lines.join(" | ")}`.slice(0, 1_900);
+  const base = `${text}. Analysis: ${lines.join(" | ")}`;
+  // Already covered? (design §6) gates everything after Analyze: a cause that is established is looked up in the pull requests first.
+  const established = establishedOf(clustered.clusters, done);
+  if (established.length > 0) {
+    const covers = covered(view, clustered, established, base);
+    if (covers.decision !== undefined) return covers.decision;
+    const covers2 = covers.verdicts!;
+    const uncovered = covers2.filter((v) => v.verdict === "uncovered");
+    const full = `${base}. Covered: ${covers2.map(coverageLine).join(" | ")}${uncovered.length > 0 ? `. ${uncovered.length} uncovered: nothing in this version acts on them yet` : ""}`.slice(0, 1_900);
+    return stop({ reason: "complete", blocker: full, outcome: uncovered.length === 0 ? COVERED_OUTCOME : ANALYZED_OUTCOME, nothingToDeliver: true }, full);
+  }
+  const full = base.slice(0, 1_900);
   return stop({ reason: "complete", blocker: full, outcome: analysed ? ANALYZED_OUTCOME : SCANNED_OUTCOME, nothingToDeliver: true }, full);
+}
+
+/** The coverage check of the established clusters: its next job, or its verdicts once the stage is accepted. */
+function covered(view: RunView, clustered: ReturnType<typeof loadClustered>, established: ReturnType<typeof establishedOf>, base: string): { decision?: GraphDecision; verdicts?: CoverageVerdict[] } {
+  const unserved = view.executors !== undefined && COVERED_READS.some((pin) => view.executors!.find((e) => e.id === pin.id)?.effectGranted === false || view.executors!.find((e) => e.id === pin.id) === undefined);
+  if (unserved) {
+    const text = `${base}. ${established.length} cause(s) established but the runner does not serve ${COVERED_READS.map((p) => p.id).join(", ")}: nothing can be fixed without knowing whether it is covered`.slice(0, 1_900);
+    return { decision: stop({ reason: "complete", blocker: text, outcome: ANALYZED_OUTCOME, nothingToDeliver: true }, text) };
+  }
+  const state = coverageState(clustered.profile, clustered.window, established, view.evidence, (r) => isStaleFailure(r, view));
+  if (!accepted(view, COVERED_STAGE)) {
+    if (state.kind === "reads") return { decision: sendReads(view, COVERED_STAGE, state.reads) };
+    return { decision: settle(view, COVERED_STAGE, REQUIREMENT_COVERAGE) };
+  }
+  return { verdicts: state.kind === "done" ? state.verdicts : [] };
 }
 
 /** Analyze: the claim, the agent, the check of its citations, one candidate at a time; then the node's requirement. */
@@ -338,7 +379,8 @@ function commandJob(view: RunView, stageId: string, instruction: string, command
 
 function readJob(stageId: string, read: PlannedRead): JobSpec {
   const effect = "read" as const;
-  return { stageId, kind: "command", purpose: "diagnostic", readOnly: true, effect, instruction: read.label.charAt(0).toUpperCase() + read.label.slice(1), executor: read.executor, input: read.input };
+  // Already covered?'s reads return their failure to the node: an unknown pull request is a recorded result, never a stop.
+  return { stageId, kind: "command", purpose: "diagnostic", readOnly: true, effect, instruction: read.label.charAt(0).toUpperCase() + read.label.slice(1), executor: read.executor, input: read.input, ...(stageId === COVERED_STAGE ? { onFailure: "return" as const } : {}) };
 }
 
 /** Dispatches the reads (one batch of at most eight), or says why it cannot: no jobs left, or an input the executor's declared shape refuses. */
@@ -365,6 +407,7 @@ function lastFailure(view: RunView): { record: EvidenceRecord; stageId: string; 
     const producer = isObject(record.payload) ? record.payload["producer"] : undefined;
     // The page's publication and the analysis agent are optional work whose failure is a recorded result, never a stop.
     if (failure !== undefined && isObject(producer) && (producer["executorId"] === PUBLISH_REPORT.id || producer["executorId"] === CODING_AGENT.id)) continue;
+    if (failure !== undefined && failure.stageId === COVERED_STAGE) continue;
     if (failure !== undefined && (STAGE_ORDER as readonly string[]).includes(failure.stageId ?? "")) {
       return isStaleFailure(record, view) ? undefined : { record, stageId: failure.stageId!, summary: failure.summary };
     }

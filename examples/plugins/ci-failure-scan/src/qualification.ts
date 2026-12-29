@@ -84,7 +84,14 @@ const retitled = (evidence: EvidenceRecord[], id: string, change: (g: Record<str
 const foreignWrite = readEvidence("w1", "summarize", "graphloom.github/create-pull-request-review", { operation: "create-pull-request-review" });
 
 /** Positive and negative cases for every shipped validator. */
+const coverage = (name: string, evidence: EvidenceRecord[], expected: ValidationStatus): QualificationCase => ({ validatorId: "coverage-recorded", name, evidence, expected, config: ANALYZE_CONFIG });
+const stageOf = (e: EvidenceRecord): string | undefined => (e.payload as { producer?: { stageId?: string } } | undefined)?.producer?.stageId;
+
 export const QUALIFICATION_CASES: readonly QualificationCase[] = [
+  coverage("the open and closed pull requests read, a verdict for the established cause", analysed, "passed"),
+  coverage("the pull request reads missing", without(analysed, (e) => stageOf(e) === "covered"), "inconclusive"),
+  coverage("only the open listing read", without(analysed, (e) => stageOf(e) === "covered" && (e.payload as { github?: { query?: { state?: string } } }).github?.query?.state === "closed"), "inconclusive"),
+  coverage("a scan whose cause was not established", oneCluster, "failed"),
   rootCause("an analysis claimed, answered and its citation checked", analysed, "passed"),
   rootCause("the agent's answer missing", without(analysed, isAgent), "inconclusive"),
   rootCause("the check of the citations missing", without(analysed, (e) => commandOf(e) === `cite-${FP}`), "inconclusive"),

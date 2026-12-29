@@ -58,6 +58,8 @@ export interface Profile {
     effort: string | null;
     timeoutMs: number | null;
   };
+  /** Already covered? (design §6): the bounds of the pull request reads and the day counts. */
+  covered: { maxPulls: number; maxPullReads: number; staleDays: number; cooldownDays: number };
   report: { publish: boolean; repo: string | null; branch: string | null; keep: number; pagesBaseUrl: string | null };
 }
 
@@ -96,12 +98,12 @@ const PROJECT = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/;
 
 /** The sections of the design's profile shape that phases 2 to 6 build, with the keys each may carry. */
 const LATER: Record<string, readonly string[]> = {
-  covered: ["maxPulls", "maxPullReads", "maxAgentJobs", "maxDiffBytes", "maxCommentBytes", "staleDays", "reproduce"],
   fix: ["enabled", "maxPerDay", "maxInFlight", "maxOpenPulls", "cooldownDays", "flakyReproRuns"],
   deliver: ["mode", "pushRepo", "branchPrefix", "allowReady"],
 };
-const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", "report", "analyze", ...Object.keys(LATER)];
+const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", "report", "analyze", "covered", ...Object.keys(LATER)];
 const ANALYZE_KEYS = ["enabled", "minFailures", "minRuns", "horizonDays", "maxPerRun", "maxPerDay", "flaky", "cooldownDays", "harness", "model", "effort", "timeoutMs"];
+const COVERED_KEYS = ["maxPulls", "maxPullReads", "maxAgentJobs", "maxDiffBytes", "maxCommentBytes", "staleDays", "reproduce"];
 const HARNESSES = ["claude-code", "codex", "pi"];
 
 /**
@@ -169,6 +171,10 @@ export function parseProfile(config: unknown): Profile {
   const retainDays = integer(`${where}ledger.retainDays`, ledger.retainDays, 14, 1, 90);
   need(analyze.enabled !== true || horizonDays <= retainDays, `${where}analyze.horizonDays (${horizonDays}) is more than ledger.retainDays (${retainDays}): the ledger keeps no longer history than that`);
   need(integer(`${where}analyze.maxPerDay`, analyze.maxPerDay, 3, 1, 20) * integer(`${where}analyze.cooldownDays`, analyze.cooldownDays, 7, 1, 90) <= 100, `${where}analyze.maxPerDay times analyze.cooldownDays is more than 100: the ledger read prints at most 100 active claims`);
+  const covered = section(graph, where, "covered", COVERED_KEYS);
+  need(covered.reproduce === undefined || covered.reproduce === null, `${where}covered.reproduce is not available in this version`);
+  for (const key of ["maxAgentJobs", "maxDiffBytes", "maxCommentBytes"]) need(covered[key] === undefined, `${where}covered.${key} belongs to the agent step of Already covered?, which this version does not have`);
+  const fixSection = isObject(graph.fix) ? graph.fix : {};
   const report = section(graph, where, "report", ["publish", "repo", "branch", "keep", "pagesBaseUrl"]);
   need(report.publish === undefined || typeof report.publish === "boolean", `${where}report.publish must be true or false`);
   need(report.repo === undefined || (typeof report.repo === "string" && PROJECT.test(report.repo)), `${where}report.repo must be the pages repository as owner/name`);
@@ -194,6 +200,7 @@ export function parseProfile(config: unknown): Profile {
     extract: { maxBytesPerJob: integer(`${where}extract.maxBytesPerJob`, extract.maxBytesPerJob, 6000, 500, 12_000) },
     cluster: { crossPullThreshold: integer(`${where}cluster.crossPullThreshold`, cluster.crossPullThreshold, 3, 2, 50), similarity: (cluster.similarity as number | undefined) ?? 0.85 },
     ledger: { retainDays },
+    covered: { maxPulls: integer(`${where}covered.maxPulls`, covered.maxPulls, 100, 1, 300), maxPullReads: integer(`${where}covered.maxPullReads`, covered.maxPullReads, 20, 0, 100), staleDays: integer(`${where}covered.staleDays`, covered.staleDays, 7, 1, 90), cooldownDays: integer(`${where}fix.cooldownDays`, fixSection.cooldownDays, 7, 1, 90) },
     analyze: {
       enabled: analyze.enabled === true,
       minFailures: integer(`${where}analyze.minFailures`, analyze.minFailures, 3, 1, 1000),
