@@ -17,8 +17,7 @@
  */
 import { MAX_EXECUTOR_INPUT_BYTES, type EnvironmentCommand, type EvidenceRecord } from "@graphloom/sdk";
 import { COMMAND, PART_BASE, PUBLISH_PATCH_FILE, ledgerRef } from "./kit/constants.js";
-import { fitParts, type ItemParts } from "./kit/answertext.js";
-import { clip, clipKeep } from "./kit/escape.js";
+import { fitParts, fitText, type ItemParts } from "./kit/answertext.js";
 import { partCommands, readParts } from "./kit/parts.js";
 import { commandRuns, isObject, succeeded, type CommandRun } from "./kit/evidence.js";
 import type { Analysis } from "./kit/analysis.js";
@@ -151,13 +150,13 @@ export function commentLink(pull: Pick<PullRequest, "owner" | "repo" | "number">
 /** The body's account of the earlier heads' items: fixed, still open with a link, and the closed ones listed once. */
 function priorSection(priors: readonly PriorLine[], closed: readonly ClosedLine[], head: string): string {
   const lines = priors.map((l) => {
-    const why = l.reason !== "" ? ` (${clip(oneLine(neutralize(l.reason)), 160)})` : "";
+    const why = l.reason !== "" ? ` (${oneLine(neutralize(l.reason))})` : "";
     if (l.status === "fixed") return `- ${l.id}: fixed in ${head.slice(0, 7)}${why}`;
     const added = l.repost ? [] : (l.covered ?? []).filter((c) => !(l.item.covers ?? []).includes(c.id));
-    const more = added.map((c) => `\n  - ${l.id} (still open) now also covers ${c.id} ${c.symbol}: ${c.equivalents.map((e) => `\`${e.replace(/^dependency:/, "")}\``).join(", ")}${c.excerpt !== "" ? ` (${clip(oneLine(neutralize(c.excerpt)), 160)})` : ""}`).join("");
+    const more = added.map((c) => `\n  - ${l.id} (still open) now also covers ${c.id} ${c.symbol}: ${c.equivalents.map((e) => `\`${e.replace(/^dependency:/, "")}\``).join(", ")}${c.excerpt !== "" ? ` (${oneLine(neutralize(c.excerpt))})` : ""}`).join("");
     return `- ${l.id}: still open${l.repost ? "; its old thread is outdated, so it is commented again" : l.link !== undefined ? ` ([earlier comment](${l.link}))` : ""}${why}${more}`;
   });
-  const shut = closed.map((c) => `- ${c.id}: closed (${c.state}): ${clip(oneLine(neutralize(c.reason)), 200)}${c.link !== undefined ? ` ([earlier comment](${c.link}))` : ""}`);
+  const shut = closed.map((c) => `- ${c.id}: closed (${c.state}): ${oneLine(neutralize(c.reason))}${c.link !== undefined ? ` ([earlier comment](${c.link}))` : ""}`);
   const fixed = priors.filter((l) => l.status === "fixed").length;
   return [`Earlier items (${fixed} fixed, ${priors.length - fixed} still open${closed.length > 0 ? `, ${closed.length} closed by the split` : ""}):`, ...lines, ...shut].join("\n");
 }
@@ -191,7 +190,7 @@ export function planReview(i: {
     .map((x) => {
       const text = neutralize(x.body);
       const parts = x.parts !== undefined ? neutralParts(x.parts) : undefined;
-      const posted = text.length <= MAX_ITEM_TEXT ? text : parts !== undefined ? fitParts(parts, MAX_ITEM_TEXT) : clipKeep(text, MAX_ITEM_TEXT);
+      const posted = text.length <= MAX_ITEM_TEXT ? text : parts !== undefined ? fitParts(parts, MAX_ITEM_TEXT) : fitText(text, MAX_ITEM_TEXT, x.id);
       return { id: x.id, body: markedBody(x.id, posted), ...(posted !== text ? { full: text } : {}), ...(parts !== undefined ? { parts } : {}), ...(x.path !== undefined && x.line !== undefined ? { path: x.path, line: x.line } : {}), side: "RIGHT" as const, inline: false, key: x.key, ...(x.covers !== undefined ? { covers: x.covers } : {}) };
     });
   const anchoredIds = new Set(i.round1.issues.filter((x) => x.anchored).map((x) => x.id));
@@ -212,10 +211,10 @@ export function planReview(i: {
     // The N1 item is recorded in the ledger as an open item, and none is posted as a comment: the review says it whole.
     const footer = i.comments?.footer !== undefined ? [neutralize(i.comments.footer)] : [];
     const link = i.reportUrl !== undefined ? [reportLine(i.reportUrl)] : [];
-    const found = i.invalid.findings.map((f) => `- ${neutralize(clip(oneLine(f), 1_200))}`);
+    const found = i.invalid.findings.map((f) => `- ${neutralize(oneLine(f))}`);
     const sections = [
       `${INVALID_LINE}\n${intakeReviewMarker(i.head, i.nonce)}\n${ROUND_LINE}`,
-      `The maintainer judged this pull request invalid.\n\nReason: ${neutralize(clip(oneLine(i.invalid.reason), 1_500))}`,
+      `The maintainer judged this pull request invalid.\n\nReason: ${neutralize(oneLine(i.invalid.reason))}`,
       ...(found.length > 0 ? [`What the intake review found, checked against the code:\n${found.join("\n")}`] : []),
       ...link,
       "The maintainer's judgment closes this pull request.",
@@ -259,7 +258,7 @@ export function planReview(i: {
   if (size(pending) > budget) {
     const textOf = (x: PublishItem): string => unmarkedText(x.id, x.body);
     let limit = MAX_ITEM_BODY;
-    const compacted = (l: number): string[] => pending.map((x) => (x.parts !== undefined ? markedBody(x.id, fitParts(x.parts, l)) : `${clip(oneLine(textOf(x)), l)} ${findingMarker(x.id)}`));
+    const compacted = (l: number): string[] => pending.map((x) => (x.parts !== undefined ? markedBody(x.id, fitParts(x.parts, l)) : `${fitText(oneLine(textOf(x)), l, x.id)} ${findingMarker(x.id)}`));
     while (limit >= MIN_ONE_LINER && compacted(limit).reduce((n, b) => n + b.length + 2, 0) > budget) limit -= 50;
     if (limit < MIN_ONE_LINER) problem = `${pending.length} items fit neither inline nor as one-line texts in the review body (${pending.map((x) => x.id).join(", ")}): posting their ids only would hide what is requested`;
     else {
@@ -290,7 +289,7 @@ export function planReview(i: {
       if (biggest === undefined) break;
       const text = unmarkedText(biggest.id, biggest.body);
       const target = Math.floor(text.length * 0.85);
-      const shorter = biggest.parts !== undefined ? fitParts(biggest.parts, target) : target >= MIN_ONE_LINER ? clipKeep(text, target) : text;
+      const shorter = biggest.parts !== undefined ? fitParts(biggest.parts, target) : target >= MIN_ONE_LINER ? fitText(text, target, biggest.id) : text;
       if (shorter.length >= text.length) {
         exhausted.add(biggest.id);
         continue;

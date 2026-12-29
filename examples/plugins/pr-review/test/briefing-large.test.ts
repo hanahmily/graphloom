@@ -44,12 +44,12 @@ describe("the briefing in large mode (design 6.1, 6.9, 6.10)", () => {
     const json = JSON.parse(sim.written!.json) as { briefing: FinalBriefing; areas: Array<{ id: string }>; scope: Record<string, { files: number }>; architecture?: unknown };
     expect(json.architecture).toBeUndefined();
     expect(json.briefing.whatsNew.length).toBeGreaterThan(0);
-    expect(json.briefing.features.map((f) => [f.id, f.name, f.stages.map((s) => s.id)])).toEqual([["F1", "Alpha rules applied by beta", ["alpha", "beta"]]]);
+    expect(json.briefing.features.map((f) => [f.id, f.name, f.stages.map((s) => s.id)])).toEqual([["F1", "One helper uses the others", ["alpha", "beta"]]]);
     expect(json.briefing.areas.map((a) => a.id)).toEqual(json.areas.map((a) => a.id));
     expect(json.scope.generated!.files).toBeGreaterThan(0);
     const md = sim.written!.markdown;
-    expect(md).toContain("## Data flow per new feature\n### F1. Alpha rules applied by beta");
-    expect(md).toContain("- pkg/alpha rules (source) — pkg/alpha/alpha.go:");
+    expect(md).toContain("## Data flow per new feature\n### F1. One helper uses the others");
+    expect(md).toContain("- the small helpers (source) — pkg/alpha/alpha.go:");
     expect(md).toMatch(/\| A2 \| changes under pkg\/alpha \| 1 \| \+\d+ −0 \|/);
     expect(md).toContain("generated code (generated)");
     expect(md).not.toContain("```mermaid");

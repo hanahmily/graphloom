@@ -58,8 +58,8 @@ export function largeInfo(final: FinalReport, partition: Partition, ctx: Pick<Re
 }
 
 /** Where a large report stands: the standard flow over the large context, and when it is done, the account of the areas. `ctx` is the large context. */
-export function largeReportFlow(evidence: readonly EvidenceRecord[], ctx: ReportContext, partition: Partition, retryable?: (r: CommandRun) => boolean): ReportFlow {
-  const flow = reportFlow(evidence, ctx, retryable);
+export function largeReportFlow(evidence: readonly EvidenceRecord[], ctx: ReportContext, partition: Partition, retryable?: (r: CommandRun) => boolean, askWording = false): ReportFlow {
+  const flow = reportFlow(evidence, ctx, retryable, askWording);
   return flow.state === "done" ? { ...flow, info: largeInfo(flow.final, partition, ctx) } : flow;
 }
 

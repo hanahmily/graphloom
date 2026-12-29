@@ -12,7 +12,10 @@ import { STAGE_KINDS, type Feature, type Flow, type Stage, type StageKind } from
 import { esc, wrap } from "./escape.js";
 
 export const BOX_W = 176;
+/** A box with a label of one or two lines; a longer label makes every box of the drawing as tall as it needs, so no label is cut. */
 export const BOX_H = 52;
+const LABEL_CHARS = 24;
+const ALL_LINES = 100;
 const GAP_X = 190;
 const GAP_Y = 26;
 const PAD = 24;
@@ -85,7 +88,7 @@ function backEdges(ids: readonly string[], edges: ReadonlyArray<Pick<Flow, "from
 }
 
 /** The layout of a diagram: deterministic, and the boxes of one layer never overlap. */
-export function layoutFlow(arch: { stages: readonly Pick<Stage, "id">[]; flows: readonly Pick<Flow, "from" | "to" | "label">[] }): FlowLayout {
+export function layoutFlow(arch: { stages: ReadonlyArray<Pick<Stage, "id"> & Partial<Pick<Stage, "label">>>; flows: readonly Pick<Flow, "from" | "to" | "label">[] }): FlowLayout {
   const ids = arch.stages.map((n) => n.id);
   const known = new Set(ids);
   const back = backEdges(ids, arch.flows);
@@ -142,12 +145,14 @@ export function layoutFlow(arch: { stages: readonly Pick<Stage, "id">[]; flows: 
   const backCount = [...back].filter((i) => arch.flows[i]!.from !== arch.flows[i]!.to && known.has(arch.flows[i]!.from) && known.has(arch.flows[i]!.to)).length;
   const top0 = 20 + 12 * backCount;
   const tallest = layers.reduce((m, l) => Math.max(m, l.length), 0);
-  const columnHeight = tallest === 0 ? 0 : tallest * BOX_H + (tallest - 1) * GAP_Y;
+  const lines = Math.max(1, ...arch.stages.map((s) => wrap(s.label ?? "", LABEL_CHARS, ALL_LINES).length));
+  const boxH = Math.max(BOX_H, 24 + 14 * lines);
+  const columnHeight = tallest === 0 ? 0 : tallest * boxH + (tallest - 1) * GAP_Y;
   const placed = new Map<string, PlacedNode>();
   layers.forEach((layer, li) => {
-    const h = layer.length * BOX_H + Math.max(0, layer.length - 1) * GAP_Y;
+    const h = layer.length * boxH + Math.max(0, layer.length - 1) * GAP_Y;
     const top = top0 + (columnHeight - h) / 2;
-    layer.forEach((id, order) => placed.set(id, { id, layer: li, order, x: PAD + li * (BOX_W + GAP_X), y: Math.round(top + order * (BOX_H + GAP_Y)), w: BOX_W, h: BOX_H }));
+    layer.forEach((id, order) => placed.set(id, { id, layer: li, order, x: PAD + li * (BOX_W + GAP_X), y: Math.round(top + order * (boxH + GAP_Y)), w: BOX_W, h: boxH }));
   });
   const boxes = [...placed.values()];
 
@@ -171,7 +176,7 @@ export function layoutFlow(arch: { stages: readonly Pick<Stage, "id">[]; flows: 
     const forward = a.layer < b.layer;
     const sibs = pairs.get([e.from, e.to].sort().join(">"))!;
     const spread = (sibs.indexOf(index) - (sibs.length - 1) / 2) * 14;
-    const text = wrap(e.label, 22, 2);
+    const text = wrap(e.label, 22, ALL_LINES);
     const lw = Math.round(Math.max(...text.map((l) => l.length)) * 5.8 + 10);
     const lh = text.length * 12 + 4;
     const rectAt = (cx: number, cy: number): Rect => ({ x: Math.round(cx - lw / 2), y: Math.round(cy - lh / 2), w: lw, h: lh });
@@ -227,7 +232,7 @@ const STROKE: Record<StageKind, string> = { source: "#3b78b5", process: "#90a4ae
 const EDGE_STROKE = "#4a5a6a";
 
 function boxSvg(n: Stage, p: PlacedNode): string {
-  const lines = wrap(n.label, 24, 2);
+  const lines = wrap(n.label, LABEL_CHARS, ALL_LINES);
   const text = lines.map((l, i) => `<text x="${p.x + p.w / 2}" y="${p.y + 20 + i * 14}" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1d2733">${esc(l)}</text>`).join("");
   return [
     `<g>`,

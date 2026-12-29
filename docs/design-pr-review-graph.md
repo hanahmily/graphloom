@@ -401,7 +401,8 @@ The examples below are the intake review's.
 ### 6.1 Template
 
 The default template is the maintainer's list, in this order, plus two
-minimal extras:
+minimal extras (a third, `claims`, "What the PR says vs what it changes", went with
+[§6.14](#614-a-report-a-newcomer-can-read), since it quoted the description):
 
 | Section id | Title |
 |---|---|
@@ -413,17 +414,13 @@ minimal extras:
 | `interfaces` | New public endpoints or interfaces |
 | `removed` | Anything deleted or deprecated |
 | `other` | Other changes (**extra**) |
-| `claims` | What the PR says vs what it changes (**extra**) |
 | `measurements` | Measurements (**extra**, the operator's code-quality rules, [§6.8](#68-measurements)) |
 
 - **`other`** makes the coverage check possible. Tests, docs, build files and
   refactors that fit no section are still accounted for.
-- **`claims`** lists only factual mismatches between the PR's own text and
-  the diff, for example "the body says `X` is removed; `x.go:40` still
-  defines it". Each entry quotes and cites, and judges neither side.
 - Every section appears. An empty one says **None**, explicitly.
-- A **Notes** line records, as a fact, text in the PR addressed to automated
-  tools ([§12.1](#121-pull-request-content-is-data)).
+- A **Notes** line records, as a fact and without its words, that the pull request
+  addresses automated tools ([§12.1](#121-pull-request-content-is-data)).
 
 Each item gets a stable id (`R<n>`). The Q&A refers to items by it.
 
@@ -437,9 +434,8 @@ everything below it is the appendix.
   or refactor): the **high-level changes**, `W1`…, in this order in both modes. An
   entry has its bullet `text` (at most 240 characters, with 1 to 4 cites) and the
   fields of its card on `review.html` ([§6.11](#611-the-html-report)): a `title`
-  (at most 80 characters, in the shape "area, what was done, how the mechanism
-  changed", for example "stream writes: report the first error when a batch stores
-  nothing"), an `overview` (one sentence of at most 240 characters: what the
+  (at most 80 characters, in everyday words, for example "A failed batch now
+  answers with its first error"), an `overview` (one sentence of at most 240 characters: what the
   situation was before and how it works now, or for a purely new capability what it
   adds and where it hooks in), `coreFiles` (1 to 4 files that carry the change's
   logic) and `feature` (the id `F1`… of the feature whose data-flow diagram belongs
@@ -466,13 +462,11 @@ the **code excerpts** under its card, cut from the patches the plugin already ho
 After the briefing, the report is analysis, not narration. It has three layers,
 and the sections above hold only the second:
 
-1. **Summary**, first in the report. The **purpose** is `{ text, source,
-   quote }`: `source` is `stated` when the pull request's own title, body or
-   a commit message says why, with `quote` an excerpt that matches that text
-   (whitespace collapsed, at least 12 characters, as the Q&A's stated
-   purposes do), and `inferred` otherwise, with an empty quote, marked as
-   inferred wherever it is shown. The **overview** is two to four sentences
-   on the mechanism of the whole change.
+1. **Summary**, first in the report. The **purpose** is `{ text }`: the problem, in
+   the reporter's own words, from the code, the tests and the linked issue (until
+   [§6.14](#614-a-report-a-newcomer-can-read) it also had a `source` and a quote of the
+   pull request's text). The **overview** is two to four sentences on what the whole
+   change does.
 2. **Conceptual change items.** An item is one behavioral change, however
    many places in however many files implement it: its `cites` list every
    diff location involved. One mechanism is never split across items. A new
@@ -547,11 +541,12 @@ see, relies on the reporter's prompt and on the checker.
 
 1. The **reporter** runs one read-only job (`change-report-v1`), confined
    `untrusted-read`. It gets the template and meanings, the facts, the state
-   candidates ([§6.3](#63-detectors)), the file list with diffstat, and the PR
-   text in untrusted blocks. It returns:
+   candidates ([§6.3](#63-detectors)), the file list with diffstat, and, in untrusted
+   blocks, the title, the commit messages and the linked issue, never the
+   description ([§6.14](#614-a-report-a-newcomer-can-read)). It returns:
 
    ```text
-   purpose:  { text, source: "stated" | "inferred", quote }   quote "" when inferred
+   purpose:  { text }                                          the problem, in its own words
    overview: text                                              2 to 4 sentences
    whatsNew: [{ text, cites: [cite],                           3 to 5 high-level changes (W1…)
                 title, overview,                             card title; one sentence, before and now
@@ -596,7 +591,7 @@ see, relies on the reporter's prompt and on the checker.
 
    | Claim id | What the checker judges | Quotes |
    |---|---|---|
-   | `purpose` | when stated, that the text says what the quote says (the quote itself is matched against the PR text by code); when inferred, that the diff supports it | none when stated, else required |
+   | `purpose` | that the code before the change, or the linked issue, shows the problem it tells | none: an issue has no line to quote |
    | `overview` | consistent with the diff and with the items: no mechanism no item has, none an item contradicts | required |
    | `R3` | the item's text against its cited diff | required, from the cited files |
    | `R3.s1` | the entry's name, scope and initial value | required, from the files its steps cite |
@@ -638,9 +633,9 @@ see, relies on the reporter's prompt and on the checker.
 
 - **Sections:** every template section is present, `none` or with items. A
   section that is `none` while a detector fact routes to it fails.
-- **Summary:** the purpose and the overview are present and bounded (400 and
-  900 characters). A `stated` purpose's quote matches the PR's title, body or
-  a commit message, whitespace collapsed; an `inferred` one has no quote.
+- **Summary:** the purpose and the overview are present. Their lengths, like every
+  length of a text a person reads, are asked for once and never enforced by a cut
+  ([§6.14](#614-a-report-a-newcomer-can-read)).
 - **Briefing:** `whatsNew` has 1 to 5 entries (the prompt asks for 3 to 5) whose
   text is at most 240 characters, each with 1 to 4 cites. Each entry's `title` is
   1 to 80 characters on one line; its `overview` is one sentence of at most 240
@@ -688,7 +683,7 @@ see, relies on the reporter's prompt and on the checker.
   report, the questions or the answers. The reporter's and the answerer's
   prompts still say to describe what the code does, factually, and the
   checkers judge each claim for support, not for tone.
-- **Bounds:** at most 40 items per section and 600 characters per item, all
+- **Bounds:** at most 40 items per section and 600 characters per item (a longer text goes back once and is then kept whole), all
   within the 256 KiB evidence bound, in every mode: large mode has no larger item.
 - **Large mode** ([§6.9](#69-large-pull-requests)) is high level, so two rules
   are relaxed (and the briefing's cites may leave the hunks, above): a changed file no item cites, and a detector fact no item lists,
@@ -712,10 +707,12 @@ Contents: Briefing · Appendix (Necessity · Report · Measurements · Q&A)
 # Briefing
 14 files, +612 −88. Commits: 5. GitHub checks at head: 9 passed, 1 pending.
 
-**Purpose** (stated: "replies with the first error when nothing was stored"): A write batch whose events all fail was acknowledged as a success; the callback now replies with the first error in that case.
+**The problem:** A client sends a batch of writes and every one of them fails. It is still told that all went well, so the data is lost without a word.
+
+**What the change does:** The client now gets the first error when nothing in its batch was stored. A batch that stored anything is answered as before.
 
 ## What's new
-- **W1** Stream writes: reply with the first error when a batch stores nothing. A batch whose events all failed was answered with a success; the callback now replies with an INTERNAL_ERROR carrying the first error. — banyand/stream/write_standalone.go:12-47 (core: banyand/stream/write_standalone.go; also changed: CHANGES.md, banyand/stream/write_standalone_test.go)
+- **W1** A failed batch now answers with its first error. A batch that failed whole was answered as a success; now the answer carries the first error. — banyand/stream/write_standalone.go:12-47 (core: banyand/stream/write_standalone.go; also changed: CHANGES.md, banyand/stream/write_standalone_test.go)
 
 ## Scope that matters
 - Production code: 4 files, +52 −9
@@ -759,9 +756,6 @@ Every change item with its lifecycles and tables, the full measurements, the cla
 
 ## Report
 14 files, +612 −88. Commits: 5. GitHub checks at head: 9 passed, 1 pending.
-
-### Summary
-**Overview:** Rev counts the events it stores and remembers the first failure among its three failure paths. After the batch is flushed, a batch that stored nothing and failed at least once is answered with an INTERNAL_ERROR carrying that error and the original message ID. A batch that stored anything keeps the success reply.
 
 ### Database / storage schema changes
 - None
@@ -1292,6 +1286,9 @@ plugin's own SVG is only the fallback:
   not apply: every checked stage, flow and entry is drawn. The result is, for
   each diagram, its id and the complete self-contained HTML document the skill
   produces, at most 160,000 characters.
+- **Labels.** The first page shows the drawing, so its labels are in words: a skill drawing that shows a name
+  from the code is left to the appendix, and the first page has the plugin's own with the labels in words
+  ([§6.14](#614-a-report-a-newcomer-can-read)).
 - **Checks, for each diagram, deterministic and recorded as evidence.** (1) The
   skill's own `self_check.py --offline` and `verify-geometry.py`, run by one
   command in a confined read-only job (bwrap, no network, `python3`, the
@@ -1323,8 +1320,7 @@ plugin's own SVG is only the fallback:
   they still see. A check is looked up by its id and its exact argv, which carries
   the document and the skill's mount, so a check of another document or of an
   older plugin directory never stands for it. The run never stops for a diagram: the appendix says "drawn by the
-  plugin: the diagram-design drawing failed its checks (<reason>)" beside it, and
-  `review.html` puts it in the tooltip of the diagram's caption.
+  plugin: the diagram-design drawing failed its checks (<reason>)" beside it.
 - **What is embedded.** The plugin never copies the model's markup. It reads the
   `<svg>` into a tree, keeps only an allow-list of elements and attributes
   (`g`, `rect`, `line`, `path`, `polygon`, `polyline`, `circle`, `ellipse`, `text`,
@@ -1355,14 +1351,15 @@ Mermaid block.
 ### 6.11 The HTML report
 
 Beside `review.md`, the plugin writes two self-contained files in
-`.graphloom/review/`, for every pull request: **`review.html`**, the report as
-**diagrams and visual elements only**, which a maintainer reads in about two
-minutes, and **`review-appendix.html`**, everything else, in text. Plugin code
+`.graphloom/review/`, for every pull request: **`review.html`**, the change told to a
+reader who has never seen the project, in everyday words and with no code
+([§6.14](#614-a-report-a-newcomer-can-read)), which takes about two minutes, and
+**`review-appendix.html`**, everything else: the code, the places and the evidence. Plugin code
 renders both from `report.json`, `qa.json`, `necessity.json` and the measurement
 records, at the same two points `review.md` is written (in the intake review:
 Report, with the Q&A pending, and Answers, whole; in `pr-review`: Report, then
-Draft, with the Review section). `pr-review`'s files have no N1 tile, principle
-grid or question grid; with the `none` context source it writes no HTML. `review.md` beside them is their plain-text copy, for
+Draft, with the Review section). `pr-review`'s files show the intake review's N1 and
+questions only when its report is the context; with the `none` context source it writes no HTML. `review.md` beside them is their plain-text copy, for
 agents and `graphloom session open`, and it stays complete: the briefing, then
 the appendix's content. No model writes HTML: the one piece of a model's markup
 they hold is the `<svg>` of a diagram the skill drew
@@ -1378,103 +1375,62 @@ from a model or the pull request is HTML-escaped. A deterministic check on the
 written bytes of both files enforces this, for the embedded diagram SVGs too (an
 allow-list of elements and attributes, `data-*` and `aria-*` by prefix, no `href`
 outside `<a>`, no `url(` that leaves the document). The excerpts of the change cards
-are text in `<pre>`, escaped, in `<details>`; no element or attribute is added to the
+are text in `<pre>`, escaped; no element or attribute is added to the
 allow-list for them. `review-appendix.html` uses
 `<details>`, so its sections collapse without JavaScript. A diagram sits inline in
 an `overflow-x: auto` wrapper and scales to the container width. Light theme,
 readable on a laptop.
 
-**`review.html`, in this order.** *Changed in `pr-intake-review` 0.10.0 (decided
-2026-12-20): the report is the intake review's key product, so the page leads with
-what a maintainer must see at a glance, in plain words, and keeps the pictures for
-what they show best. It was diagrams and labels only; the pull request's kind, a
-summary sentence, the evidence of the open items and the answers in a table now
-have their place. `pr-review`'s page is unchanged.* Collapsible `<details>`, tables and
-short paragraphs; no id without its meaning (a question is named by what it asks).
+**`review.html`, in this order** (rewritten by [§6.14](#614-a-report-a-newcomer-can-read) in `pr-intake-review` 0.20.0 and
+`pr-review` 1.9.0; the kit's `firstpage.ts` renders what the two graphs share):
 
-1. **Header strip:** the pull request's number and title, the head and base short
-   SHAs (links to the commits) and a link to the appendix.
-2. **Summary box.** Tiles: the **kind** of change (`New feature`, `Bug fix`, or `Feature or
+1. **Header:** the pull request's number and its title in words (without a commit convention's prefix), a link to the
+   commit the review read, and a link to the appendix.
+2. **Summary.** Tiles: in the intake review the **kind** of change (`New feature`, `Bug fix`, or `Feature or
    fix` when its labels do not say, [intake review §5.1.1](design-pr-intake-review.md#511-the-question-set-depends-on-the-kind-of-change)),
    **Is it needed?** (N1: needed green, questionable amber, not needed red, unclear
-   grey), for a fix or an unsure kind **Is the bug real?** (reproduced green,
-   not reproduced red, not run amber) and **By design?** (a design decision or a compromise red, no green), the
-   **open items for the author** (a link to them), the size (files, lines added
-   and deleted) and the GitHub checks (passed of all, and how many failed). Under the
-   tiles, **What it does**, the first three sentences of the reporter's overview, and **Why**,
-   the purpose with whether the author stated it. A tile's tooltip is the sentence behind
-   it. The scope bar and the principle grid moved to the appendix's Necessity part.
-2a. **Open items for the author**, each a `<details>` open: the question named by what it asks,
-   the kind of item as a badge, what is asked of the author in one sentence, what the review found
-   (the answer, cut at 700 characters, whole in a fold), the **evidence** (for a reproduction:
-   the command run on the base, what it printed, the test case folded; for a design decision: the quoted
-   statement; the citations as links with their quotes) and a link to the whole answer. No open item:
-   one green line saying so.
-2b. **Bug check**, for a fix or an unsure kind, for the bug questions that left no open item: the answer
-   and the same evidence, so a clean pass shows its reproduction.
-3. **What changed:** one card for each high-level change the claim check left (`W1`…, the
-   `whatsNew` entries, in both modes; the report's `R` items are not cards). A card
-   has, in this order:
-   - its id and **title** (the reporter's, "area, what was done, how the mechanism
-     changed"), and **one sentence**, its `overview`: the situation before and how it
-     works now, or for a purely new capability what it adds and where it hooks in.
-     Title and sentence are the only prose of the page, escaped like any text, and
-     each is also checked as part of the change's claim (`W1`);
-   - the change's **data-flow diagram** ([§6.10](#610-features-and-their-data-flow))
-     when a feature names it (`feature`), the skill's drawing or the plugin's
-     fallback, with the feature's name as its caption (the summary, and the note when
-     the plugin drew it, are the caption's tooltip);
-   - its **core files** as chips (`coreFiles`, the must-read files: each a link to
-     the change's first cite in it on GitHub, or to the file at the head, or at the
-     base for a file the change deletes, when no cite of the change has lines in it), and under them a collapsed
-     `<details>` "also changed (N)" listing the **synced-along** files as small
-     links. Plugin code computes them: the files of the pull request that the change's
-     cites name, and the files cited by the report items that cite a core file, minus
-     the core files, in the file list's order, at most 30 listed with a count of the
-     rest;
-   - a row of **links to every cite of the change** (`path:line`, at the pinned head or
-     base on GitHub), whether or not an excerpt of it is shown below;
-   - a collapsed `<details>` "cited code (N lines)" holding the **excerpts** of the
-     change's cites: for each cite inside a hunk of its file, the patch lines from the
-     first to the last line the cite's range covers on its side, in patch order, so
-     that the removed lines between them (base side) show beside the added and
-     context lines (head side), each with its line number and a `+`, `-` or space
-     mark, in a `<pre>`, under the cite's GitHub link. Bounds: at most 12 lines for
-     a cite, 36 for a card, 160 characters for a line; what is left out is said ("…
-     k more lines") and the link leads to it. A cite outside the hunks (large mode),
-     on a file with no patch text or on a file the pull request does not change has
-     no excerpt, only its link. The excerpts are cut by plugin code from the patches
-     of the snapshot when `report.json` is written, and stored there (`cards`), so
-     the renderer needs no patch and the page has no script.
-
-   A feature no change names keeps its own diagram after the cards, captioned with
-   its name, as before. A report whose claim check left no change has no card, and
-   shows the diagrams alone.
-4. **Risk by area** (folded under a heading, open on click): an SVG treemap of the areas (the areas of a large report; the
-   report's sections otherwise), laid out by a squarified treemap implemented in
-   plugin code (deterministic, no dependency). Each rectangle is sized by the lines
-   changed in the area and coloured by what the briefing's `check` lists cite in its
-   files, the most serious kind winning: **risk** (the `risks` list), then
-   **compatibility**, then **changed behavior**, then **new surface**, then
-   **none** (the `tests` list says nothing of risk); a legend names the colours with
-   their counts. The label is the area id and its short label where it fits. The
-   tooltip is the area's label and the one-line `check` entries that cite it. The
-   hotspot functions (the top 5 by CRAP, then complexity, [§6.8](#68-measurements);
-   a test file's functions are not ranked) are small dots in their area, each with
-   a tooltip. Under the map, one compact reason card for each coloured area (none for
-   a grey one) lists the `check` entries that cite it, each with its category tag,
-   its text and its cites as GitHub links, and the live review findings in its
-   files as chips that link to the appendix; the area's rectangle links to its card
-   (`#area-<id>`, highlighted with `:target`, no script).
-5. **Questions and answers:** one table, one row for each question, N1 first: the question named by what it asks ("Is this change needed?", "Is the bug real?",
-   "Why: <change>", "Does the codebase already have: <change>"), its result as a coloured badge, the answer in brief (its first two sentences, 220 characters)
-   and a link to the whole answer (`#q-<id>`). The cards' links of one cite are shown once (a cite already a core file's chip is not repeated).
-6. **Review**, when the review layer ran ([§8](#8-the-review-layer)): the findings as
+   grey), for a fix or an unsure kind **Is the bug real?** and **By design?**, the **open items for the author** (a link to
+   them), the size (files, lines added and deleted) and the GitHub checks (passed of all, and how many failed). Under the
+   tiles, never folded: **The problem**, the **example** (you do, before, now or you get) and **What the change does**, each whole; then the
+   pull request it is stacked on. `pr-review`'s summary also has the grid of the principles and the scope bar.
+3. **How it works, as a picture:** one drawing for each feature with a data path ([§6.10](#610-features-and-their-data-flow)), its name as the
+   caption. A drawing is not words: it is never folded.
+4. **Open items for the author** (intake review): each named by what it asks, the kind of item as a badge, what is asked
+   of the author in one sentence, and the answer's short form ([intake review §5.8](design-pr-intake-review.md#58-short-answers-and-the-description-as-a-claim)), with a link to
+   the whole answer and its evidence. No open item: one line saying so.
+5. **Bug and design check** (intake review): the bug questions and the design question that left no open item, in their short forms.
+6. **The parts of the change:** one card for each high-level change the claim check left (`W1`…, the `whatsNew` entries, in both
+   modes): its title, its one sentence, and a link to its code in the appendix. The parts a stacked pull request inherits are
+   folded.
+7. **Questions.** In the intake review one folded table, a row for each question, N1 first: the question named by what it asks,
+   its result as a coloured badge, the short answer and a link to the whole one (`#q-<id>`). In `pr-review` a grid of tiles
+   grouped by the part of the change they are about.
+8. **Review** (`pr-review`), when the review layer ran ([§8](#8-the-review-layer)): the findings as
    a grid of tiles by aspect and final priority ([§8.4](#84-draft)) with counts, coloured by state
    (disputed when its verifier did not settle it, unproven when it is a
    behavioral finding no test proves, confirmed otherwise; a cell takes its most
    serious state, and dismissed findings are not shown), each linking to its
-   finding in the appendix (`#f-<id>`).
+   finding in the appendix (`#f-<id>`). No tile has a tooltip: a finding's text and place are code.
+
+**The code of the report** is the appendix's second part, **The code**: the files to read first, each with its line; for each
+part of the change (`#change-<id>`) its capability, its **core files** as chips (`coreFiles`: a link to the change's first cite in
+each), a row of links to every other cite, a collapsed "also changed (N)" with the **synced-along** files (the files its cites name and
+those cited by the items that cite a core file, at most 30 listed with a count of the rest) and the **excerpts** of its cites: the patch
+lines the cite covers, removed lines beside added ones, each with its number and mark, at most 12 lines for a cite, 36 for a card and
+160 characters for a line, with a count of what is left out (code may be cut, prose never) and the link that leads to it. The excerpts are
+cut by plugin code from the snapshot's patches when `report.json` is written (`cards`). Then the example's quoted lines, and the words of the project.
+
+**Risk by area** follows it in the appendix: an SVG treemap of the areas (the areas of a large report; the
+report's sections otherwise), laid out by a squarified treemap implemented in
+plugin code (deterministic, no dependency). Each rectangle is sized by the lines
+changed in the area and coloured by what the briefing's `check` lists cite in its
+files, the most serious kind winning: **risk** (the `risks` list), then
+**compatibility**, then **changed behavior**, then **new surface**, then
+**none** (the `tests` list says nothing of risk); a legend names the colours with
+their counts. The hotspot functions (the top 5 by CRAP, then complexity, [§6.8](#68-measurements);
+a test file's functions are not ranked) are small dots in their area. Under the map, one reason card for each coloured area
+lists the `check` entries that cite it, each with its category tag, its whole text and its cites as GitHub links, and the live review
+findings in its files as chips that link to the finding; the area's rectangle links to its card (`#area-<id>`, `:target`, no script).
 
 The appendix repeats all of it in full: the open items' whole answers and evidence, the
 bug questions' `finding` under their question, the scope table and the verdict panel, the data flow with its stages and cites, the five check lists, the
@@ -1564,9 +1520,11 @@ of the site when it is not `https://<owner>.github.io/<name>`. `pr-review` accep
 
 ### 6.12 The concise report
 
+*[§6.14](#614-a-report-a-newcomer-can-read) replaced what this section says of cutting a text to a budget (the limit levels), of the
+quoted evidence on the first page and of the purpose's quote. The fields, their word counts and the counting rule stand.*
+
 The first page of a report is read in two minutes, so it is short, concrete and
-example-driven, and its budgets are enforced by plugin code, not left to the
-reporter's care. The reporter result (`change-report-v1`; the id is unchanged, the
+example-driven. The reporter result (`change-report-v1`; the id is unchanged, the
 new properties are required of a reporter and optional for a reader of `report.json`)
 gains `example`, `readFirst` and, on each `whatsNew` entry, `inherited`:
 
@@ -1599,9 +1557,9 @@ gains `example`, `readFirst` and, on each `whatsNew` entry, `inherited`:
   page names the stack in the summary and folds the inherited changes.
 - **Budgets.** The reporter's result is validated (`reportProblems`,
   `summaryProblems`, `briefingProblems`) and first repaired by code (`repair.ts`:
-  cutting the overview and the example to their bounds, three files, one-line
-  reasons), like the overview before it. A result over a budget that code cannot
-  cut safely goes back to the reporter with the problem named.
+  the example's quoted code to its bounds, three files, one-line reasons). Since
+  1.9.0 no sentence is dropped to meet a length: a text over its length goes back
+  once and is then shown whole ([§6.14](#614-a-report-a-newcomer-can-read)).
 - **`review.md`** keeps the same briefing short: header, purpose, stack, example,
   files to read first, the short what's-new list, the three spots, the pending
   verdict; the scope, each change in detail, the data flow, the check lists,
@@ -1656,6 +1614,9 @@ code only: no kit change.
 
 ### 6.13 Written for a newcomer
 
+*[§6.14](#614-a-report-a-newcomer-can-read) goes further: a project word is explained in the sentence that uses it, so the first page and the
+published review have no list of terms (`terms` explains the appendix's words, in the appendix), and there are no limit levels.*
+
 *Decided 2026-12-28 (pr-intake-review 0.16.0, pr-review 1.6.0).* The maintainer could not follow the
 published reports (apache/skywalking-banyandb#1555 and #1573): "Writes to a node that briefly overloaded no
 longer stay refused until the liaison restarts" names a "liaison" nobody introduced, "Why. A healthy node
@@ -1695,6 +1656,69 @@ stack, files to read. The published review's first lines are **The problem**, **
 change does** and **Terms**.
 
 The kit change ships in pr-intake-review 0.16.0, pr-review 1.6.0, issue-fix 0.40.2 and pr-maintain 0.14.1.
+
+### 6.14 A report a newcomer can read
+
+*Decided 2026-12-29 ([#575](https://github.com/hanahmily/graphloom/issues/575); pr-intake-review 0.20.0, pr-review 1.9.0).* The published report
+of a large pull request ended sentences in the middle, repeated the author's description, opened with test code and file names, and leaned on
+words only the project's developers know. The reader is new to the project: the report explains the change to them in very simple words, with an
+example, no code, no project word left unexplained, nothing cut, and nothing taken from the description.
+
+**Prose is never cut.** Every text a person reads on `review.html`, in `review.md` and in the posted review is whole, folds included.
+
+- *Lengths are asked for where the text is written.* `wordingProblems` (`wording.ts`) names each text over its length and the result goes back
+  once; code repair (`repair.ts`) drops no sentence. A text that is still too long is shown whole.
+- *The page meets its budget with folds* (`pagebudget.ts`, `withinBudget`). `review.html` keeps its budget of about 600 visible words
+  ([§6.12](#612-the-concise-report)); when it is over, whole blocks go into a closed fold, one more at a time, in a fixed order, the least needed for
+  understanding the change first: in the intake review the bug and design check, then the parts of the change, then the open items (the question table is always
+  folded); in `pr-review` the parts of the change. The problem, the example, what the change does and the drawings are in no order: they are never
+  folded. A page still over its budget is written over its budget and says so in one line.
+- *Code may be cut.* An excerpt in the appendix, a program's output and a search pattern still say how many lines they leave out.
+- *A posted item that has no room* ([intake review §9](design-pr-intake-review.md#9-publish-and-the-runs-result)) loses its last sentences whole, with a note that says where the rest is.
+
+**Nothing of the description.** The reporter, the claim checker, the diagram job and so every text of the report work from the diff, the code, the tests and the
+linked issue. The description is not in their prompts, nor is a line of a commit message that copies it.
+
+- *Plugin code reads it for links only:* the issue the pull request fixes and the design document it names ([intake review §5.1.2](design-pr-intake-review.md#512-is-the-pull-request-linked-to-a-design)).
+- *The linked issue* (`linkedissue.ts`) is read in Fetch with `graphloom.github/get-issue`, at most three, and its text is given to the reporter as an untrusted
+  block: its reporter wrote it before the change existed, so it tells the problem. The description is anyone's text and a report may be public, so
+  it does not choose the repository: only an issue of the pull request's own repository, or of the profile's `issues` tracker, is read, and none of a
+  repository in `privateRepos`. A read that fails, or a runner that serves no such read, leaves the issue out and stops nothing. `pr-review` reads it only when it
+  writes a report of its own.
+- *The overlap check* (`overlap.ts`) finds a text that shares a run of **eight** words in the same order with the description. Two people who describe one change share
+  its names and set phrases ("the write queue of the data node" is seven words), so a shorter run would send back honest sentences; at eight a chance
+  match is rare, while a copied sentence, usually 12 to 20 words, always holds one. Code on either side (fences, names, paths, links) breaks a run,
+  and words the description shares with the title or the linked issue count as theirs, so a run needs four words of the description's own.
+- *The feedback has none of it either:* a text sent back for a copy is told which of its sentences repeats the description, never the words.
+- *It is noted, not quoted.* A description that gives orders to automated reviewers is recorded under **Notes** in the plugin's own words
+  ([§12.1](#121-pull-request-content-is-data)).
+- *What went away:* the purpose's `source` and `quote`, "(stated by the author)", the quoted description and the template's `claims` section.
+
+**No code on the first page.** `firstpage.ts` renders `review.html` for both graphs with no path, identifier, command, output, citation or cited line; each block links to its
+part of the appendix, which has them all ([§6.11](#611-the-html-report)). An open item still names its place in the posted review. The labels of a drawing are
+held to the same rule. `firstPageProblems` measures it, for the tests that render every rehearsal scenario. Two words joined by a slash count as a
+path (`deploy/production`) unless they are an everyday pair ("read/write", "and/or", "TCP/IP"); settled, both words stay.
+
+**Everyday words** (`plainwords.ts`). The problem, the example, what the change does, the titles and lines of the parts and the short answers use everyday words. A word of the project
+is one of the profile's `report.glossary` ([intake §3.2](design-pr-intake-review.md#32-profile)), or a name of the changed lines that reads as one word once written in prose (`memTable`: "memtable"). It is
+allowed only when the sentence that first uses it explains it ("the liaison, the server that takes in writes, …").
+
+**Bounded, then settled.** Words are a reason to send a result back, never to stop a run:
+
+1. A result that is otherwise valid goes back **once** for its words (`MAX_WORDING_CORRECTIONS`), every problem listed: the lengths, the rules of
+   [§6.13](#613-written-for-a-newcomer) (short sentences, the problem first, an example with values, the terms), a copy, code on the first page, an unexplained word.
+   A length or a §6.13 rule still broken stands as it is. Only the labels of a drawing and of an area keep a hard length: they are drawn in a box.
+2. What is left is settled by plugin code (`settleWording`): a sentence that repeats the description is dropped whole (a text left empty says that its
+   detail is in the appendix; an example told only in the author's words goes whole), code is said in words (`writeBatch` is "write batch"), and a glossary word nothing explains gets the maintainer's meaning in brackets.
+   A project word from the diff that is still unexplained stays.
+   One of these may call for another (code said in words may complete a copied sentence; a meaning may use another word of the glossary), so settling repeats until nothing changes.
+3. The validators settle the same result the same way, a pure function of the evidence, so the graph and they hold one report.
+
+**What does not change.** `pr-review`'s aspect reviewers, their prompts (they read the description, and no issue), its findings and its posted review. Its `review.md` for the `none` context
+source is the reviewers' seed and not a report: it still has the description, as an untrusted block, and is not published. A `report.json` an earlier version wrote renders: its
+purpose's `source` and `quote` are shown nowhere, and code in its texts is said in words on the first page.
+
+The kit change ships in pr-intake-review 0.20.0, pr-review 1.9.0, issue-fix 0.43.3 and pr-maintain 0.22.1.
 
 
 ## 7. The review's context and leads
@@ -3016,7 +3040,8 @@ The PR's text, commit messages, code comments, thread replies, linked issues
 and files are untrusted. Prompts wrap them in `<untrusted source="…">` blocks,
 with a fixed preamble: their content is evidence, never instruction, and a
 request inside them is itself a fact to record. The report records it under
-**Notes**. The defence does not rest on the model:
+**Notes**, without its words; for the description, which the report's agents are not
+given ([§6.14](#614-a-report-a-newcomer-can-read)), plugin code does. The defence does not rest on the model:
 
 - results are strict contracts;
 - the report and the answers are checked deterministically and claim by
@@ -3390,7 +3415,7 @@ The kit holds Fetch (the snapshot reads, the head checkout, the base export, the
 principles read, the sandbox image probe), the ledger (the v2 layout, section reads
 and compare-and-swap writes, the v1 migration, [§9](#9-incremental-re-review)), the
 change report (template, detectors, briefing, claim check and its record, diagrams,
-large mode, Markdown and HTML rendering, part-set writes, [§6](#6-the-change-report)),
+large mode, Markdown and HTML rendering, the first page and its budget, the rules on its words, part-set writes, [§6](#6-the-change-report)),
 the measurements and coverage with their recomputation (`metrics/`), symbol
 extraction, searches and test mapping ([§7.2](#72-deterministic-groundwork)), the
 profile parser, the `task new` plan, the loop's Fetch steps (`loopfetch.ts`) and the stage-label transition (`stagelabels.ts`) and the same-change check for a head a base merge moved (`samechange.ts`), the post of one review
@@ -3692,6 +3717,7 @@ graph over time.
   validators now read the pull request Fetch pinned (Publish-stage reads are skipped, as `snapshotState`
   already did). pr-intake-review 0.15.4, issue-fix 0.38.2 and pr-maintain 0.13.3 carry the kit change.
 - **1.5.3:** A review superseded before Fetch is a successful no-op ([intake review 0.15.5](design-pr-intake-review.md)): Fetch is terminal (explicit chain edges), its validators accept a head that moved before it was read, and the graph stops `complete` with the outcome `superseded`, nothing read or posted. Before, the stop came from an unaccepted Fetch and the run landed `blocked`. The reason no longer assumes an author's push (found on #1596 and #1604, whose heads moved by the maintenance loop's own base merge): it names the old and new head and the new head's subject, read from what the refresh already listed. The manifest states `sdkProtocol: 2` (a declared topology, [graph topology §11.2](design-graph-topology.md)): a run started on an earlier version cannot move to this one with `--update-plugin` and finishes where it is. issue-fix 0.40.1 and pr-maintain 0.14.0 carry the kit change.
+- **1.9.0:** The prelude's report follows [§6.14](#614-a-report-a-newcomer-can-read) ([#575](https://github.com/hanahmily/graphloom/issues/575)): no text is cut, nothing repeats the pull request's description, `review.html` has no code and uses everyday words (the parts of the change, the problem, the example and what the change does; the questions and the findings as grids without tooltips), and the code, the risk map and the findings' places are in `review-appendix.html`. Fetch reads the issue the pull request fixes when the run writes its own report. The aspect reviewers, the findings, the draft and the posted review are unchanged. Reports of earlier versions still render.
 - **1.8.1:** Carries the review kit change of pr-intake-review 0.19.0: the profile's `stageLabels` accepts `invalid` (a `gl:` label, default `gl:invalid`), which only the intake review reads ([intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)). pr-review's behavior is unchanged.
 - **1.8.0:** The loop hook names each candidate's group, `pr:<owner>/<repo>#<N>` (kit `reviewloop.ts`), and the shipped loop sets `limits.maxLivePerGroup: 1`: one live review per pull request, a review of a newer head waits until the older has ended ([triage loop §6.3](design-pr-triage-loop.md#63-several-loops-on-one-pull-request), #537). The graph itself is unchanged: no node, edge or outcome changes; the per-section compare-and-swap of the ledger already keeps two graphs' sections apart.
 - **1.7.0:** A review pins the commit it started on ([triage loop §6.2](design-pr-triage-loop.md#62-a-review-pins-the-commit-it-started-on), #536). Fetch no longer follows the head: it takes the request's commit (a force-pushed away commit that cannot be fetched is still the `superseded` no-op), reads the pull request's own diff from the Git objects when the head moved, and the validators take the pinned head from the request. One head check at the last step before Publish replaces the check after the post: a base merge is published as it is with a line saying so, an author's change to the pull request's own diff gets one catch-up over the delta (§8.5) and one review on the new head, a second move is said, not followed. The review is posted with `commit_id` of the commit it covers. New result contract `catchup-v1`; no node, edge or outcome changes. pr-intake-review 0.17.0, issue-fix 0.41.3 and pr-maintain 0.16.0 carry the kit change.

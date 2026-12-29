@@ -8,7 +8,7 @@ import { detectFacts, type Fact } from "./detectors.js";
 import { reportFlow, type ReportFlow } from "./flow.js";
 import { largeContext, largeReportFlow } from "./large.js";
 import { withRecordedClaimChecks } from "./claimrecord.js";
-import { pinnedTexts } from "./pinned.js";
+import { addressesAutomation, copyCheck } from "./overlap.js";
 import { detectStateCandidates } from "./statecandidates.js";
 import { PUBLISH_STAGE } from "./constants.js";
 import { producer } from "./evidence.js";
@@ -48,6 +48,16 @@ export function evidencePull(evidence: readonly EvidenceRecord[], profile: Pick<
   return { mode: "report", owner: profile.owner, repo: profile.repo, number: item.number, head };
 }
 
+/**
+ * What the report's checks know of the pull request's description (design §6.14): the comparison no text may fail, which leaves out the
+ * title's and the linked issues' words, and whether it gives orders to automated reviewers.
+ */
+export function describedContext(s: Pick<Snapshot, "pull" | "issues">): Pick<ReportContext, "copies" | "addressed"> {
+  const body = s.pull.body;
+  if (body.trim() === "") return {};
+  return { copies: copyCheck(body, [s.pull.title, ...s.issues.flatMap((i) => [i.title, i.body])]), ...(addressesAutomation(body) ? { addressed: true } : {}) };
+}
+
 export type AnalysisResult = { state: "ready"; analysis: Analysis } | { state: "pending"; reason: string } | { state: "incompatible"; problem: string; refs: string[] };
 
 export function analyze(evidence: readonly EvidenceRecord[], profile: Profile, pr: PullRequest): AnalysisResult {
@@ -57,18 +67,19 @@ export function analyze(evidence: readonly EvidenceRecord[], profile: Profile, p
   const sections = reporterSections(profile);
   const facts = detectFacts(s.snapshot.files, profile);
   const base = pinnedBase(evidence);
-  const ctx: ReportContext = { sections, files: s.snapshot.files, facts, pinned: pinnedTexts(s.snapshot.pull, s.snapshot.commits), candidates: detectStateCandidates(s.snapshot.files), ...(s.snapshot.stack !== undefined ? { stacked: true } : {}), ...(base !== undefined ? { base } : {}), ...(profile.checkers.report ? {} : { unchecked: true }), ...(Object.keys(profile.glossary).length > 0 ? { glossary: profile.glossary } : {}) };
+  const ctx: ReportContext = { sections, files: s.snapshot.files, facts, ...describedContext(s.snapshot), candidates: detectStateCandidates(s.snapshot.files), ...(s.snapshot.stack !== undefined ? { stacked: true } : {}), ...(base !== undefined ? { base } : {}), ...(profile.checkers.report ? {} : { unchecked: true }), ...(Object.keys(profile.glossary).length > 0 ? { glossary: profile.glossary } : {}) };
   const partition = s.snapshot.partition;
   return { state: "ready", analysis: { snapshot: s.snapshot, sections, facts, ctx: s.snapshot.mode.mode === "large" && partition !== undefined ? largeContext(ctx, partition) : ctx } };
 }
 
 /**
  * Where the report stands: the standard flow, which in large mode runs over the large context and ends with the account
- * of the areas (design §6.9). The graph and the validators both ask this, over the evidence they hold.
+ * of the areas (design §6.9). The graph and the validators both ask this, over the evidence they hold; only the graph's Report stage
+ * asks a valid report back for its words (`askWording`).
  */
-export function reportFlowOf(live: readonly EvidenceRecord[], analysis: Analysis, retryable?: (r: CommandRun) => boolean): ReportFlow {
+export function reportFlowOf(live: readonly EvidenceRecord[], analysis: Analysis, retryable?: (r: CommandRun) => boolean, askWording = false): ReportFlow {
   // A claim check a later review of the same candidate superseded is read from the graph's record of it (`claimrecord.ts`).
   const evidence = withRecordedClaimChecks(live);
   const partition = analysis.snapshot.partition;
-  return analysis.snapshot.mode.mode === "large" && partition !== undefined ? largeReportFlow(evidence, analysis.ctx, partition, retryable) : reportFlow(evidence, analysis.ctx, retryable);
+  return analysis.snapshot.mode.mode === "large" && partition !== undefined ? largeReportFlow(evidence, analysis.ctx, partition, retryable, askWording) : reportFlow(evidence, analysis.ctx, retryable, askWording);
 }

@@ -8,6 +8,7 @@
  * are refused, as issue-fix's parser refuses them.
  */
 import { MAX_TERM_CHARS, MAX_TERM_WORDS, MIN_TERM_WORDS, plainProblem, wordCount } from "./concise.js";
+import { ROOTS } from "./plainwords.js";
 import { parsePrKind, type PrKindConfig } from "./prkind.js";
 import { confinementProblem, GRAPH_BUDGET_KEYS, isToolchainDeclaration, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, type EnvironmentCommand, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
 import { ASPECTS, isAspect, type Aspect, type RuleEntry } from "./aspects.js";
@@ -241,6 +242,8 @@ export interface Profile {
   baseBranch: string;
   owner: string;
   repo: string;
+  /** The repository whose issues the project's pull requests fix, when it is not the project itself; its linked issue is read for the report (linkedissue.ts). */
+  issues?: { owner: string; repo: string };
   environment: { checks: EnvironmentCommand[] };
   sections: SectionConfig[];
   symbols: SymbolPack[];
@@ -555,7 +558,8 @@ function checkGlossary(raw: unknown): Record<string, string> {
     need(isString(meaning), `${where} must be text`);
     const words = wordCount(meaning as string);
     need(words >= MIN_TERM_WORDS && words <= MAX_TERM_WORDS, `${where} is ${words} words: a meaning is one plain sentence of ${MIN_TERM_WORDS} to ${MAX_TERM_WORDS} words`);
-    const plain = plainProblem(where, meaning as string);
+    // "word/word" is a maintainer's way to name two things; where the meaning is shown, `withMeaning` says it in words.
+    const plain = plainProblem(where, (meaning as string).replace(/(?<![\w./-])([a-z]+)\/([a-z]+)(?![\w./-])/g, (all, a: string, b: string) => (ROOTS.test(all) ? all : `${a} ${b}`)));
     need(plain === undefined, plain ?? "");
     out[term] = (meaning as string).replace(/\s+/g, " ").trim();
   }
@@ -1050,6 +1054,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
     baseBranch: (p.baseBranch as string | undefined) ?? "main",
     owner,
     repo,
+    ...(p.issues !== undefined ? { issues: p.issues as { owner: string; repo: string } } : {}),
     environment,
     sections,
     symbols,

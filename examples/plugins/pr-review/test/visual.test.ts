@@ -2,17 +2,18 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
- * The visual-only review.html (design §6.11): the treemap of the risk map, the colour of an area, the scope bar, the
- * question grid and its links, and the page rendered from a large-mode run.
+ * The grids of review.html (design §6.11): the scope bar, the question grid and its links, the page rendered from a large-mode run; and
+ * the risk map of the appendix, with the treemap under it, the colour of an area and the reason cards.
  */
 import { describe, expect, it } from "vitest";
 import type { Draft } from "../src/draft.js";
-import { htmlPagesFrom, htmlProblems, parseReportDoc, renderReviewHtml, type ReportDoc } from "../src/html.js";
+import { htmlPagesFrom, htmlProblems, parseReportDoc, renderAppendixHtml, renderReviewHtml, type ReportDoc } from "../src/html.js";
 import { LARGE_LIMITS, REHEARSAL_HEAD, REHEARSAL_MERGE_BASE } from "../src/rehearsal.js";
 import { readParts, recordedAppendix, recordedHtml } from "../src/kit/parts.js";
 import { PART_BASE, REVIEW_APPENDIX_HTML, REVIEW_HTML } from "../src/kit/constants.js";
+import { firstPageProblems } from "../src/kit/firstpage.js";
 import { squarify } from "../src/kit/treemap.js";
-import { areaAnchor, areaReasons, areaRisk, checkCounts, questionGroups, riskAreas, scopeBarSvg, TYPE_ABBREVIATIONS, type QuestionTile } from "../src/visual.js";
+import { areaAnchor, areaReasons, areaRisk, checkCounts, questionGroups, riskAreas, riskSection, scopeBarSvg, TYPE_ABBREVIATIONS, type QuestionTile } from "../src/visual.js";
 import { simulate } from "./support.js";
 
 const GITHUB = { owner: "apache", repo: "skywalking-banyandb", head: REHEARSAL_HEAD, base: REHEARSAL_MERGE_BASE };
@@ -131,15 +132,16 @@ describe("review.html of a large-mode run", () => {
   const appendix = appendixWritten.value;
   const report = parseReportDoc(sim.written!.json)!;
 
-  it("has the four visual sections after the header strip, in order, and passes the inertness check", () => {
-    const at = ["<header", "<h2>Verdict and scope</h2>", "<h2>Changes</h2>", "<h2>Risk map</h2>", "<h2>Questions</h2>"].map((s) => html.indexOf(s));
+  it("has the sections of the first page after the header, in order, holds no code and passes the inertness check", () => {
+    const at = ["<header", "<h2>Summary</h2>", "<h2>How it works, as a picture</h2>", "<h2>The parts of the change</h2>", "<h2>Questions</h2>"].map((s) => html.indexOf(s));
     expect(at.every((n) => n > 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     expect(htmlProblems(html, GITHUB)).toEqual([]);
+    expect(firstPageProblems(html)).toEqual([]);
     expect(html).not.toMatch(/<(script|link|img|iframe|ul|ol|table)\b/);
   });
 
-  it("has one card for each high-level change (W1…), with the reporter's sentence, core files of the pull request and bounded cited code", () => {
+  it("has one card for each high-level change (W1…): the reporter's sentence on the page, its core files and bounded cited code in the appendix", () => {
     const changes = report.briefing.whatsNew;
     expect(changes.length).toBeGreaterThan(0);
     expect(report.cards!.map((c) => c.id)).toEqual(changes.map((_, n) => `W${n + 1}`));
@@ -151,8 +153,10 @@ describe("review.html of a large-mode run", () => {
       expect(c.excerpts.reduce((a, e) => a + e.lines.length, 0)).toBeLessThanOrEqual(36);
       for (const e of c.excerpts) expect(e.lines.length).toBeLessThanOrEqual(12);
       expect(html).toContain(`<div class="chg" id="W${n + 1}">`);
+      expect(html).toContain(`href="review-appendix.html#change-W${n + 1}"`);
+      expect(appendix).toContain(`<div class="chg" id="change-W${n + 1}">`);
     }
-    expect(html).toContain('<details class="code">');
+    expect(appendix).toContain('<div class="ex">');
   });
 
   it("is deterministic", () => {
@@ -161,7 +165,7 @@ describe("review.html of a large-mode run", () => {
   });
 
   it("draws one rectangle for each area with changed lines, each sized by its lines and carrying a tooltip with its label", () => {
-    const risk = html.slice(html.indexOf("<h2>Risk map</h2>"), html.indexOf("<h2>Questions</h2>"));
+    const risk = appendix.slice(appendix.indexOf("<h2>Risk map</h2>"), appendix.indexOf("<h2>Data flow per new feature</h2>"));
     const areas = riskAreas(report);
     expect(areas.length).toBeGreaterThanOrEqual(3);
     const cells = [...risk.matchAll(/<g><title>([^<]*)<\/title><rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"/g)];
@@ -178,7 +182,7 @@ describe("review.html of a large-mode run", () => {
   });
 
   it("puts the hotspot functions as at most five dots, each with a tooltip", () => {
-    const dots = [...html.matchAll(/<g><title>([^<]*)<\/title><circle /g)];
+    const dots = [...appendix.matchAll(/<g><title>([^<]*)<\/title><circle /g)];
     expect(dots.length).toBeGreaterThan(0);
     expect(dots.length).toBeLessThanOrEqual(5);
     for (const d of dots) expect(d[1]).toMatch(/CRAP .*complexity .*— .+:\d+$/);
@@ -186,7 +190,7 @@ describe("review.html of a large-mode run", () => {
 
   it("says in the question grid that there is no intake review in this run", () => {
     const grid = html.slice(html.indexOf("<h2>Questions</h2>"));
-    expect(grid).toContain("no intake review in this run");
+    expect(grid).toContain("No intake review is part of this run");
     expect(grid).not.toMatch(/href="review-appendix.html#q-Q/);
   });
 });
@@ -200,18 +204,20 @@ describe("the question grid of a run whose context is the intake review", () => 
 
   it("shows every question of the intake review as a tile that links to its anchor in the appendix, grouped by high-level change", () => {
     const grid = html.slice(html.indexOf("<h2>Questions</h2>"));
-    const tiles = [...grid.matchAll(/<a class="tile (ok|warn|bad|grey) (?:big|q)" href="review-appendix.html#q-([A-Za-z0-9]+)" title="([^"]*)">/g)];
+    const tiles = [...grid.matchAll(/<a class="tile (ok|warn|bad|grey) (?:q)" href="review-appendix.html#q-([A-Za-z0-9]+)">/g)];
     expect(tiles.map((t) => t[2])).toEqual(["Q1"]);
-    const chips = [...grid.matchAll(/<span class="chip" title="[^"]*">([A-Za-z0-9]+)<\/span>/g)].map((m) => m[1]);
-    expect(chips).toEqual(["W1"]);
+    // A group is named by the part of the change it is about, whole.
+    const w1 = /<div class="chg" id="W1"><div class="ch">([^<]*)<\/div>/.exec(html)![1]!;
+    expect(w1.length).toBeGreaterThan(10);
+    expect(grid).toContain(`<span>${w1}</span>`);
     for (const t of tiles) expect(finalAppendix.value).toMatch(new RegExp(`<details id="q-${t[2]}"`));
     expect(html).toContain('<a class="tile bad q" href="review-appendix.html#q-Q1"');
-    expect(html).toContain('title="Q1 [purpose] needs author: ');
+    expect(firstPageProblems(html)).toEqual([]);
     expect(grid).toContain("</span>needs author 1</span>");
   });
 });
 
-describe("the reason cards under the risk map", () => {
+describe("the reason cards under the risk map of the appendix", () => {
   const base = parseReportDoc(simulate({ scenarioName: "large-pull-request", config: { limits: LARGE_LIMITS }, maxSteps: 250 }).written!.json)!;
   const areas = riskAreas(base);
   const pathOf = (a: (typeof areas)[number]): string => [...a.paths][0]!;
@@ -234,11 +240,12 @@ describe("the reason cards under the risk map", () => {
   const gone = { ...finding, id: "F8", state: "dismissed" };
   const elsewhere = { ...finding, id: "F9", path: pathOf(areas[3]!) };
   const draft = { recommended: "comment", review: { aspects: [{ aspect: "correctness" }], findings: [finding, gone, elsewhere] } } as unknown as Draft;
-  const html = renderReviewHtml({ report, review: draft });
-  const risk = html.slice(html.indexOf("<h2>Risk map</h2>"), html.indexOf("<h2>Questions</h2>"));
+  const html = renderAppendixHtml({ report });
+  const withFindings = riskSection(report, (c) => c.path, draft);
+  const risk = html.slice(html.indexOf("<h2>Risk map</h2>"), html.indexOf("<h2>Data flow per new feature</h2>"));
   const github = { owner: report.pull.owner, repo: report.pull.repo, head: report.pull.head, ...(report.pull.base !== undefined ? { base: report.pull.base } : {}) };
   const kindOf = (a: (typeof areas)[number]): string => areaRisk(a, report.briefing.check).kind;
-  const cardOf = (a: (typeof areas)[number]): string => risk.slice(risk.indexOf(`id="${areaAnchor(a.id)}"`)).split('<div class="rcard"')[0]!;
+  const cardOf = (a: (typeof areas)[number], page = risk): string => page.slice(page.indexOf(`id="${areaAnchor(a.id)}"`)).split('<div class="rcard"')[0]!;
 
   it("has a card for each coloured area, in the colour precedence then the area order, and none for a grey one", () => {
     const ids = [...risk.matchAll(/<div class="rcard" id="area-([A-Za-z0-9_.:-]+)">/g)].map((m) => m[1]);
@@ -252,12 +259,11 @@ describe("the reason cards under the risk map", () => {
     }
   });
 
-  it("shows each entry with its category tag, its text clipped with the full text in the title, and its cites as GitHub links", () => {
+  it("shows each entry with its category tag, its whole text, and its cites as GitHub links", () => {
     expect(risk).toContain('<span class="rk risk">risk</span>');
     expect(risk).toContain('<span class="rk compatibility">compatibility</span>');
     expect(risk).toContain('<span class="rk surface">new surface</span>');
-    expect(risk).toContain(`title="${long}"`);
-    expect(risk).not.toContain(`>${long}<`);
+    expect(risk).toContain(`>${long}<`);
     expect(risk).toContain("&lt;b&gt;compat&lt;/b&gt; &amp; more");
     expect(risk).toContain(`href="https://github.com/${github.owner}/${github.repo}/blob/${github.head}/${pathOf(areas[1]!).split("/").map(encodeURIComponent).join("/")}#L7-L8"`);
     // The risk entry cites two areas; each card shows the cites inside its own area only.
@@ -265,12 +271,16 @@ describe("the reason cards under the risk map", () => {
     expect(cardOf(areas[0]!)).not.toContain("#L20-L21");
   });
 
-  it("shows the live findings located in the area's files as chips that link to the appendix, and none when the review layer did not run", () => {
-    expect(cardOf(areas[1]!)).toContain('<a class="fchip confirmed" href="review-appendix.html#f-F7" title="F7 P2 confirmed: a finding (');
-    expect(cardOf(areas[1]!)).toContain(">F7 P2</a>");
-    expect(risk).not.toContain("#f-F8");
-    expect(risk).not.toContain("#f-F9");
-    expect(renderReviewHtml({ report })).not.toContain('class="fchip');
+  it("shows the live findings located in the area's files as chips that link to the finding, and none when the review layer did not run", () => {
+    expect(cardOf(areas[1]!, withFindings)).toContain('<a class="fchip confirmed" href="#f-F7" title="F7 P2 confirmed: a finding (');
+    expect(cardOf(areas[1]!, withFindings)).toContain(">F7 P2</a>");
+    expect(withFindings).not.toContain("#f-F8");
+    expect(withFindings).not.toContain("#f-F9");
+    expect(renderAppendixHtml({ report })).not.toContain('class="fchip');
+    // The first page names no finding by its place: it counts them.
+    const page = renderReviewHtml({ report, review: draft });
+    expect(page).toContain("<h2>Review</h2>");
+    expect(firstPageProblems(page)).toEqual([]);
   });
 
   it("links each coloured rectangle to its card and keeps the tooltip, and links no grey one", () => {
@@ -286,7 +296,7 @@ describe("the reason cards under the risk map", () => {
 
   it("styles the target card, runs no script and passes the inertness check; only in-page fragments are new", () => {
     expect(html).toContain(".rcard:target{outline");
-    expect(html).not.toMatch(/<(script|ul|ol|table)\b/);
+    expect(html).not.toMatch(/<script\b/);
     expect(htmlProblems(html, github)).toEqual([]);
     const page = (href: string): string => `<!doctype html><html><body><a href="${href}">x</a></body></html>`;
     expect(htmlProblems(page("#area-A1"), github)).toEqual([]);

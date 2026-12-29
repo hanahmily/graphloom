@@ -20,15 +20,13 @@ function prose(chars: number): string {
 }
 
 describe("the kit's item text parts, shortened when a body has no room", () => {
-  it("falls back to a word boundary when the text has no sentence end, and still says so", () => {
+  it("leaves out an answer whose one sentence does not fit, and says where it is: nothing is cut inside a sentence (design §6.14)", () => {
     const parts: ItemParts = { id: "Q9", head: "**needs the author** (Q9). Why?", label: "What was checked", answer: "word ".repeat(600).trim(), cites: ["[`a.go:1`](https://example.test/a.go)", "[`b.go:2`](https://example.test/b.go)"], proposal: "" };
     const text = fitParts(parts, 700);
     expect(text.length).toBeLessThanOrEqual(700);
-    expect(text).toContain("(answer shortened; the full answer is in the report's Q&A, Q9)");
+    expect(text).toContain("What was checked: (answer shortened; the full answer is in the report's Q&A, Q9)");
     expect(text).toContain("https://example.test/a.go");
-    expect(text).toContain("https://example.test/b.go");
-    const kept = /What was checked: (.*?)… ?\(answer shortened|What was checked: (.*?) \(answer shortened/s.exec(text)!;
-    expect(/^(word )*word…?$/.test((kept[1] ?? kept[2])!)).toBe(true);
+    expect(text).not.toMatch(/…|word/);
   });
 
   it("drops the proposal's detail before a citation link, and counts any link it must leave out", () => {

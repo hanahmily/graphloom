@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import { emptyBriefing } from "../src/kit/briefing.js";
 import { emptyConcise } from "../src/kit/concise.js";
 import { detectFacts } from "../src/kit/detectors.js";
-import { pinnedTexts } from "../src/kit/pinned.js";
+import { copyCheck } from "../src/kit/overlap.js";
+import { wordingProblems } from "../src/kit/wording.js";
 import { assembleReport, asReporterOutput, CHANGE_REPORT_SCHEMA, MAX_ITEM_CHARS, MAX_ITEMS_PER_SECTION, MAX_LARGE_REPORTER_ITEMS, numbered, parseReporterOutput, renderReport, reportProblems, type Cite, type ReportContext, type ReportItem, type ReporterOutput } from "../src/kit/report.js";
 import { pullFile, type PullFile } from "../src/kit/snapshot.js";
 import { reporterSections } from "../src/kit/template.js";
@@ -19,7 +20,7 @@ const files = [file("pkg/a.go", "modified", GO_PATCH), file("docs/x.md", "added"
 const sections = reporterSections({ sections: [] });
 const facts = detectFacts(files, { sections: [] });
 const PULL = { title: "Add the things the maintainers asked for", body: "The change lets writers keep the first error of a batch.\n\nIt also renames a file." };
-const ctx: ReportContext = { sections, files, facts, pinned: pinnedTexts(PULL, [{ message: "Keep the first error of a batch" }]), candidates: [] };
+const ctx: ReportContext = { sections, files, facts, copies: copyCheck(PULL.body, [PULL.title]), candidates: [] };
 
 const cite = (path: string, side: "head" | "base" = "head", start = 0, end = 0, symbol = ""): Cite => ({ path, side, start, end, symbol });
 const item = (text: string, cites: Cite[], factIds: string[] = []): ReportItem => ({ text, cites, facts: factIds, state: [], behavior: [] });
@@ -37,7 +38,7 @@ function valid(extra: ReportItem[] = []): ReporterOutput {
     ...extra,
   );
   for (const s of secs) s.none = s.items.length === 0;
-  return { purpose: { text: "Lets writers keep the first error of a batch.", source: "stated", quote: "keep the first error of a batch" }, overview: "The change keeps the first error of a batch. It renames a file.", sections: secs, notes: [], ...emptyBriefing(), ...emptyConcise(), readFirst: files.slice(0, 3).map((x) => ({ path: x.path, why: "holds the changed lines" })), whatsNew: [{ text: "Edits pkg/a.go.", cites: [cite("pkg/a.go", "head", 11, 12, "new")], title: "Package a: edits it", overview: "It was as before; now it is edited.", coreFiles: ["pkg/a.go"], feature: "", inherited: false }] };
+  return { purpose: { text: "Lets writers keep the first error of a batch." }, overview: "The change keeps the first error of a batch. It renames a file.", sections: secs, notes: [], ...emptyBriefing(), ...emptyConcise(), readFirst: files.slice(0, 3).map((x) => ({ path: x.path, why: "holds the changed lines" })), whatsNew: [{ text: "Edits pkg/a.go.", cites: [cite("pkg/a.go", "head", 11, 12, "new")], title: "Package a: edits it", overview: "It was as before; now it is edited.", coreFiles: ["pkg/a.go"], feature: "", inherited: false }] };
 }
 
 const problems = (r: ReporterOutput): string[] => reportProblems(r, ctx);
@@ -56,7 +57,7 @@ describe("the change-report-v1 contract", () => {
   });
 
   it("has every property required, so no model can leave one out", () => {
-    expect(parseReporterOutput({ sections: [] })).toEqual({ problems: expect.arrayContaining([expect.stringMatching(/notes is required/), expect.stringMatching(/purpose is required/), expect.stringMatching(/overview is required/)]) });
+    expect(parseReporterOutput({ sections: [] })).toEqual({ problems: expect.arrayContaining([expect.stringMatching(/notes is required/), expect.stringMatching(/purpose must be object/), expect.stringMatching(/overview is required/)]) });
     expect(parseReporterOutput({ notes: [], sections: [{ id: "x", none: true, items: [{ text: "a", cites: [], facts: [] }, { text: 1 }] }] })).toMatchObject({ problems: expect.any(Array) });
   });
 });
@@ -154,16 +155,15 @@ describe("deterministic validation (design 6.5)", () => {
     expect(problems(elsewhere).join()).toMatch(new RegExp(`fact ${facts[0]!.id} belongs to section ${facts[0]!.section}, not other`));
   });
 
-  it("bounds: items per section, characters per item, notes", () => {
+  it("bounds: items per section, notes", () => {
     const many = Array.from({ length: MAX_ITEMS_PER_SECTION }, (_, i) => item(`Item ${i}.`, [cite("pkg/a.go", "head", 11, 11)]));
     expect(problems(valid(many)).join()).toMatch(new RegExp(`section other has ${MAX_ITEMS_PER_SECTION + 4} items, more than ${MAX_ITEMS_PER_SECTION}`));
-    expect(problems(valid([item("x".repeat(MAX_ITEM_CHARS + 1), [cite("pkg/a.go")])])).join()).toMatch(/the text is 601 characters, more than 600/);
-    expect(problems(valid([item("x".repeat(650), [cite("pkg/a.go")])])).join()).toMatch(/the text is 650 characters, more than 600/);
     const notes = valid();
     notes.notes = Array.from({ length: 11 }, () => "n");
     expect(problems(notes).join()).toMatch(/notes has 11 entries/);
     notes.notes = ["x".repeat(401)];
-    expect(problems(notes).join()).toMatch(/note 1 is 401 characters/);
+    expect(problems(notes).join()).not.toMatch(/note 1/);
+    expect(wordingProblems(notes, { files }).join()).toMatch(/note 1 is 401 characters/);
   });
 
   it("allows judgement words: no word list is enforced", () => {
@@ -194,7 +194,8 @@ describe("the assembled report (design 6.4)", () => {
     const final = assembleReport(valid(), new Map(), ctx);
     expect(final.removed).toEqual([]);
     expect(reportProblems(asReporterOutput(final), ctx, { final: true })).toEqual([]);
-    expect(final.sections.find((s) => s.id === "claims")!.none).toBe(true);
+    // No area compares the description with the change any more (design §6.14).
+    expect(final.sections.some((s) => s.id === "claims")).toBe(false);
   });
 
   it("removes an item the claim check did not support, records it, and lists its file in other (coverage holds without trusting a model)", () => {
@@ -277,11 +278,12 @@ describe("rendering the Report part of review.md", () => {
 });
 
 describe("the item text limit (design §6.5)", () => {
-  it("is 600 characters in every mode: large mode has no larger limit", () => {
+  it("is 600 characters in every mode: a longer text is asked to be shorter, and never refused", () => {
     expect(MAX_ITEM_CHARS).toBe(600);
-    expect(problems(valid([item("x".repeat(600), [cite("pkg/a.go")])])).join()).not.toMatch(/characters, more than/);
-    expect(problems(valid([item("x".repeat(650), [cite("pkg/a.go")])])).join()).toMatch(/650 characters, more than 600/);
-    expect(reportProblems(valid([item("x".repeat(650), [cite("pkg/a.go")])]), { ...ctx, large: true }).join()).toMatch(/650 characters, more than 600/);
+    const said = (n: number): string => wordingProblems(valid([item("x".repeat(n), [cite("pkg/a.go")])]), { files }).join();
+    expect(said(600)).not.toMatch(/item \d+: the text is/);
+    expect(said(650)).toMatch(/the text is 650 characters, more than 600/);
+    for (const large of [false, true]) expect(reportProblems(valid([item("x".repeat(650), [cite("pkg/a.go")])]), { ...ctx, large }).join()).not.toMatch(/characters, more than/);
   });
 });
 

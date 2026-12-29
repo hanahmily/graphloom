@@ -10,6 +10,7 @@
 import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
 import { analyze, type Analysis } from "./kit/analysis.js";
 import { ANSWER_KIND, answerProblems, answersFlow, NECESSITY_KIND, verificationOutcome, verificationPlan, type AnswerContext, type AnswersFlow, type FinalAnswer } from "./answers.js";
+import { settleAnswer } from "./answerwords.js";
 import { pinnedBase } from "./kit/commands.js";
 import { carryNecessity, incrementalReads, openIssueIds, type CarriedNecessity, type CarryEnv, type IncrementalNote, type IncrementalReads } from "./incremental.js";
 import { isLarge, type ReviewMode } from "./kit/mode.js";
@@ -62,6 +63,8 @@ export interface QaContext {
   design?: DesignLink;
   /** The profile's `report.glossary`: the maintainer's definitions of the project's own words, which the answerers explain terms with. */
   glossary: Readonly<Record<string, string>>;
+  /** Set by the graph alone: valid answers are sent back for their words a bounded number of times (answerwords.ts). */
+  askWording?: boolean;
 }
 
 export type QaContextState =
@@ -105,7 +108,7 @@ export function qaContext(evidence: readonly EvidenceRecord[], profile: Profile,
       : reads.state === "run"
         ? { state: "full", reason: "the ledger moved after Fetch read it, and the earlier Q&A of its new latest commit was not read" }
       : reads;
-  const pinned = pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits);
+  const pinned = pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits, a.analysis.snapshot.issues);
   const design = designLink({ paths: profile.design.paths, files: a.analysis.snapshot.files, pinned, repo: { owner: pr.owner, repo: pr.repo } });
   return { state: "ready", ctx: { kind: prKindOf(a.analysis.snapshot.pull.labels, profile.kind), glossary: profile.glossary, ...(design !== undefined ? { design } : {}), analysis: a.analysis, mode, pr, base, view, groundwork, pinned, packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}) } };
 }
@@ -151,7 +154,10 @@ export function carriedNecessityOf(ctx: QaContext): CarriedNecessity | undefined
   const env = carryEnvOf(ctx);
   if (env === undefined) return undefined;
   const r = carryNecessity(env);
-  return "record" in r ? r : undefined;
+  if (!("record" in r)) return undefined;
+  // An answer an earlier version recorded may quote the description: it is carried without its words.
+  const final = settleAnswer(r.record.final, { copies: ctx.analysis.ctx.copies, glossary: ctx.glossary, pinned: ctx.pinned });
+  return { ...r, record: { ...r.record, final } };
 }
 
 /**
@@ -193,7 +199,7 @@ function continued(ctx: QaContext, questions: Question[]): Question[] {
   return questions.map((q) => ({ ...q, id: ids.get(q.id) ?? q.id, stable: keys.get(q.id) ?? "" }));
 }
 
-export const answerContext = (ctx: QaContext, questions: readonly Question[]): AnswerContext => ({ ...(ctx.unchecked ? { unchecked: true } : {}), questions, groundwork: ctx.groundwork, view: ctx.view, packs: ctx.packs, pinned: ctx.pinned, files: ctx.analysis.snapshot.files, ...(ctx.design !== undefined ? { design: ctx.design } : {}) });
+export const answerContext = (ctx: QaContext, questions: readonly Question[]): AnswerContext => ({ ...(ctx.unchecked ? { unchecked: true } : {}), questions, groundwork: ctx.groundwork, view: ctx.view, packs: ctx.packs, pinned: ctx.pinned, files: ctx.analysis.snapshot.files, glossary: ctx.glossary, ...(ctx.analysis.ctx.copies !== undefined ? { copies: ctx.analysis.ctx.copies } : {}), ...(ctx.askWording === true ? { askWording: true } : {}), ...(ctx.design !== undefined ? { design: ctx.design } : {}) });
 
 /** N1's own answer context: the principles that apply to the change must each be judged once. */
 export const necessityContext = (ctx: QaContext): AnswerContext => ({ ...answerContext(ctx, [necessityQuestion()]), principles: ctx.principles?.applicable ?? [] });

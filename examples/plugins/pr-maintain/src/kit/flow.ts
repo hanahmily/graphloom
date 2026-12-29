@@ -12,13 +12,14 @@ import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
 import { readTreeQuotes, treeQuotePlan, type TreeQuotePlan } from "./treequotes.js";
 import { CHECK_LISTS, emptyCheck, STAGE_KINDS, type Bullet, type Check, type Feature, type StageKind } from "./briefing.js";
 import { CLAIM_CHECK_SCHEMA_NAME, claimTargets, readClaimCheck, type ClaimReading, type ClaimTarget } from "./claims.js";
-import { COMMAND, MAX_CHECK_RETRIES, MAX_REPORT_CORRECTIONS } from "./constants.js";
+import { COMMAND, MAX_CHECK_RETRIES, MAX_REPORT_CORRECTIONS, MAX_WORDING_CORRECTIONS } from "./constants.js";
 import { agentRuns, commandRuns, reportText, succeeded, type AgentRun, type CommandRun } from "./evidence.js";
 import type { PullFile } from "./snapshot.js";
 import type { LargeInfo } from "./large.js";
 import type { Cite } from "./cites.js";
 import { emptyCite, EXAMPLE_KINDS, type Example } from "./concise.js";
 import { repairReporterOutput } from "./repair.js";
+import { settleWording, wordingProblems } from "./wording.js";
 import { assembleReport, asReporterOutput, numbered, parseReporterOutput, reportProblems, type BehaviorRow, type FinalReport, type ReportContext, type ReportItem, type ReporterOutput, type StateEntry } from "./report.js";
 
 export const REPORTER_SCHEMA_NAME = "change-report-v1";
@@ -96,7 +97,7 @@ function salvage(output: unknown): ReporterOutput | undefined {
     features,
     check,
     areas,
-    purpose: { text: string(p.text), source: p.source === "stated" ? "stated" : "inferred", quote: string(p.quote) },
+    purpose: { text: string(p.text) },
     overview: string(output.overview),
     example: example(output.example),
     readFirst: list(output.readFirst).flatMap((r) => (isObject(r) && typeof r.path === "string" ? [{ path: r.path, why: string(r.why) }] : [])),
@@ -106,8 +107,8 @@ function salvage(output: unknown): ReporterOutput | undefined {
   };
 }
 
-/** What a reporter run gives: a valid result, the problems with it, or nothing (its job did not complete). */
-export function reporterResult(run: AgentRun, ctx: ReportContext, check: (output: ReporterOutput) => string[] = (o) => reportProblems(o, ctx)): { output: ReporterOutput } | { problems: string[] } | undefined {
+/** What a reporter run gives: a valid result (its wording settled, with what was wrong with it), the problems with it, or nothing (its job did not complete). */
+export function reporterResult(run: AgentRun, ctx: ReportContext, check: (output: ReporterOutput) => string[] = (o) => reportProblems(o, ctx)): { output: ReporterOutput; wording: string[] } | { problems: string[] } | undefined {
   if (run.status !== "completed") return undefined;
   if (run.contract?.status === "invalid") {
     const readable = salvage(run.output);
@@ -118,7 +119,8 @@ export function reporterResult(run: AgentRun, ctx: ReportContext, check: (output
   // What code can repair whole is repaired before the result is judged, so it is not sent back for a model call.
   const output = repairReporterOutput(parsed.output, ctx).output;
   const problems = check(output);
-  return problems.length > 0 ? { problems } : { output };
+  if (problems.length > 0) return { problems: [...problems, ...wordingProblems(output, ctx)] };
+  return { output: settleWording(output, ctx), wording: wordingProblems(output, ctx) };
 }
 
 /** The items of a report with their `R<n>` ids, for the checker. */
@@ -147,13 +149,18 @@ export function stageEvents(evidence: readonly EvidenceRecord[], reporterSchemas
 
 /** What a stage (the report) is judged by: how to read a reporter run, what claims its output makes, and which files its quotes may come from. */
 export interface StageSpec<T> {
-  result(run: AgentRun): { output: T } | { problems: string[] } | undefined;
+  result(run: AgentRun): { output: T; wording?: string[] } | { problems: string[] } | undefined;
   targets(output: T): ClaimTarget[];
   files: readonly PullFile[];
   /** The check of the supported claims' quotes against the trees their cites name (design §6.9). */
   quotes?(treeQuotes: ClaimReading["treeQuotes"]): TreeQuotePlan;
   /** No checker runs: the valid reporter output stands, with no claim judged (`finished` carries an empty reading). */
   unchecked?: boolean;
+  /**
+   * Whether a valid result is sent back for its words. Only the stage that writes the report asks: everyone else, the validators first
+   * (which see only the latest result, not how often one was sent back), reads the result it accepted, whose wording `result` settled.
+   */
+  askWording?: boolean;
 }
 
 const sameArgv = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -192,6 +199,8 @@ export interface StageReplay<T> {
   checked?: unknown;
   pending?: { problems: string[]; revision: boolean };
   detProblems: number;
+  /** Valid results sent back only for their words. */
+  wordingProblems: number;
   /** Results of the revision (after the claim check) that failed deterministic validation: the revision has corrections of its own. */
   revisionProblems: number;
   /** The runs of the quote check seen so far; a run counts for the claims whose plan has exactly its argv. */
@@ -203,7 +212,7 @@ export interface StageReplay<T> {
 
 /** Replays a stage's events (design §6.4): the reporter writes, deterministic validation corrects, the checker judges, the reporter revises once. */
 export function replayStage<T>(events: readonly StageEvent[], spec: StageSpec<T>): StageReplay<T> {
-  const rep: StageReplay<T> = { revised: false, detProblems: 0, revisionProblems: 0, verifyRuns: [], checkTries: 0, ignored: [], refs: [] };
+  const rep: StageReplay<T> = { revised: false, detProblems: 0, wordingProblems: 0, revisionProblems: 0, verifyRuns: [], checkTries: 0, ignored: [], refs: [] };
   for (const ev of events) {
     rep.refs.push(ev.run.record.ref);
     if (ev.kind === "verify") {
@@ -218,6 +227,11 @@ export function replayStage<T>(events: readonly StageEvent[], spec: StageSpec<T>
         if (revision) rep.revisionProblems += 1;
         else rep.detProblems += 1;
         rep.pending = { problems: result.problems, revision };
+        continue;
+      }
+      if (spec.askWording === true && (result.wording ?? []).length > 0 && rep.wordingProblems < MAX_WORDING_CORRECTIONS) {
+        rep.wordingProblems += 1;
+        rep.pending = { problems: result.wording!, revision };
         continue;
       }
       rep.output = result.output;
@@ -298,8 +312,9 @@ export function stageStep<T>(rep: StageReplay<T>, spec: StageSpec<T>, names: Sta
 }
 
 /** The standard report's stage: one reporter, one checker, over the whole pull request. */
-export function reportSpec(ctx: ReportContext): StageSpec<ReporterOutput> {
+export function reportSpec(ctx: ReportContext, askWording = false): StageSpec<ReporterOutput> {
   return {
+    ...(askWording ? { askWording: true } : {}),
     result: (run) => reporterResult(run, ctx),
     targets: (output) => claimTargets(output, ctx, ctx.large === true ? { treeQuotes: true } : {}),
     files: ctx.files,
@@ -308,8 +323,8 @@ export function reportSpec(ctx: ReportContext): StageSpec<ReporterOutput> {
   };
 }
 
-export function reportFlow(evidence: readonly EvidenceRecord[], ctx: ReportContext, retryable?: (r: CommandRun) => boolean): ReportFlow {
-  const spec = reportSpec(ctx);
+export function reportFlow(evidence: readonly EvidenceRecord[], ctx: ReportContext, retryable?: (r: CommandRun) => boolean, askWording = false): ReportFlow {
+  const spec = reportSpec(ctx, askWording);
   const rep = replayStage(stageEvents(evidence, [REPORTER_SCHEMA_NAME, REVISION_SCHEMA_NAME]), spec);
   const step = stageStep(rep, spec, { first: REPORTER_SCHEMA_NAME, revision: REVISION_SCHEMA_NAME }, retryable);
   switch (step.state) {

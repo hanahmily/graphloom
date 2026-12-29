@@ -13,6 +13,7 @@ import type { FinalAnswer } from "./answers.js";
 import { COMMAND } from "./kit/constants.js";
 import { commandRuns, describeCommand, isObject, reportText, succeeded, type CommandRun } from "./kit/evidence.js";
 import { effectiveConclusion, NECESSITY_ID, necessityCitations, parseNecessityRecord, supportedFindings, type Necessity, type NecessityRecord } from "./necessity.js";
+import { strippedQuoteHolds } from "./answerwords.js";
 import { quoteInPinned, type PinnedText } from "./questions.js";
 import { sha256 } from "./kit/parts.js";
 import type { PriorItem, PriorRegistry } from "./prior.js";
@@ -454,7 +455,7 @@ export function carryNecessity(env: CarryEnv): CarriedNecessity | { why: string 
   if (env.openIds.has(NECESSITY_ID)) return { why: "an earlier open issue: re-checked" };
   if (r.final.check.verdict !== "supported" && r.final.check.verdict !== "partial") return { why: r.final.check.verdict === "unchecked" ? "it was never checked" : "the checker did not support it" };
   if (JSON.stringify(r.principles ?? null) !== env.principles) return { why: "the design principles file differs" };
-  if (!n.problem.quotes.every((x) => quoteInPinned(x.quote, x.source, env.pinned))) return { why: "the pull request's text no longer holds a quote it used" };
+  if (!n.problem.quotes.every((x) => quoteInPinned(x.quote, x.source, env.pinned) || strippedQuoteHolds(x, env.pinned))) return { why: "the pull request's text no longer holds a quote it used" };
   if (necessityCitations(n).some((c) => citationChanged(c, p, env))) return { why: "a citation of its answer is changed" };
   return { record: { ...r, final: { ...r.final, necessity: mapNecessity(n, p), citations: r.final.citations.map((c) => mapCite(c, p)) }, carried: { head: p.necessityHead } }, head: p.necessityHead };
 }

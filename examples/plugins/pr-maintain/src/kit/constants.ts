@@ -34,6 +34,8 @@ export const REQUIREMENT_LEDGER_RECORDED = "ledger-recorded";
 
 export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", version: "1" };
 export const GET_PULL: ExecutorPin = { id: "graphloom.github/get-pull", version: "1" };
+/** The issue the pull request fixes, read for the report (linkedissue.ts). */
+export const GET_ISSUE: ExecutorPin = { id: "graphloom.github/get-issue", version: "1" };
 export const LIST_PULL_FILES: ExecutorPin = { id: "graphloom.github/list-pull-files", version: "1" };
 export const LIST_PULL_COMMITS: ExecutorPin = { id: "graphloom.github/list-pull-commits", version: "1" };
 export const LIST_PULLS: ExecutorPin = { id: "graphloom.github/list-pulls", version: "1" };
@@ -50,6 +52,11 @@ export const LIST_CHECK_RUNS: ExecutorPin = { id: "graphloom.github/list-check-r
 
 /** Deterministic corrections of the reporter's result before the supervisor (design §6.4). */
 export const MAX_REPORT_CORRECTIONS = 2;
+/**
+ * How often a valid report is sent back only for its words (a sentence of the description, code or an unexplained project word on the
+ * first page) before the plugin settles them itself (design §6.14). Counted apart from the corrections above.
+ */
+export const MAX_WORDING_CORRECTIONS = 1;
 /** Checker calls that may come back unusable (missing items) before the supervisor. */
 export const MAX_CHECK_RETRIES = 2;
 

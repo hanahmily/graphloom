@@ -112,7 +112,7 @@ describe("a large pull request, reported at a high level (design §6.9)", () => 
     const r = report(sim);
     expect(r.merges).toBeUndefined();
     expect(items(r).map((i) => i.id)).toEqual(items(r).map((_, n) => `R${n + 1}`));
-    expect(r.summary.purpose).toMatchObject({ source: "stated", quote: "Add alpha and beta helpers" });
+    expect(Object.keys(r.summary.purpose)).toEqual(["text"]);
     expect(r.removed).toEqual([]);
     expect(r.briefing.features.map((f: { stages: Array<{ id: string }> }) => f.stages.map((st) => st.id))).toEqual([["alpha", "beta"]]);
   });
@@ -510,7 +510,7 @@ describe("the requirements say what large mode does", () => {
     expect(text("pr-snapshot")).toContain("reviewed in large mode");
     expect(text("pr-snapshot")).toContain("partitioned into areas by a deterministic rule");
     expect(text("change-report")).toContain("In large mode (over the profile's maxFiles or maxPatchBytes) one reporter job is given a bounded digest");
-    expect(text("change-report")).toContain("an item's text is at most 600 characters");
+    expect(text("change-report")).toContain("an item's text is asked to keep to 600 characters");
     expect(text("change-report")).not.toContain("change-synthesis-v1");
     expect(text("claims-checked")).toContain("in large mode against the trees its cites name");
     expect(text("code-review")).toContain("in large mode it is the files of the areas");
@@ -543,8 +543,8 @@ describe("the item limit and the roles of large mode", () => {
     const ctx = { sections: reporterSections(profileOf(LARGE)), files: [pullFile({ path: "pkg/a.go", status: "modified", patch: "@@ -1,1 +1,2 @@\n a\n+b", previousPath: null, additions: 1, deletions: 0, patchOmitted: false })!], facts: [], large: true };
     const item = (n: number) => ({ id: "x", text: "x".repeat(n), cites: [{ path: "pkg/a.go", side: "head" as const, start: 1, end: 1, symbol: "" }], facts: [], state: [], behavior: [] });
     const rep = (n: number) => ({ sections: ctx.sections.map((s, i) => (i === 0 ? { id: s.id, none: false, items: [item(n)] } : { id: s.id, none: true, items: [] })), notes: [] });
-    expect(reportProblems(rep(600), ctx, { summary: false }).join()).not.toMatch(/characters, more than/);
-    expect(reportProblems(rep(650), ctx, { summary: false }).join()).toMatch(/650 characters, more than 600/);
+    // A longer one is asked to be shorter (wording.ts) and never refused.
+    expect(reportProblems(rep(650), ctx, { summary: false }).join()).not.toMatch(/characters, more than/);
   });
 
   it("runs the one reporter job on the reporter role (opus, high) and the check on the report-checker (medium)", () => {

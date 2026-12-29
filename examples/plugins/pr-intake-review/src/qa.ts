@@ -15,6 +15,7 @@ import { brokenNote, effectiveConclusion, NECESSITY_ID, necessityJson, skippedNo
 import { incrementalLine, type IncrementalNote } from "./incremental.js";
 import { describeReasons, type ReviewMode } from "./kit/mode.js";
 import { BUG_TYPE, DECISION_TYPE, DESIGN_TYPE, TEST_GAP_TYPE, type PurposeRecord, type Question } from "./questions.js";
+import { pageQuestion, shortOf } from "./answerwords.js";
 import { itemIds, NO_OPEN_ITEMS, OPEN_ITEMS_LABEL, openItems, ROUND1_LABEL, type GateFile, type Round1Issue } from "./round1.js";
 import { searchLine, withMeasure } from "./searchview.js";
 import { questionItems, type ReportView } from "./kit/reportview.js";
@@ -50,7 +51,15 @@ export interface QaInput {
 }
 
 const oneLine = (s: string): string => s.replace(/\s*\n\s*/g, " ").trim();
-const short = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
+/** A quote of code, or a search pattern, as evidence shows it: cut where it is long, which only code is. */
+const codeExcerpt = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
+
+/** Where the text around the change says what the answer states (design §5.8): the title, a commit or the issue is quoted, the description is only named. */
+export function statedLine(s: { source: string; quote: string } | undefined): string | undefined {
+  if (s === undefined || s.source === "none") return undefined;
+  if (s.source === "body" || s.quote === "") return "The pull request itself says this; its words are not repeated here.";
+  return `Stated in the ${s.source === "issue" ? "linked issue" : s.source === "commit" ? "commit messages" : "pull request's title"}: "${oneLine(s.quote)}"`;
+}
 
 /** `qa.json`: the symbols, the purposes, the inventory, and every question with its answer. */
 export function qaJson(i: QaInput): string {
@@ -93,17 +102,17 @@ export function reuseText(a: Pick<FinalAnswer, "equivalents" | "check">): string
   const checks = new Map((a.check.reuse ?? []).map((c) => [c.equivalent, c] as const));
   return (a.equivalents ?? [])
     .map((e, i) => {
-      if (!e.reusedByPullRequest) return `\`${oneLine(e.name)}\` (not used by the pull request${(e.justification ?? "").trim() !== "" ? `; the answer gives a reason: ${short(oneLine(e.justification ?? ""), 160)}` : ""})`;
+      if (!e.reusedByPullRequest) return `\`${oneLine(e.name)}\` (not used by the pull request${(e.justification ?? "").trim() !== "" ? `; the answer gives a reason: ${oneLine(e.justification ?? "")}` : ""})`;
       const c = checks.get(i + 1);
       const sites = e.uses.map((u) => `\`${u.path}:${u.start === u.end ? u.start : `${u.start}-${u.end}`}\``).join(", ");
-      return `\`${oneLine(e.name)}\` (used by the pull request at ${sites}; checker: ${c === undefined ? "not judged" : `${c.verdict}${c.note !== "" ? `: ${short(oneLine(c.note), 120)}` : ""}`})`;
+      return `\`${oneLine(e.name)}\` (used by the pull request at ${sites}; checker: ${c === undefined ? "not judged" : `${c.verdict}${c.note !== "" ? `: ${oneLine(c.note)}` : ""}`})`;
     })
     .join(", ");
 }
 
 function evidenceLine(a: FinalAnswer): string {
   const parts: string[] = [];
-  if (a.citations.length > 0) parts.push(`cites ${a.citations.map((c) => `${c.tree === "base" ? "" : `${c.tree} `}\`${c.path}${c.start < 1 ? "" : c.start === c.end ? `:${c.start}` : `:${c.start}-${c.end}`}\`${c.quote.trim() !== "" ? ` "${short(oneLine(c.quote), 70)}"` : ""}`).join(", ")}`);
+  if (a.citations.length > 0) parts.push(`cites ${a.citations.map((c) => `${c.tree === "base" ? "" : `${c.tree} `}\`${c.path}${c.start < 1 ? "" : c.start === c.end ? `:${c.start}` : `:${c.start}-${c.end}`}\`${c.quote.trim() !== "" ? ` "${codeExcerpt(oneLine(c.quote), 70)}"` : ""}`).join(", ")}`);
   if (a.searches.length > 0) parts.push(`searches ${a.searches.map((s) => searchLine(s, 80)).join("; ")}`);
   if (a.inventory.length > 0) parts.push(`inventory ${a.inventory.map((d) => `${d.name}@${d.version}`).join(", ")}`);
   if (a.metrics.length > 0) parts.push(`metrics ${a.metrics.map((m) => `${m.function} (${m.path}) ${m.name} ${m.value}`).join(", ")}`);
@@ -124,17 +133,17 @@ function questionLines(q: Question, a: FinalAnswer | undefined): string[] {
   const mark = a?.status === "needs author" ? " ▶ needs author" : "";
   const lines = [`- **${q.id} [${q.type}]${mark}**${q.carried !== undefined ? ` (carried from ${q.carried.slice(0, 7)})` : ""} ${oneLine(q.text)}`];
   if (a === undefined) return [...lines, "  **A — not answered.**"];
-  lines.push(`  **A — ${a.status}${a.proposal.kind === "split" && a.status === "answered" ? " (proposal)" : ""}.** ${oneLine(a.answer)}`, evidenceLine(a), ...proposalLines(a));
+  lines.push(`  **A — ${a.status}${a.proposal.kind === "split" && a.status === "answered" ? " (proposal)" : ""}.** ${oneLine(a.answer)}`, ...(statedLine(a.stated) !== undefined ? [`  ${statedLine(a.stated)}`] : []), evidenceLine(a), ...proposalLines(a));
   const f = a.finding;
   if (q.type === "bug-real" && f !== undefined) {
-    lines.push(f.outcome === "not-run" ? `  Reproduction: not run — ${oneLine(f.observed)}` : `  Reproduction on the base (${f.outcome}): \`${oneLine(f.command)}\` printed "${short(oneLine(f.observed), 300)}"`);
+    lines.push(f.outcome === "not-run" ? `  Reproduction: not run — ${oneLine(f.observed)}` : `  Reproduction on the base (${f.outcome}): \`${oneLine(f.command)}\` printed "${codeExcerpt(oneLine(f.observed), 300)}"`);
     if (f.case.trim() !== "") lines.push("  Case:", "  ```", ...f.case.split("\n").map((l) => `  ${l}`), "  ```");
   }
-  if (q.type === "design-decision" && f !== undefined && f.outcome !== "none") lines.push(`  Finding: ${f.outcome}${f.statement !== "" ? ` — ${short(oneLine(f.statement), 300)}` : ""}`);
-  if (q.type === TEST_GAP_TYPE && f !== undefined && f.outcome !== "none") lines.push(`  Test gap (${f.outcome}): ${short(oneLine(f.statement), 300)}${f.observed !== "" ? ` This pull request's test: ${short(oneLine(f.observed), 300)}` : ""}`);
-  if (q.type === DESIGN_TYPE && f !== undefined && f.outcome !== "none") lines.push(`  Design (${f.outcome}): ${short(oneLine(f.statement), 400)}${f.observed !== "" ? ` Does not match: ${short(oneLine(f.observed), 300)}` : ""}`);
+  if (q.type === "design-decision" && f !== undefined && f.outcome !== "none") lines.push(`  Finding: ${f.outcome}${f.statement !== "" ? ` — ${oneLine(f.statement)}` : ""}`);
+  if (q.type === TEST_GAP_TYPE && f !== undefined && f.outcome !== "none") lines.push(`  Test gap (${f.outcome}): ${oneLine(f.statement)}${f.observed !== "" ? ` This pull request's test: ${oneLine(f.observed)}` : ""}`);
+  if (q.type === DESIGN_TYPE && f !== undefined && f.outcome !== "none") lines.push(`  Design (${f.outcome}): ${oneLine(f.statement)}${f.observed !== "" ? ` Does not match: ${oneLine(f.observed)}` : ""}`);
   if (a.notes.length > 0) lines.push(`  Note: ${a.notes.join("; ")}.`);
-  if (a.history.length > 1) lines.push(`  Statements before the ${a.check.verdict === "downgraded" ? "downgrade" : "correction"}: ${a.history.map((h, n) => `${n === 0 ? "first" : "corrected"} (${h.status}): "${short(oneLine(h.answer), 160)}"`).join("; ")}.`);
+  if (a.history.length > 1) lines.push(`  Statements before the ${a.check.verdict === "downgraded" ? "downgrade" : "correction"}: ${a.history.map((h, n) => `${n === 0 ? "first" : "corrected"} (${h.status}): "${oneLine(h.answer)}"`).join("; ")}.`);
   return lines;
 }
 
@@ -157,13 +166,11 @@ export function renderQa(i: QaInput): string {
     "",
   ];
   const symbols = new Map(i.groundwork.symbols.map((s) => [s.id, s] as const));
-  const itemIds = [...new Set([...questionItems(i.view).map((x) => x.id)].filter((id) => asked.some((q) => q.item === id) || i.purposes.some((p) => p.item === id && p.status === "stated")))];
+  const itemIds = [...new Set([...questionItems(i.view).map((x) => x.id)].filter((id) => asked.some((q) => q.item === id)))];
   const itemById = new Map(questionItems(i.view).map((x) => [x.id, x] as const));
   for (const id of itemIds) {
     const item = itemById.get(id)!;
-    lines.push(`### ${id}. ${short(oneLine(item.text), 140)}`);
-    const purpose = i.purposes.find((p) => p.item === id && p.status === "stated");
-    if (purpose !== undefined) lines.push(`Purpose: stated — "${purpose.quote ?? ""}" (pull request ${purpose.source ?? "text"})`);
+    lines.push(`### ${id}. ${oneLine(item.text)}`);
     lines.push("");
     const here = asked.filter((q) => q.item === id);
     const own = here.filter((q) => q.symbol === undefined && q.fn === undefined);
@@ -178,7 +185,7 @@ export function renderQa(i: QaInput): string {
       const qs = here.filter((q) => q.symbol === sid);
       const quiet = (q: Question): boolean => !sym.exported && COMPACT.has(q.type) && answers.get(q.id)?.none_found === true && answers.get(q.id)?.status !== "needs author";
       const quietQs = qs.filter(quiet);
-      if (quietQs.length > 0) compact.push({ sym, searches: [...new Set(quietQs.flatMap((q) => answers.get(q.id)!.searches.map((s) => `\`${short(oneLine(s.pattern), 60)}\``)))] });
+      if (quietQs.length > 0) compact.push({ sym, searches: [...new Set(quietQs.flatMap((q) => answers.get(q.id)!.searches.map((s) => `\`${codeExcerpt(oneLine(s.pattern), 60)}\``)))] });
       const shown = qs.filter((q) => !quiet(q));
       if (shown.length === 0) continue;
       lines.push(`#### \`${sym.qualified}\` — ${sym.path}:${sym.startLine} (${sym.change})`);
@@ -207,7 +214,7 @@ export function renderQa(i: QaInput): string {
 }
 
 
-const cite = (c: { path: string; tree: string; start: number; end: number; quote: string }): string => `${c.tree === "base" ? "" : `${c.tree} `}\`${c.path}${c.start === c.end ? `:${c.start}` : `:${c.start}-${c.end}`}\` "${short(oneLine(c.quote), 160)}"`;
+const cite = (c: { path: string; tree: string; start: number; end: number; quote: string }): string => `${c.tree === "base" ? "" : `${c.tree} `}\`${c.path}${c.start === c.end ? `:${c.start}` : `:${c.start}-${c.end}`}\` "${codeExcerpt(oneLine(c.quote), 160)}"`;
 
 /** The Principles block of part 2 (design §7.5.1): the source, a line per applicable principle with the checker's judgment, the ones that did not apply, and the flags. */
 function principleBlock(r: NecessityRecord): string[] {
@@ -220,11 +227,11 @@ function principleBlock(r: NecessityRecord): string[] {
   const applicable = rec.principles.filter((p) => p.applicable);
   const judged = (id: string): string => {
     const c = checks.get(id);
-    return c === undefined ? "checker: no judgment" : `checker: ${c.verdict}${c.note !== "" ? ` (${short(oneLine(c.note), 200)})` : ""}`;
+    return c === undefined ? "checker: no judgment" : `checker: ${c.verdict}${c.note !== "" ? ` (${oneLine(c.note)})` : ""}`;
   };
   return [
     `Principles: \`${rec.path}\` at \`${rec.commit.slice(0, 12)}\`${rec.ref !== undefined ? ` (${rec.ref})` : ""}.`,
-    ...n.principles.map((p) => `- ${p.id} — ${p.verdict} — ${short(oneLine(p.explanation), 300)} — ${p.citations.length > 0 ? p.citations.map(cite).join(", ") : "no citations"}; ${judged(p.id)}`),
+    ...n.principles.map((p) => `- ${p.id} — ${p.verdict} — ${oneLine(p.explanation)} — ${p.citations.length > 0 ? p.citations.map(cite).join(", ") : "no citations"}; ${judged(p.id)}`),
     ...(applicable.length === 0 ? ["No principle applies to this change."] : []),
     ...(rec.principles.some((p) => !p.applicable) ? [`Principles that did not apply: ${rec.principles.filter((p) => !p.applicable).map((p) => p.id).join(", ")}.`] : []),
     ...(rec.notes.length > 0 ? [`Notes on the principles file: ${rec.notes.join("; ")}.`] : []),
@@ -261,7 +268,8 @@ export function renderNecessity(r: NecessityRecord): string {
     `Checker: ${check}.${conclusion !== n.conclusion ? ` The answerer concluded ${n.conclusion}; ${a.check.verdict === "downgraded" ? "its evidence did not hold after one correction" : a.check.verdict === "unchecked" ? "no checker ran, so an unnecessary conclusion or a broken principle is not relied on as confirmed" : "the checker supports a broken design principle"}, so the conclusion is ${conclusion}.` : ""} ${r.decision.action === "skip" ? skippedNote(r.decision) : `All questions follow: ${r.decision.reason}.`}`,
     "",
     "## 1. Is the problem real on the base?",
-    `Claimed: ${oneLine(n.problem.claim)}${n.problem.quotes.map((q) => ` — "${short(oneLine(q.quote), 200)}" (pull request ${q.source})`).join("")}`,
+    `Claimed: ${oneLine(n.problem.claim)}`,
+    ...n.problem.quotes.flatMap((q) => statedLine(q) ?? []).filter((l, k, all) => all.indexOf(l) === k),
     `Can the claimed failure happen on the base: **${n.problem.canHappen}**. ${oneLine(n.problem.explanation)}`,
     ...n.problem.trace.map((s, k) => `${k + 1}. ${oneLine(s.step)} — ${cite(s)}`),
     `Reproduction: ${oneLine(n.reproduction)}`,
@@ -280,7 +288,7 @@ export function renderNecessity(r: NecessityRecord): string {
     ...(n.searches.length > 0 ? [`Other searches: ${n.searches.map((s) => searchLine(withMeasure(s, a.searches), 80)).join("; ")}.`] : []),
     ...(a.check.searches.length > 0 ? [`The checker's own searches: ${a.check.searches.map((s) => searchLine(s, 60)).join("; ")}.`] : []),
     ...(a.notes.length > 0 ? [`Note: ${a.notes.join("; ")}.`] : []),
-    ...(a.history.length > 1 ? [`Statements before the ${a.check.verdict === "downgraded" ? "downgrade" : "correction"}: ${a.history.map((h, k) => `${k === 0 ? "first" : "corrected"}: "${short(oneLine(h.answer), 160)}"`).join("; ")}.`] : []),
+    ...(a.history.length > 1 ? [`Statements before the ${a.check.verdict === "downgraded" ? "downgrade" : "correction"}: ${a.history.map((h, k) => `${k === 0 ? "first" : "corrected"}: "${oneLine(h.answer)}"`).join("; ")}.`] : []),
     ...(r.carried !== undefined ? [`Carried from ${r.carried.head.slice(0, 7)}: nothing this answer cites changed since, so N1 was not asked again (design §9.3).`] : []),
     ...(r.decision.action === "ask-all" && r.decision.override === true ? ["Override: the operator asked for every question, so none was skipped."] : []),
     "",
@@ -315,7 +323,7 @@ export function briefingQa(i: QaInput): { verdict: string; open: string } {
   const designOutcome = answers.get(design?.id ?? "")?.finding?.outcome;
   const verdict = [
     ...(i.kind !== undefined ? [`- Kind of change: ${i.kind.kind === "fix" ? "bug fix" : i.kind.kind === "feature" ? "new feature" : "feature or fix (the labels do not say; both question sets were asked)"}`] : []),
-    `- Is it needed: ${conclusion ?? "pending"}${i.necessity !== undefined ? ` — ${short(oneLine(i.necessity.final.necessity?.rationale ?? ""), 200)}` : ""}`,
+    `- Is it needed: ${conclusion ?? "pending"}${i.necessity !== undefined ? ` — ${shortOf({ ...i.necessity.final, answer: i.necessity.final.necessity?.rationale ?? i.necessity.final.answer })}` : ""}`,
     ...(bug !== undefined ? [`- Is the bug real: ${bugOutcome === "fails-on-base" ? "reproduced (a test fails on the base)" : bugOutcome === "passes-on-base" ? "not reproduced (the test passes on the base)" : bugOutcome === "not-run" ? "not run (see the appendix for why)" : "pending"}`] : []),
     ...(dec !== undefined ? [`- Design decision or compromise: ${decOutcome === "design-decision" ? "yes, a design decision" : decOutcome === "compromise" ? "yes, a compromise" : decOutcome === "not-a-decision" ? "no" : "unclear"}`] : []),
     ...(gap !== undefined ? [`- Why the existing tests missed the bug: ${gapOutcome === "gap-closed" ? "the test this pull request adds closes the gap" : gapOutcome === "symptom-only" ? "the test this pull request adds only asserts the symptom" : gapOutcome === "not-closed" ? "no existing test covers it and the pull request adds none" : "unclear"}`] : []),
@@ -324,10 +332,12 @@ export function briefingQa(i: QaInput): { verdict: string; open: string } {
     `- ${OPEN_ITEMS_LABEL}: ${items.length}`,
     "",
   ].join("\n");
+  const titles = new Map((i.view.changes ?? []).map((c) => [c.id, c.title ?? ""] as const));
   const line = (x: Round1Issue): string => {
     const q = byId.get(x.id);
-    const said = x.id === NECESSITY_ID ? (i.necessity?.final.necessity?.rationale ?? "") : (answers.get(x.id)?.answer ?? "");
-    return `- **${x.id} [${q?.type ?? "necessity"}] ${itemLabel(x)}${x.id === NECESSITY_ID ? `: ${conclusion ?? "needs author"}` : ""}**${(x.covers ?? []).length > 0 ? ` (also ${x.covers!.join(", ")})` : ""} ${short(oneLine(q?.text ?? ""), 200)}${said !== "" ? ` — ${short(oneLine(said), 240)}` : ""}`;
+    const a = x.id === NECESSITY_ID ? i.necessity?.final : answers.get(x.id);
+    const said = a === undefined ? "" : shortOf(x.id === NECESSITY_ID ? { ...a, answer: a.necessity?.rationale ?? a.answer } : a);
+    return `- **${x.id} [${q?.type ?? "necessity"}] ${itemLabel(x)}${x.id === NECESSITY_ID ? `: ${conclusion ?? "needs author"}` : ""}**${(x.covers ?? []).length > 0 ? ` (also ${x.covers!.join(", ")})` : ""} ${pageQuestion(q ?? { type: "necessity" }, titles.get(q?.item ?? ""))}${said !== "" ? ` ${said}` : ""}`;
   };
   const rest = i.questions.filter((q) => !inItems.has(q.id)).length;
   const open = [
