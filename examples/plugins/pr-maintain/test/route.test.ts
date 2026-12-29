@@ -4,6 +4,7 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { ciState, parseMaintainProfile, routeHoldMarker, routing } from "../src/index.js";
+import { CLASSIFY_CONTRACT } from "../src/classify.js";
 import type { PullSnapshot } from "../src/evidence.js";
 import { profileSet } from "./fixture.js";
 
@@ -169,5 +170,55 @@ describe("route.intakeFirst: every pull request gets an intake review first (doc
     expect(() => config({ enabled: true, intakeFirst: "yes" })).toThrow(/route.intakeFirst must be true or false/);
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, route: { reReview: { enabled: true, maxIntakeReviews: 2 } } })).maintain.route?.reReview?.maxIntakeReviews).toBe(2);
     expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, route: { reReview: { maxIntakeReviews: 0 } } }))).toThrow(/maxIntakeReviews must be a whole number from 1 to 20/);
+  });
+});
+
+describe("route.unknownKind (§15.7)", () => {
+  const withMode = (unknownKind?: string, extra: Record<string, unknown> = {}) => config({ enabled: true, ...(unknownKind !== undefined ? { unknownKind } : {}), ...extra });
+  const unlabelled = (extra: Record<string, unknown> = {}) => fresh({ labels: [], ...extra });
+  const lean = (label: string | null, confidence: string, status = "completed"): EvidenceRecord[] => {
+    const operationId = `op-${++seq}`;
+    const producer = { operationId, stageId: "describe", purpose: "diagnostic", readOnly: true, kind: "agent", executorId: "graphloom.coding-agent/run" };
+    return [{ ref: `ev-${seq}-a`, kind: "other", resultSchema: CLASSIFY_CONTRACT, payload: { codingAgent: { status, output: { label, confidence, reason: "it reads like one" } }, producer } } as EvidenceRecord];
+  };
+  const route = (p: ReturnType<typeof withMode>, ev: EvidenceRecord[]) => routing([...unlabelled(), ...green, ...ev], pull({ labels: [] }), p, false);
+
+  it("wait (the default, and when unset) is today's behaviour: no kind label, no route", () => {
+    for (const mode of [undefined, "wait"]) {
+      expect(route(withMode(mode), lean("bug", "medium"))).toMatchObject({ kind: "done", outcome: "route-waiting", reason: expect.stringContaining("carries no kind label yet") });
+    }
+  });
+
+  it("lean routes on the recorded lean: a bug as a fix, an enhancement as a feature, saying so", () => {
+    expect(route(withMode("lean"), lean("bug", "medium"))).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", input: { to: "gl:code-review" } } });
+    expect(route(withMode("lean", { intakeFirst: true }), lean("bug", "medium"))).toMatchObject({ kind: "job", job: { input: { to: "gl:intake-review" } } });
+    expect(route(withMode("lean"), lean("enhancement", "low"))).toMatchObject({ kind: "job", job: { input: { to: "gl:intake-review" } } });
+    const dryRun = routing([...unlabelled(), ...green, ...lean("bug", "medium")], pull({ labels: [] }), config({ enabled: true, dryRun: true, unknownKind: "lean" }), false);
+    expect(dryRun).toMatchObject({ kind: "done", outcome: "route-dry-run", reason: expect.stringContaining("kind not labelled: classifier leaned bug at medium confidence; routed as a fix") });
+  });
+
+  it("lean with no recorded lean (no classifier run, a failed one, or none named) falls back to a feature, intake first", () => {
+    for (const ev of [[], lean(null, "low"), lean("bug", "medium", "failed")]) {
+      expect(route(withMode("lean"), ev)).toMatchObject({ kind: "job", job: { input: { to: "gl:intake-review" } } });
+    }
+    const dryRun = routing([...unlabelled(), ...green], pull({ labels: [] }), config({ enabled: true, dryRun: true, unknownKind: "lean" }), false);
+    expect(dryRun).toMatchObject({ reason: expect.stringContaining("no classifier lean recorded; routed as a feature") });
+  });
+
+  it("feature always routes as a feature, whatever the lean, and a labelled pull request is untouched by the key", () => {
+    expect(route(withMode("feature"), lean("bug", "medium"))).toMatchObject({ kind: "job", job: { input: { to: "gl:intake-review" } } });
+    expect(routing([...fresh(), ...green], pull(), withMode("feature"), false)).toMatchObject({ kind: "job", job: { input: { to: "gl:code-review" } } });
+  });
+
+  it("never writes a kind label, and a documents-only pull request still waits for the maintainer", () => {
+    const step = route(withMode("lean"), lean("bug", "medium"));
+    expect(step).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label" } });
+    expect(routing([...unlabelled()], pull({ labels: [] }), withMode("feature"), true)).toMatchObject({ outcome: "route-waiting", reason: expect.stringContaining("documents only") });
+  });
+
+  it("is checked in the profile", () => {
+    expect(() => config({ enabled: true, unknownKind: "guess" })).toThrow(/route.unknownKind/);
+    expect(withMode("lean").maintain.route?.unknownKind).toBe("lean");
+    expect(withMode("wait").maintain.route?.unknownKind).toBeUndefined();
   });
 });

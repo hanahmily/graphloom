@@ -322,6 +322,17 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(moved.candidates.map((c) => c.key)).toEqual([key(1, "c")]);
   });
 
+  it("route.unknownKind lists an unlabelled pull request for routing under the CI-dependent subject; wait keeps the head's own", () => {
+    const set = (route: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, route });
+    const ready = { ...ok, mergeState: "blocked", labels: [] as string[] };
+    const keysOf = (route: Record<string, unknown>, ci: string) => (loopCandidates(round1(set(route), [pull(7, { ...ready, ciState: ci })])) as { candidates: { key: string }[] }).candidates.map((c) => c.key);
+    expect(keysOf({ enabled: true }, "success")).toEqual([key(7)]);
+    expect(keysOf({ enabled: true, unknownKind: "lean" }, "success")).toEqual([`${key(7)}-route-ok-live`]);
+    expect(keysOf({ enabled: true, unknownKind: "feature" }, "failure")).toEqual([`${key(7)}-route-red-live`]);
+    // CI pending: only Describe's work under the head's own subject; the routing subject appears when CI settles.
+    expect(keysOf({ enabled: true, unknownKind: "lean" }, "pending")).toEqual([key(7)]);
+  });
+
   it("lists a prepared pull request for routing once its CI has settled, under a subject that names the CI state and the mode; one with CI pending waits with the reason", () => {
     const set = (route: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, documents: ["docs/design/**"], route });
     const ready = { ...ok, mergeState: "blocked" };
