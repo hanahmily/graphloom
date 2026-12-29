@@ -109,6 +109,14 @@ interface Line {
 
 const bytes = (s: string): number => Buffer.byteLength(s, "utf8") + 1;
 
+/** The text cut, saying so, until it takes at most `budget` bytes (a segment never exceeds its share, whatever one line is). */
+function fit(text: string, budget: number): string {
+  if (bytes(text) <= budget) return text;
+  let cut = text;
+  while (cut.length > 0 && bytes(`${cut}…`) > budget) cut = cut.slice(0, Math.floor(cut.length * 0.8));
+  return cut.length === 0 ? "" : `${cut}…`;
+}
+
 /** Collects the bounded view of a log as its lines arrive. */
 export class LogCollector {
   private readonly scrubber = new LineScrubber();
@@ -133,7 +141,7 @@ export class LogCollector {
   constructor(private readonly limits: LogLimits) {
     this.headBytes = Math.floor(limits.maxBytes / 8);
     this.tailBytes = Math.floor((limits.maxBytes * 3) / 8);
-    this.windowBytes = Math.max(512, Math.floor(limits.maxBytes / 2 / Math.max(1, limits.errorWindows)));
+    this.windowBytes = Math.floor(limits.maxBytes / 2 / Math.max(1, limits.errorWindows));
   }
 
   push(raw: string): void {
@@ -154,8 +162,9 @@ export class LogCollector {
         this.headUsed += size;
       } else this.headOpen = false;
     }
-    this.tail.push(line);
-    this.tailUsed += size;
+    const tailLine = size > this.tailBytes ? { n: line.n, text: fit(text, this.tailBytes) } : line;
+    this.tail.push(tailLine);
+    this.tailUsed += bytes(tailLine.text);
     while (this.tailUsed > this.tailBytes && this.tail.length > 1) this.tailUsed -= bytes(this.tail.shift()!.text);
 
     const isMarker = MARKER.test(text.replace(TIMESTAMP, ""));
@@ -167,12 +176,19 @@ export class LogCollector {
     } else if (isMarker) {
       if (this.windows.length >= this.limits.errorWindows) this.skipped += 1;
       else {
-        const lines = this.before.filter((b) => b.n > this.lastWindowEnd);
-        const start = { lines: [] as Line[], used: 0, cut: false, remaining: this.limits.afterLines };
-        for (const b of lines) this.append(start, b);
-        this.append(start, line);
+        // The marker first: it takes its place in the window's share, and the nearest context fills what is left.
+        const marker = { n: line.n, text: fit(text, this.windowBytes) };
+        const start = { lines: [] as Line[], used: bytes(marker.text), cut: false, remaining: this.limits.afterLines };
+        const context: Line[] = [];
+        for (let i = this.before.length - 1; i >= 0; i--) {
+          const b = this.before[i]!;
+          if (b.n <= this.lastWindowEnd || start.used + bytes(b.text) > this.windowBytes) break;
+          context.unshift(b);
+          start.used += bytes(b.text);
+        }
+        start.lines.push(...context, marker);
         this.open = start;
-        if (start.remaining <= 0 || start.cut) this.close();
+        if (start.remaining <= 0) this.close();
       }
     }
     this.before.push(line);

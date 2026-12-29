@@ -291,6 +291,25 @@ describe("the log collector and scrubber", () => {
     expect(whole.finish().text).toContain("[line cut]");
   });
 
+  it("keeps the marker in its window when the context before it fills the share, and never exceeds maxBytes in all", () => {
+    const run = (maxBytes: number, errorWindows: number, width: number, markerAt: number[]) => {
+      const c = new LogCollector({ maxBytes, errorWindows, beforeLines: 40, afterLines: 20 });
+      for (let i = 1; i <= 3000; i++) c.push(markerAt.includes(i) ? `##[error]${"e".repeat(150)}` : `ctx ${i} ${"c".repeat(width)}`);
+      return c.finish();
+    };
+    const v = run(16_384, 5, 100, [1500]);
+    expect(v.windows).toHaveLength(1);
+    expect(v.windows[0]!.text).toContain("##[error]");
+    const size = (x: ReturnType<typeof run>) => [x.head, x.tail, ...x.windows].reduce((n, seg) => n + (seg === null ? 0 : Buffer.byteLength(seg.text) + 1), 0);
+    expect(size(v)).toBeLessThanOrEqual(16_384);
+    const small = run(1024, 20, 170, [200, 400, 600, 800, 1000, 1200, 1400]);
+    expect(size(small)).toBeLessThanOrEqual(1024);
+    expect(small.windows.every((w) => w.text.includes("##[error]") || w.text.includes("ctx"))).toBe(true);
+    const long = new LogCollector({ maxBytes: 1024, errorWindows: 1, beforeLines: 1, afterLines: 1 });
+    for (let i = 1; i <= 50; i++) long.push(i === 25 ? `##[error]${"z".repeat(1900)}` : i === 50 ? "q".repeat(1900) : `n${i}`);
+    expect(size(long.finish())).toBeLessThanOrEqual(1024);
+  });
+
   it("keeps timestamps, scrubs a multi-line key block, and leaves ordinary Go output alone", () => {
     const s = new LineScrubber();
     expect(s.scrub("2026-12-28T14:00:00.1Z export API_KEY=abcdef")).toBe("2026-12-28T14:00:00.1Z [scrubbed]");
