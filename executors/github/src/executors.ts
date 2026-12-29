@@ -2208,7 +2208,7 @@ export const getJobLog = defineExecutor<JobLogInput, JobOutput>({
     const query = { owner: input.owner, repo: input.repo, jobId: input.jobId, ...limits };
     return runRead(ctx, "get-job-log", query, async (client) => {
       const collector = new LogCollector(limits);
-      const streamed = await githubStreamLines(client, `/repos/${repoPath(input)}/actions/jobs/${input.jobId}/logs`, (line) => collector.push(line), MAX_SCAN_BYTES);
+      const streamed = await githubStreamLines(client, `/repos/${repoPath(input)}/actions/jobs/${input.jobId}/logs`, (line, cut) => collector.push(line, cut === true), MAX_SCAN_BYTES);
       if (streamed.outcome === "expired") {
         return {
           summary: `the log of job ${input.jobId} has expired (GitHub deleted it)`,
@@ -2216,7 +2216,7 @@ export const getJobLog = defineExecutor<JobLogInput, JobOutput>({
         };
       }
       const view = collector.finish();
-      const truncated = !view.whole || streamed.stopped;
+      const truncated = !view.whole || streamed.stopped || view.linesCut > 0;
       return {
         summary: `read the log of job ${input.jobId}: ${view.totalLines} lines, ${view.totalBytes} bytes${view.whole ? ", whole" : `, head, tail and ${view.windows.length} error window(s)`}${streamed.stopped ? `, stopped after ${MAX_SCAN_BYTES} bytes` : ""}`,
         github: {
@@ -2226,6 +2226,7 @@ export const getJobLog = defineExecutor<JobLogInput, JobOutput>({
           scanTruncated: streamed.stopped,
           totalBytes: view.totalBytes,
           totalLines: view.totalLines,
+          linesCut: view.linesCut,
           whole: view.whole,
           ...(view.text !== undefined ? { text: view.text } : {}),
           head: view.head,

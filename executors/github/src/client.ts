@@ -150,7 +150,7 @@ export interface StreamedLines {
 export async function githubStreamLines(
   options: GitHubClientOptions,
   pathAndQuery: string,
-  onLine: (line: string) => void,
+  onLine: (line: string, cut?: boolean) => void,
   maxBytes: number,
 ): Promise<StreamedLines> {
   const url = new URL(pathAndQuery.replace(/^\//, ""), withTrailingSlash(options.baseUrl));
@@ -213,7 +213,7 @@ export async function githubStreamLines(
       // A line that never ends is cut at a bound, so a binary blob cannot grow `pending` without limit.
       if (discarding) pending = "";
       else if (pending.length > 65_536) {
-        onLine(pending.slice(0, 65_536));
+        onLine(pending.slice(0, 65_536), true);
         pending = "";
         discarding = true;
       }

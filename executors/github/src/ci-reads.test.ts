@@ -218,6 +218,9 @@ describe("graphloom.github/get-job-log", () => {
           "GITHUB_TOKEN: ***",
           "FOO_PASSWORD=hunter2",
           "HOME=/home/runner",
+          "npm_config__auth=dXNlcjpwYXNz",
+          "_AUTH=zzzzzzzz",
+          "x-session-id: abc123xyz",
           "-----BEGIN RSA PRIVATE KEY-----",
           "MIIEpAIBAAKCAQEA",
           "-----END RSA PRIVATE KEY-----",
@@ -226,19 +229,21 @@ describe("graphloom.github/get-job-log", () => {
       },
     });
     const text = github(await run(server, "get-job-log", { ...repo, jobId: 9 })).text as string;
-    for (const leaked of [secret, "abcdefghijklmnop", "hunter2", "AKIAABCDEFGHIJKLMNOP", "/home/runner", "MIIEpAIBAAKCAQEA"]) expect(text, leaked).not.toContain(leaked);
+    for (const leaked of [secret, "abcdefghijklmnop", "hunter2", "AKIAABCDEFGHIJKLMNOP", "/home/runner", "MIIEpAIBAAKCAQEA", "dXNlcjpwYXNz", "zzzzzzzz", "abc123xyz"]) expect(text, leaked).not.toContain(leaked);
     expect(text).toContain("plain line stays");
     expect(text).toContain("https://[scrubbed]@github.com/acme/app.git");
-    expect(text.match(/\[scrubbed\]/g)!.length).toBeGreaterThanOrEqual(8);
+    expect(text.match(/\[scrubbed\]/g)!.length).toBeGreaterThanOrEqual(11);
   });
 
   it("drops the rest of a line cut at the bound instead of passing it on as a line of its own", async () => {
-    const long = `CUSTOM_SECRET=${"a".repeat(70_000)}CONTINUATION-LEAK${"b".repeat(100)}`;
+    const long = `CUSTOM_SECRET=${"a".repeat(300_000)}CONTINUATION-LEAK${"b".repeat(100)}`;
     const server = await fake({ logs: { 13: `${long}\nafter\n` } });
     const g = github(await run(server, "get-job-log", { ...repo, jobId: 13 }));
     expect(g.text).not.toContain("CONTINUATION-LEAK");
     expect(g.text).not.toContain("aaaa");
-    expect(g.text.split("\n")).toEqual(["[scrubbed]", "after"]);
+    expect(g.text.split("\n")).toEqual(["[scrubbed][line cut]", "after"]);
+    expect(g).toMatchObject({ linesCut: 1, truncated: true });
+    expect(g.totalBytes).toBeGreaterThan(65_536);
   });
 
   it("answers an expired log as a result, and a job with no log as a failure", async () => {
@@ -326,6 +331,13 @@ describe("the log collector and scrubber", () => {
     expect(v.windows).toHaveLength(2);
     expect(v.windows.map((w) => w.text.includes("##[error]"))).toEqual([true, true]);
     expect(v.markersWithoutWindow).toBe(0);
+  });
+
+  it("reports a long line cut at the line bound: not a whole, untruncated log", () => {
+    const c = new LogCollector({ maxBytes: 4096, errorWindows: 1, beforeLines: 1, afterLines: 1 });
+    c.push("w".repeat(10_000));
+    const v = c.finish();
+    expect(v).toMatchObject({ whole: true, linesCut: 1, totalBytes: 10_001 });
   });
 
   it("keeps timestamps, scrubs a multi-line key block, and leaves ordinary Go output alone", () => {

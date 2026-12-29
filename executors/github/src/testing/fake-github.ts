@@ -613,7 +613,10 @@ export async function startFakeGitHub(
       res.statusCode = log === undefined || log === "expired" ? 404 : 200;
       res.setHeader("content-type", "text/plain");
       const text = log === undefined || log === "expired" ? "" : log;
-      for (let i = 0; i < text.length; i += 65_536) res.write(text.slice(i, i + 65_536));
+      for (let i = 0; i < text.length; i += 65_536) {
+        if (i > 0) await new Promise((r) => setTimeout(r, 10));
+        res.write(text.slice(i, i + 65_536));
+      }
       res.end();
       return;
     }

@@ -35,9 +35,9 @@ const TOKEN_SHAPES: RegExp[] = [
   /\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/g,
 ];
 const AUTHORIZATION = /\bAuthorization\s*[:=].*$/i;
-const SECRET_KEY = /\b[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY)[A-Za-z0-9_]*\s*[:=]\s*\S.*$/i;
+const SECRET_KEY = /\b[A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|SESSION)[A-Za-z0-9_.-]*\s*[:=]\s*\S.*$/i;
 /** An environment dump line: `NAME=value` from `env`, `printenv` or a `set -x` trace of an assignment. */
-const ENV_LINE = /^\s*(?:\++ )?(?:export )?[A-Z][A-Z0-9_]{2,}=\S/;
+const ENV_LINE = /^\s*(?:\++ )?(?:export )?[A-Z_][A-Z0-9_]*=\S/;
 const KEY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 const KEY_END = /-----END [A-Z ]*PRIVATE KEY-----/;
 
@@ -90,6 +90,8 @@ export interface LogSegment {
 export interface LogView {
   totalBytes: number;
   totalLines: number;
+  /** Lines cut to the line bound or at the stream's: every line is here, but not every character, and the read is `truncated`. */
+  linesCut: number;
   /** The whole log is returned in `text`; `head`, `tail` and `windows` are then empty. */
   whole: boolean;
   text?: string;
@@ -125,6 +127,8 @@ export class LogCollector {
   private readonly windowBytes: number;
   private n = 0;
   private total = 0;
+  private retained = 0;
+  private linesCut = 0;
   private all: Line[] | undefined = [];
   private readonly head: Line[] = [];
   private headUsed = 0;
@@ -144,16 +148,21 @@ export class LogCollector {
     this.windowBytes = Math.floor(limits.maxBytes / 2 / Math.max(1, limits.errorWindows));
   }
 
-  push(raw: string): void {
+  /** `cut`: the stream already cut this line at its own bound. */
+  push(raw: string, cut = false): void {
     let text = this.scrubber.scrub(raw);
-    if (text.length > MAX_LINE_CHARS) text = `${text.slice(0, MAX_LINE_CHARS)}[line cut]`;
+    this.total += bytes(raw);
+    if (cut || text.length > MAX_LINE_CHARS) {
+      this.linesCut += 1;
+      text = `${text.slice(0, MAX_LINE_CHARS)}[line cut]`;
+    }
     this.n += 1;
     const line: Line = { n: this.n, text };
     const size = bytes(text);
-    this.total += size;
+    this.retained += size;
 
     if (this.all !== undefined) {
-      if (this.total > this.limits.maxBytes) this.all = undefined;
+      if (this.retained > this.limits.maxBytes) this.all = undefined;
       else this.all.push(line);
     }
     if (this.headOpen) {
@@ -221,7 +230,7 @@ export class LogCollector {
     if (this.open !== undefined) this.close();
     const join = (lines: Line[]): string => lines.map((l) => l.text).join("\n");
     if (this.all !== undefined) {
-      return { totalBytes: this.total, totalLines: this.n, whole: true, text: join(this.all), head: null, tail: null, windows: [], markers: this.markers, markersWithoutWindow: 0 };
+      return { totalBytes: this.total, totalLines: this.n, linesCut: this.linesCut, whole: true, text: join(this.all), head: null, tail: null, windows: [], markers: this.markers, markersWithoutWindow: 0 };
     }
     const headEnd = this.head.at(-1)?.n ?? 0;
     const tailStart = this.tail[0]?.n ?? this.n + 1;
@@ -237,6 +246,7 @@ export class LogCollector {
     return {
       totalBytes: this.total,
       totalLines: this.n,
+      linesCut: this.linesCut,
       whole: false,
       head: segment(this.head),
       tail: segment(this.tail.filter((l) => l.n > headEnd)),
