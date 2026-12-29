@@ -20,8 +20,13 @@ import {
   type ValidationResult,
 } from "@graphloom/sdk";
 import {
+  ANALYZE_STAGE,
+  ANALYZED_OUTCOME,
   CLUSTER_STAGE,
+  CODING_AGENT,
   COMMAND,
+  REQUIREMENT_ROOT_CAUSE,
+  ROOT_CAUSE_CONTRACT,
   EXTRACT_STAGE,
   GRAPH_ID,
   GRAPH_VERSION,
@@ -39,22 +44,24 @@ import {
   STAGE_ORDER,
   SUMMARIZE_STAGE,
 } from "./constants.js";
+import { MAX_CANDIDATES_TRIED, agentJobId, agentServed, analysisLines, analysisOf, analysisOutcomeIsAnalyzed, citeCommand, finishedAnalyses, givenFor, ROOT_CAUSE_SCHEMA, type AnalysisView } from "./analyze.js";
 import { commandRuns, isObject } from "./evidence.js";
 import { extractState } from "./extraction.js";
-import { ledgerReadCommand, ledgerWriteCommand, recordCommand } from "./ledger.js";
+import { claimCommand, ledgerReadCommand, ledgerWriteCommand, recordCommand } from "./ledger.js";
 import { loopCandidates } from "./loop.js";
 import { ProfileError, parseProfile, type Profile } from "./profile.js";
 import { listings, scanState, type PlannedRead } from "./scan.js";
 import { histEntries, loadClustered, loadExtracted, loadScan, loadTask, ledgerEntries, recordedSummary, type Scanned, type Task } from "./run-data.js";
 import { resultText } from "./summary.js";
 import { pageStatus, planPage } from "./page.js";
-import { clustersRecordedValidator, excerptsRecordedValidator, summaryRecordedValidator, windowListedValidator } from "./validators.js";
+import { clustersRecordedValidator, excerptsRecordedValidator, rootCauseEvidencedValidator, summaryRecordedValidator, windowListedValidator } from "./validators.js";
 
 const stages: GraphDefinition["stages"] = [
   { id: SCAN_STAGE, name: "Scan", requirementIds: [REQUIREMENT_WINDOW] },
   { id: EXTRACT_STAGE, name: "Extract", requirementIds: [REQUIREMENT_EXCERPTS] },
   { id: CLUSTER_STAGE, name: "Cluster", requirementIds: [REQUIREMENT_CLUSTERS] },
   { id: SUMMARIZE_STAGE, name: "Summarize", requirementIds: [REQUIREMENT_SUMMARY] },
+  { id: ANALYZE_STAGE, name: "Analyze", requirementIds: [REQUIREMENT_ROOT_CAUSE] },
 ];
 
 const REQUIREMENTS: GraphDefinition["requirements"] = [
@@ -79,12 +86,20 @@ const REQUIREMENTS: GraphDefinition["requirements"] = [
     statement: "The summary recorded as the run's result is the one recomputed from the evidence, within its byte bound, the ledger now holds the window's failed jobs, and the graph made no GitHub write of any kind.",
     evidenceSchema: "ci-summary-v1",
   },
+  {
+    id: REQUIREMENT_ROOT_CAUSE,
+    statement: "Every cluster claimed for analysis has its analysis recorded: the agent's ci-root-cause-v1 answer (or the failure it returned) with each claim's citations held against the excerpts the agent was given and the repository's lines at the base head; an answer whose citations do not hold is not established.",
+    evidenceSchema: ROOT_CAUSE_CONTRACT,
+  },
 ];
 
 /** The jobs the longest run needs: the ledger read, the listings, the job reads (one per attempt read, at most `maxRuns`), the log reads, the two commands of Summarize, with room for retries. */
+/** How many days of cluster history the ledger read reaches: the retention, or the analysis horizon when Analyze is on. */
+export const historyDays = (profile: Profile): number => (profile.analyze.enabled ? Math.min(profile.ledger.retainDays, profile.analyze.horizonDays) : profile.ledger.retainDays);
+
 export function jobsBudget(profile: Profile, w = { startMs: 0, endMs: 0, key: "", name: "", start: "", end: "" }): number {
   const reads = listings(profile, w).length + profile.scan.maxRuns + profile.scan.maxJobs + 4;
-  return Math.ceil(reads * 1.25) + 8;
+  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun : 0);
 }
 
 function definitionFor(profile: Profile): GraphDefinition {
@@ -92,24 +107,28 @@ function definitionFor(profile: Profile): GraphDefinition {
     graphId: GRAPH_ID,
     version: GRAPH_VERSION,
     privateStateSchema: PRIVATE_STATE_SCHEMA,
+    // The contract exists when the profile turns Analyze on (the agent job names it); a deterministic profile declares none.
+    resultContracts: profile.analyze.enabled ? [{ name: ROOT_CAUSE_CONTRACT, schema: JSON.parse(ROOT_CAUSE_SCHEMA) as Record<string, unknown>, evidenceKind: "other" }] : [],
     stages: stages.map((s) => ({ ...s, requirementIds: [...s.requirementIds] })),
     // scan -> extract -> cluster -> summarize. A window with no failure ends at Scan, so Scan is a terminal node too (docs/design-ci-failure-graph.md §3.1).
     edges: [
       { from: SCAN_STAGE, to: EXTRACT_STAGE },
       { from: EXTRACT_STAGE, to: CLUSTER_STAGE },
       { from: CLUSTER_STAGE, to: SUMMARIZE_STAGE },
+      { from: SUMMARIZE_STAGE, to: ANALYZE_STAGE },
     ],
     start: SCAN_STAGE,
-    terminal: [SCAN_STAGE, SUMMARIZE_STAGE],
+    terminal: [SCAN_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE],
     requirements: REQUIREMENTS.map((r) => ({ ...r })),
     defaultValidators: [
       { requirementId: REQUIREMENT_WINDOW, validatorId: "window-listed", version: "1" },
       { requirementId: REQUIREMENT_EXCERPTS, validatorId: "excerpts-recorded", version: "1" },
       { requirementId: REQUIREMENT_CLUSTERS, validatorId: "clusters-recorded", version: "1" },
       { requirementId: REQUIREMENT_SUMMARY, validatorId: "summary-recorded", version: "1" },
+      { requirementId: REQUIREMENT_ROOT_CAUSE, validatorId: "root-cause-evidenced", version: "1" },
     ],
-    // No agent job exists, so the allowance is the smallest legal declaration; the jobs budget is sized from the profile's bounds.
-    defaultBudgets: { agentInvocations: 2, recoveryReserve: 1, jobs: jobsBudget(profile) },
+    // Only Analyze (profile `analyze.enabled`) runs an agent: one invocation per cluster it analyses; the smallest legal declaration otherwise.
+    defaultBudgets: { agentInvocations: profile.analyze.enabled ? 2 + profile.analyze.maxPerRun : 2, recoveryReserve: 1, jobs: jobsBudget(profile) },
   };
 }
 
@@ -135,6 +154,8 @@ function check(view: RunView, requirementId: string): ValidationResult {
       return excerptsRecordedValidator.evaluate(input) as ValidationResult;
     case REQUIREMENT_CLUSTERS:
       return clustersRecordedValidator.evaluate(input) as ValidationResult;
+    case REQUIREMENT_ROOT_CAUSE:
+      return rootCauseEvidencedValidator.evaluate(input) as ValidationResult;
     default:
       return summaryRecordedValidator.evaluate(input) as ValidationResult;
   }
@@ -184,10 +205,58 @@ export function advanceScanGraph(view: RunView): GraphDecision {
   if (!accepted(view, SUMMARIZE_STAGE)) return advanceSummarize(view);
   const extracted = loadExtracted(scanned.value, view.evidence);
   if (!extracted.ok) return supervise({ reason: `the run is accepted but its evidence does not complete the extraction: ${extracted.reason}`, evidenceRefs: refs(view) }, "escalate an extraction that no longer holds");
-  const summary = loadClustered(extracted.value).summary;
+  const clustered = loadClustered(extracted.value);
+  const summary = clustered.summary;
   const published = pageStatus(view.evidence, task.value.window);
   const text = resultText(summary, published.state === "published" ? published.url : null);
-  return stop({ reason: "complete", blocker: text, outcome: SCANNED_OUTCOME, nothingToDeliver: true }, text);
+  // Analyze (profile `analyze.enabled`): for the clusters that qualify and are not claimed. None: the run ends scanned, as before.
+  const analysis = analysisOf(clustered, view.evidence, (r) => isStaleFailure(r, view));
+  if (analysis.candidates.length === 0) return stop({ reason: "complete", blocker: text, outcome: SCANNED_OUTCOME, nothingToDeliver: true }, text);
+  if (!agentServed(view.executors)) {
+    const skipped = `${text}. Analysis skipped: ${analysis.candidates.length} cluster(s) qualify but the runner does not serve ${CODING_AGENT.id}`.slice(0, 1_900);
+    return stop({ reason: "complete", blocker: skipped, outcome: SCANNED_OUTCOME, nothingToDeliver: true }, skipped);
+  }
+  if (!accepted(view, ANALYZE_STAGE)) return advanceAnalyze(view, clustered, analysis);
+  const done = finishedAnalyses(analysis) ?? [];
+  const lines = analysisLines(done);
+  const analysed = analysisOutcomeIsAnalyzed(done);
+  const full = `${text}. Analysis: ${lines.join(" | ")}`.slice(0, 1_900);
+  return stop({ reason: "complete", blocker: full, outcome: analysed ? ANALYZED_OUTCOME : SCANNED_OUTCOME, nothingToDeliver: true }, full);
+}
+
+/** Analyze: the claim, the agent, the check of its citations, one candidate at a time; then the node's requirement. */
+function advanceAnalyze(view: RunView, clustered: ReturnType<typeof loadClustered>, analysis: AnalysisView): GraphDecision {
+  const state = analysis.states.at(-1);
+  if (state === undefined || state.kind === "done") return settle(view, ANALYZE_STAGE, REQUIREMENT_ROOT_CAUSE);
+  if (state.kind === "problem") return supervise({ reason: state.problem, evidenceRefs: refs(view) }, "escalate an analysis step that failed");
+  const profile = clustered.profile;
+  const fp = state.candidate.cluster.fingerprint;
+  if (state.kind === "claim") {
+    return commandJob(view, ANALYZE_STAGE, `Claim cluster ${fp} for an analysis (at most ${profile.analyze.maxPerDay} a day, once in ${profile.analyze.cooldownDays} days)`, claimCommand(clustered.window, fp, profile.analyze.maxPerDay, profile.analyze.cooldownDays, profile.ledger.retainDays));
+  }
+  if (state.kind === "cite") return commandJob(view, ANALYZE_STAGE, `Check ${state.specs.length} repository citation(s) of the analysis of ${fp} against the base head`, citeCommand(fp, state.specs));
+  if (view.budgets.jobs <= 0 || view.budgets.agentInvocations <= 0) return stop({ reason: "budgets exhausted", blocker: "no job or agent invocation left for the analysis", retryable: false }, "cannot analyse: budgets");
+  const given = givenFor(profile, clustered.window, state.candidate, clustered.clusters, clustered.excerpts, clustered.ledger);
+  // Claude Code and Codex take `model` and `effort`; Pi takes `modelId` and has no effort.
+  const { model, effort, harness } = profile.analyze;
+  const harnessOptions = harness === "pi" ? (model !== null ? { modelId: model } : undefined) : model !== null || effort !== null ? { ...(model !== null ? { model } : {}), ...(effort !== null ? { effort } : {}) } : undefined;
+  const job: JobSpec = {
+    jobId: agentJobId(fp),
+    stageId: ANALYZE_STAGE,
+    kind: "agent",
+    purpose: "diagnostic",
+    readOnly: true,
+    instruction: `Find the root cause of the recurring CI failure ${fp}`,
+    resultSchema: ROOT_CAUSE_CONTRACT,
+    executor: CODING_AGENT,
+    input: { assignment: given.assignment, harness: profile.analyze.harness, ...(harnessOptions !== undefined ? { harnessOptions } : {}) },
+    // The agent reads the repository and the CI text it was given; no GitHub token, home hidden.
+    confinement: { kind: "bwrap", network: true, mask: [], binds: [] },
+    // A definite failure comes back as the analysis's result (recorded, never a stop).
+    onFailure: "return",
+    ...(profile.analyze.timeoutMs !== null ? { timeoutMs: profile.analyze.timeoutMs } : {}),
+  };
+  return dispatch(job, `analyse the root cause of cluster ${fp}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -199,7 +268,7 @@ function advanceScan(view: RunView, task: Task): GraphDecision {
     case "problem":
       return supervise({ reason: `the scan evidence does not fit the node: ${state.problem}`, evidenceRefs: refs(view) }, "escalate unexpected scan evidence");
     case "ledger":
-      return commandJob(view, SCAN_STAGE, "Read the ledger: the failed jobs of this window a scan already read", ledgerReadCommand(task.window, task.profile.scan.createdMarginHours, task.profile.ledger.retainDays));
+      return commandJob(view, SCAN_STAGE, "Read the ledger: the failed jobs of this window a scan already read", ledgerReadCommand(task.window, task.profile.scan.createdMarginHours, historyDays(task.profile), task.profile.analyze.cooldownDays));
     case "reads":
       return sendReads(view, SCAN_STAGE, state.reads);
     default:
@@ -293,11 +362,12 @@ function lastFailure(view: RunView): { record: EvidenceRecord; stageId: string; 
   for (let i = view.evidence.length - 1; i >= 0; i -= 1) {
     const record = view.evidence[i]!;
     const failure = executorFailureOf(record);
-    if (failure !== undefined && failure.stageId === SUMMARIZE_STAGE && isObject(isObject(record.payload) ? record.payload["producer"] : undefined) && ((record.payload as Record<string, Record<string, unknown>>)["producer"]!["executorId"] === PUBLISH_REPORT.id)) continue;
-  if (failure !== undefined && (STAGE_ORDER as readonly string[]).includes(failure.stageId ?? "")) {
+    const producer = isObject(record.payload) ? record.payload["producer"] : undefined;
+    // The page's publication and the analysis agent are optional work whose failure is a recorded result, never a stop.
+    if (failure !== undefined && isObject(producer) && (producer["executorId"] === PUBLISH_REPORT.id || producer["executorId"] === CODING_AGENT.id)) continue;
+    if (failure !== undefined && (STAGE_ORDER as readonly string[]).includes(failure.stageId ?? "")) {
       return isStaleFailure(record, view) ? undefined : { record, stageId: failure.stageId!, summary: failure.summary };
     }
-    const producer = isObject(record.payload) ? record.payload["producer"] : undefined;
     if (isObject(producer) && (STAGE_ORDER as readonly string[]).includes(String(producer["stageId"]))) return undefined;
   }
   return undefined;

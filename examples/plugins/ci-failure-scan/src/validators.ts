@@ -6,6 +6,7 @@ import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } fro
 import { COMMAND, MAX_SUMMARY_BYTES, PUBLISH_REPORT, READ_EXECUTORS } from "./constants.js";
 import { commandRuns, isObject } from "./evidence.js";
 import { scrubText } from "./scrub.js";
+import { analysisLines, analysisOf, finishedAnalyses } from "./analyze.js";
 import { excerptKey } from "./cluster.js";
 import { summaryBytes, headlineOf } from "./summary.js";
 import { asRecorded, firstDifference, loadAll, loadClustered, loadExtracted, loadScan, loadTask, recordedSummary } from "./run-data.js";
@@ -104,6 +105,31 @@ export const summaryRecordedValidator: Validator = {
   },
 };
 
+/**
+ * `root-cause-evidenced`: the analyses recomputed from the evidence: every candidate the claim command took has the agent's answer
+ * (or the failure it returned), its repository citations were checked, and a verdict of `established` means every claim's citations
+ * hold (the excerpt quotes are in what the agent was given, the repository lines say what is quoted). At most `analyze.maxPerRun`
+ * clusters were analysed and the graph made no GitHub write.
+ */
+export const rootCauseEvidencedValidator: Validator = {
+  evaluate(input: ValidationInput): ValidationResult {
+    const loaded = loadAll(input.config, input.request, input.evidence);
+    if (!loaded.ok) return { status: loaded.status, reason: loaded.reason };
+    const foreign = foreignExecutor(input.evidence);
+    if (foreign !== undefined) return { status: "failed", reason: `${foreign} ran: this graph only reads GitHub`, evidenceRefs: refer(input) };
+    const view = analysisOf(loaded.value, input.evidence, () => false);
+    if (view.candidates.length === 0) return { status: "failed", reason: "no cluster qualifies for analysis, yet Analyze ran", evidenceRefs: refer(input) };
+    const last = view.states.at(-1);
+    if (last !== undefined && last.kind === "problem") return { status: "failed", reason: last.problem, evidenceRefs: refer(input) };
+    const done = finishedAnalyses(view);
+    if (done === undefined) return { status: "inconclusive", reason: `the analysis of ${last!.candidate.cluster.fingerprint} is not finished (${last!.kind})` };
+    const taken = done.filter((a) => a.status !== "refused").length;
+    if (taken > loaded.value.profile.analyze.maxPerRun) return { status: "failed", reason: `${taken} clusters were analysed, over analyze.maxPerRun ${loaded.value.profile.analyze.maxPerRun}`, evidenceRefs: refer(input) };
+    for (const a of done) if (a.status === "analyzed" && a.verdict === "established" && (a.problems?.length ?? 0) > 0) return { status: "failed", reason: `${a.fingerprint} is established with open problems`, evidenceRefs: refer(input) };
+    return { status: "passed", reason: analysisLines(done).join(" | ").slice(0, 400), evidenceRefs: refer(input) };
+  },
+};
+
 export function validatorById(id: string): Validator | undefined {
   switch (id) {
     case "window-listed":
@@ -114,6 +140,8 @@ export function validatorById(id: string): Validator | undefined {
       return clustersRecordedValidator;
     case "summary-recorded":
       return summaryRecordedValidator;
+    case "root-cause-evidenced":
+      return rootCauseEvidencedValidator;
     default:
       return undefined;
   }

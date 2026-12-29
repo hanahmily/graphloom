@@ -8,7 +8,7 @@
  * through it.
  */
 import type { EvidenceRecord, GraphDecision, JobSpec, Receipt, RunView } from "@graphloom/sdk";
-import { COMMAND } from "./constants.js";
+import { CODING_AGENT, COMMAND } from "./constants.js";
 import { advanceScanGraph, createGraph } from "./graph.js";
 import { loadAll } from "./run-data.js";
 import { answer, commandEvidence, readEvidence, REQUEST, type World } from "./samples.js";
@@ -36,6 +36,10 @@ export interface SimulateOptions {
   evidence?: EvidenceRecord[];
   receipts?: Receipt[];
   executors?: RunView["executors"];
+  /** What the analysis agent answers for a job (its output), or `{ fail }` for a failure it returns; by default `unknown` confidence. */
+  agent?: (job: JobSpec) => { output: unknown } | { fail: string };
+  /** The repository at the base head the citation check reads: file path to its lines. */
+  repo?: Record<string, string[]>;
   jobs?: number;
   maxSteps?: number;
   capture?: RunView[];
@@ -77,6 +81,15 @@ export function simulate(options: SimulateOptions): Simulated {
     jobsLeft -= 1;
     const given = options.override?.(job, index);
     const ref = `e${evidence.length + 1}`;
+    if (job.kind === "agent") {
+      calls.push(job.executor?.id ?? "agent");
+      const answered = options.agent?.(job) ?? { output: { fingerprint: String(job.jobId).replace(/^analyze-/, ""), merges: [], rootCause: "unknown", claims: [], proposedChange: "", confidence: "unknown" } };
+      const origin = { by: "graph" as const, ...(job.jobId !== undefined ? { dispatchKey: job.jobId } : {}) };
+      const producer = { stageId: job.stageId, purpose: job.purpose, executorId: CODING_AGENT.id };
+      if ("fail" in answered) evidence.push({ ref, kind: "other", generation: 1, origin, payload: { executorFailure: { operationId: `op-${index}`, stageId: job.stageId, attempt: 1, status: "failed", summary: answered.fail }, producer } } as EvidenceRecord);
+      else evidence.push({ ref, kind: "other", generation: 1, origin, resultSchema: job.resultSchema, payload: { codingAgent: { status: "completed", output: answered.output }, producer } } as EvidenceRecord);
+      return;
+    }
     if (job.executor !== undefined) {
       const id = job.executor.id;
       calls.push(id);
@@ -96,7 +109,17 @@ export function simulate(options: SimulateOptions): Simulated {
       return;
     }
     if (command.id === COMMAND.ledgerRead) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: options.world.ledger ?? "ledger absent\nend\n", argv: command.argv }));
-    else if (command.id === COMMAND.summaryRecord) {
+    else if (command.id.startsWith("claim-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `claimed ${"d".repeat(40)}\n`, argv: command.argv }));
+    else if (command.id.startsWith("cite-")) {
+      const lines = command.argv.slice(4).map((spec) => {
+        const at = spec.lastIndexOf(":");
+        const file = options.repo?.[spec.slice(0, at)];
+        if (file === undefined) return `cite ${spec} nofile`;
+        const text = file[Number(spec.slice(at + 1)) - 1];
+        return text === undefined || text === "" ? `cite ${spec} noline` : `cite ${spec} ok ${text}`;
+      });
+      evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `${lines.join("\n")}\n`, argv: command.argv }));
+    } else if (command.id === COMMAND.summaryRecord) {
       const loaded = loadAll(options.config, request, evidence);
       if (!loaded.ok) throw new Error(`the summary was asked for before the evidence allows it: ${loaded.reason}`);
       summary = JSON.parse(JSON.stringify(loaded.value.summary)) as unknown;

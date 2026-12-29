@@ -37,7 +37,9 @@ Read the repository's `.github/workflows` once and list the workflows to watch.
 
 `report` (0.2.0, off): `publish` (default false), `repo` (`owner/name` of the pages repository, required when publishing), `branch`, `keep` (1..10, default 10), `pagesBaseUrl` (https). When on and the runner grants `graphloom.github/publish-report` (`github.reportTokenEnv`), Summarize publishes the day's page `ci/<owner>/<repo>/<yyyy-mm-dd>/index.html` after the summary and before the ledger write; the link ends the run's result. A failed publication is tried twice and is never a stop. Each cluster carries its recurrence (windows, failures and runs of the same fingerprint in the retained windows before this one, from the ledger's `hist/` tree).
 
-The later phases' sections (`analyze`, `covered`, `fix`, `deliver`) are accepted only in their off state.
+`analyze` (0.3.0, off): `enabled` (default false), `minFailures` 3, `minRuns` 2, `horizonDays` 14 (not above `ledger.retainDays`; it is also how far back the history read reaches when Analyze is on), `maxPerRun` 1, `maxPerDay` 3, `flaky` true, `cooldownDays` 7 (a cluster analysed within it is claimed and not analysed again), `harness` (`claude-code`, `codex` or `pi`), `model`, `effort`, `timeoutMs`. After Summarize, for each repository-owned, consistent or flaky, non-infra cluster with `minFailures` failed jobs in `minRuns` runs over the horizon and no claim, the graph claims it in the ledger (`claims/<day>/<fingerprint>`, compare-and-swap, with the day's cap), runs one read-only agent job (`ci-root-cause-v1`) in the run's checkout, and checks every citation: an excerpt quote against what the agent was given, a repository `path:line` and quote against `git show HEAD:<path>`. The run then ends `analyzed` with each cause as established, likely, unknown or unverified (it said more than its citations hold). It needs the runner to serve `graphloom.coding-agent/run` (without it the run says Analyze was skipped); an agent failure is the analysis's result, never a stop.
+
+The later phases' sections (`covered`, `fix`, `deliver`) are accepted only in their off state.
 
 ## The loop
 
