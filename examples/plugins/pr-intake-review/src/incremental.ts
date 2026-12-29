@@ -12,7 +12,7 @@ import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
 import type { FinalAnswer } from "./answers.js";
 import { COMMAND } from "./kit/constants.js";
 import { commandRuns, describeCommand, isObject, reportText, succeeded, type CommandRun } from "./kit/evidence.js";
-import { effectiveConclusion, NECESSITY_ID, necessityCitations, parseNecessityRecord, type Necessity, type NecessityRecord } from "./necessity.js";
+import { effectiveConclusion, NECESSITY_ID, necessityCitations, parseNecessityRecord, supportedFindings, type Necessity, type NecessityRecord } from "./necessity.js";
 import { quoteInPinned, type PinnedText } from "./questions.js";
 import { sha256 } from "./kit/parts.js";
 import type { PriorItem, PriorRegistry } from "./prior.js";
@@ -450,6 +450,7 @@ export function carryNecessity(env: CarryEnv): CarriedNecessity | { why: string 
   if (n === undefined) return { why: "no recorded necessity answer" };
   if (r.decision.action !== "ask-all") return { why: "N1 skipped the other questions" };
   if (effectiveConclusion(r.final) !== "necessary") return { why: "N1 was an issue" };
+  if (supportedFindings(r.final).length > 0) return { why: "N1 had a finding the maintainer ruled on: asked again" };
   if (env.openIds.has(NECESSITY_ID)) return { why: "an earlier open issue: re-checked" };
   if (r.final.check.verdict !== "supported" && r.final.check.verdict !== "partial") return { why: r.final.check.verdict === "unchecked" ? "it was never checked" : "the checker did not support it" };
   if (JSON.stringify(r.principles ?? null) !== env.principles) return { why: "the design principles file differs" };

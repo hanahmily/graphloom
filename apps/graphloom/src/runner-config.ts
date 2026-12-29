@@ -91,7 +91,7 @@ export interface RunnerConfig {
    * docs/design-pr-maintain.md §14.6); likewise withheld without it. `reportTokenEnv` names a fifth variable whose token only the report package gets
    * (`graphloom.github/publish-report`, one commit of review report pages to a Pages repository); likewise withheld without it. A graph asks for a write by name; it never sees any token.
    */
-  github?: { tokenEnv?: string; writeTokenEnv?: string; pushTokenEnv?: string; mergeTokenEnv?: string; approveTokenEnv?: string; reportTokenEnv?: string; baseUrl?: string };
+  github?: { tokenEnv?: string; writeTokenEnv?: string; pushTokenEnv?: string; mergeTokenEnv?: string; approveTokenEnv?: string; closeTokenEnv?: string; reportTokenEnv?: string; baseUrl?: string };
   /**
    * The hub-maintenance executor (a janitor graph that inspects the machine; not yet wired): `allowUnrestricted` lets it run with
    * the user's permissions, `allowWrites` additionally lets it change things (needs `allowUnrestricted`), `timeoutMs` bounds one run.
@@ -274,7 +274,7 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
   }
   if (obj.github !== undefined) {
     const nested = `${source}: github`;
-    const g = settings(obj.github, nested, ["tokenEnv", "writeTokenEnv", "pushTokenEnv", "mergeTokenEnv", "approveTokenEnv", "reportTokenEnv", "baseUrl"]);
+    const g = settings(obj.github, nested, ["tokenEnv", "writeTokenEnv", "pushTokenEnv", "mergeTokenEnv", "approveTokenEnv", "closeTokenEnv", "reportTokenEnv", "baseUrl"]);
     if (g.tokenEnv !== undefined && (typeof g.tokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g.tokenEnv))) {
       throw new Error(`${source}: github.tokenEnv must name an environment variable`);
     }
@@ -290,6 +290,9 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
     if (g.approveTokenEnv !== undefined && (typeof g.approveTokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g.approveTokenEnv))) {
       throw new Error(`${source}: github.approveTokenEnv must name an environment variable`);
     }
+    if (g.closeTokenEnv !== undefined && (typeof g.closeTokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g.closeTokenEnv))) {
+      throw new Error(`${source}: github.closeTokenEnv must name an environment variable`);
+    }
     if (g.reportTokenEnv !== undefined && (typeof g.reportTokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g.reportTokenEnv))) {
       throw new Error(`${source}: github.reportTokenEnv must name an environment variable`);
     }
@@ -299,6 +302,7 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
       ...(g.pushTokenEnv !== undefined ? { pushTokenEnv: g.pushTokenEnv } : {}),
       ...(g.mergeTokenEnv !== undefined ? { mergeTokenEnv: g.mergeTokenEnv } : {}),
       ...(g.approveTokenEnv !== undefined ? { approveTokenEnv: g.approveTokenEnv } : {}),
+      ...(g.closeTokenEnv !== undefined ? { closeTokenEnv: g.closeTokenEnv } : {}),
       ...(g.reportTokenEnv !== undefined ? { reportTokenEnv: g.reportTokenEnv } : {}),
       ...(g.baseUrl !== undefined ? { baseUrl: nonempty(g.baseUrl, `${nested}.baseUrl`) } : {}),
     };

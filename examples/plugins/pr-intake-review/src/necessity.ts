@@ -14,6 +14,11 @@
  * When the profile names a design principles file, part 2 also gives one verdict per applicable
  * principle, and a break the checker supports makes `necessary` `questionable` (design §7.5.1).
  *
+ * Two findings the answerer may add (design §5.6.2), each with its own citations and each judged by the checker on its own:
+ * `rare-edge-case` (the failure the change fixes never or rarely happens on the base) and `over-strict-scope` (the change
+ * tightens the scope or permissions the design chose). A finding the checker supports stops the run for the maintainer's
+ * `pr-validity` decision before anything is asked or posted; the decision is recorded in `decision.validity`.
+ *
  * The result contract is its own (`necessity-v1`); plugin code turns it into
  * an ordinary `Answer` so the citations are verified, the checker judges it and
  * the Q&A holds it like every other answer.
@@ -39,6 +44,9 @@ export const ROUNDS_SKIP_REASON = "rounds: review-only";
 /** What qa.json, review.md and review.html say in place of the Q&A when the operator chose `review-only`. */
 export const ROUNDS_SKIP_NOTE = `Questions and Answers (N1 included) and round 1 were skipped by the operator's choice (${ROUNDS_SKIP_REASON}): none was asked or answered, and the review is round 2 only.`;
 
+/** What review.md says in place of the questions a skip left unasked: the rule's note, or the maintainer's judgment that the pull request is invalid. */
+export const skippedNote = (d: Pick<NecessityDecision, "validity">): string => (d.validity?.verdict === "invalid" ? "Remaining questions skipped: the maintainer judged the pull request invalid (see N1)." : SKIPPED_NOTE);
+
 /** `necessity.json` of a `review-only` run: N1 was not asked, and the decision records the operator's skip. It holds no answer. */
 export const roundsSkipJson = (): string =>
   JSON.stringify({ schema: NECESSITY_JSON_SCHEMA, question: { id: "N1", text: NECESSITY_TEXT }, conclusion: "not asked", decision: { action: "skip", reason: ROUNDS_SKIP_REASON, by: "operator" }, note: ROUNDS_SKIP_NOTE });
@@ -49,6 +57,11 @@ export const CONCLUSIONS = ["necessary", "questionable", "unnecessary", "needs a
 export type Conclusion = (typeof CONCLUSIONS)[number];
 export const CAN_HAPPEN = ["yes", "no", "unclear"] as const;
 export const DESIGN_EFFECTS = ["preserves", "breaks", "unrelated", "not stated"] as const;
+/** The two findings that ask the maintainer whether the pull request is valid (design §5.6.2). */
+export const FINDING_KINDS = ["rare-edge-case", "over-strict-scope"] as const;
+export type FindingKind = (typeof FINDING_KINDS)[number];
+/** The verdicts of the `pr-validity` approval's `verdict` input. */
+export const VALIDITY_VERDICTS = ["valid", "invalid"] as const;
 /** The verdict on one of the project's design principles (design §7.5.1). */
 export const PRINCIPLE_VERDICTS = ["preserves", "breaks", "not-applicable"] as const;
 
@@ -69,7 +82,7 @@ const CITATION = {
 export const NECESSITY_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["conclusion", "rationale", "problem", "reproduction", "design", "principles", "alternatives", "searches"],
+  required: ["conclusion", "rationale", "problem", "reproduction", "design", "principles", "findings", "alternatives", "searches"],
   properties: {
     conclusion: { type: "string", enum: CONCLUSIONS },
     rationale: { type: "string" },
@@ -116,6 +129,16 @@ export const NECESSITY_SCHEMA = {
         properties: { id: { type: "string" }, verdict: { type: "string", enum: PRINCIPLE_VERDICTS }, explanation: { type: "string" }, citations: { type: "array", items: CITATION } },
       },
     },
+    // Zero, one or two entries, each kind at most once (design §5.6.2); empty unless the evidence is in the citations.
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["kind", "claim", "explanation", "evidence", "changed", "principle"],
+        properties: { kind: { type: "string", enum: FINDING_KINDS }, claim: { type: "string" }, explanation: { type: "string" }, evidence: { type: "array", items: CITATION }, changed: { type: "array", items: CITATION }, principle: { type: "string" } },
+      },
+    },
     alternatives: {
       type: "object",
       additionalProperties: false,
@@ -133,6 +156,30 @@ export interface PrincipleVerdict {
   verdict: (typeof PRINCIPLE_VERDICTS)[number];
   explanation: string;
   citations: Cite[];
+}
+
+/**
+ * One finding of N1 (design §5.6.2). `rare-edge-case`: `claim` is the exact trigger condition of the failure the change fixes,
+ * `explanation` why it is unreachable through the base's callers and validated inputs or reachable only outside a documented or
+ * configured envelope, `evidence` the base code that shows it. `over-strict-scope`: `claim` is what the design intended,
+ * `explanation` how the change departs from it, `evidence` the design statement or code comment (a `breaks` verdict on the
+ * principle named in `principle` counts as one) and `changed` the lines that make it stricter.
+ */
+export interface NecessityFinding {
+  kind: FindingKind;
+  claim: string;
+  explanation: string;
+  evidence: Cite[];
+  changed: Cite[];
+  /** The id of a principle this answer judges `breaks`, whose citations stand as the design evidence; empty for none. */
+  principle: string;
+}
+
+/** The checker's judgment of one finding, by its kind. */
+export interface FindingCheck {
+  kind: FindingKind;
+  verdict: "supported" | "partial" | "unsupported";
+  note: string;
 }
 
 /** The checker's judgment of one principle verdict: `supported` holds it, anything else does not. */
@@ -158,6 +205,8 @@ export interface Necessity {
   design: { statements: Cite[]; changed: Cite[]; effect: (typeof DESIGN_EFFECTS)[number]; explanation: string; searches: Search[] };
   /** One verdict per design principle that applies to the change (empty when the project names none, or none applies). */
   principles: PrincipleVerdict[];
+  /** The findings that ask whether the pull request is valid (design §5.6.2); absent in a result recorded before 0.19.0. */
+  findings?: NecessityFinding[];
   alternatives: { exists: boolean; explanation: string; citations: Cite[] };
   searches: Search[];
 }
@@ -169,10 +218,10 @@ export function statusOf(conclusion: Conclusion): Answer["status"] {
   return conclusion === "needs author" ? "needs author" : conclusion === "questionable" ? "partially answered" : "answered";
 }
 
-/** Every citation of the necessity answer, in the order the Q&A shows them: the trace, the design statements, the changed lines, the principles', the alternatives. */
+/** Every citation of the necessity answer, in the order the Q&A shows them: the trace, the design statements, the changed lines, the principles', the findings', the alternatives. */
 export function necessityCitations(n: Necessity): Citation[] {
   const cite = (c: Cite): Citation => ({ path: c.path, tree: c.tree, start: c.start, end: c.end, quote: c.quote });
-  return [...n.problem.trace.map(cite), ...n.design.statements.map(cite), ...n.design.changed.map(cite), ...n.principles.flatMap((p) => p.citations.map(cite)), ...n.alternatives.citations.map(cite)];
+  return [...n.problem.trace.map(cite), ...n.design.statements.map(cite), ...n.design.changed.map(cite), ...n.principles.flatMap((p) => p.citations.map(cite)), ...(n.findings ?? []).flatMap((f) => [...f.evidence.map(cite), ...f.changed.map(cite)]), ...n.alternatives.citations.map(cite)];
 }
 
 /** The necessity result as an ordinary answer: the verifier, the checker and the Q&A treat N1 like any other. */
@@ -236,6 +285,62 @@ function principleProblems(list: readonly PrincipleVerdict[], applicable: readon
   return out;
 }
 
+/**
+ * What a finding cites, as the rules read it: no citation, no finding. A `rare-edge-case` cites base code (callers, bounds,
+ * validation, a documented envelope); an `over-strict-scope` cites the design statement or code comment (or names a principle the
+ * answer judges `breaks`, whose citations stand for it) and the changed lines that make the change stricter.
+ */
+export function findingGaps(f: NecessityFinding, principles: readonly PrincipleVerdict[] = []): string[] {
+  const out: string[] = [];
+  if (f.kind === "rare-edge-case") {
+    if (f.evidence.length === 0) out.push("no base citation (the callers, bounds or validation that keep the trigger from happening, or the documented envelope it lies outside)");
+  } else {
+    const broken = f.principle !== "" ? principles.find((p) => p.id === f.principle && p.verdict === "breaks" && p.citations.length > 0) : undefined;
+    if (f.evidence.length === 0 && broken === undefined) out.push("no citation of the design goal, statement or code comment that states the intended scope or permission (or a principle the answer judges breaks, named in principle)");
+    if (f.changed.length === 0) out.push("no citation of the changed lines that make it stricter");
+  }
+  return out;
+}
+
+/** The deterministic rules of the findings: each kind at most once, text bounded, every citation resolvable and none missing. */
+function findingProblems(list: readonly NecessityFinding[], principles: readonly PrincipleVerdict[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const f of list) {
+    const at = `${NECESSITY_ID} finding ${f.kind}`;
+    if (seen.has(f.kind)) out.push(`${at}: given more than once; give each finding at most once`);
+    seen.add(f.kind);
+    for (const [name, text] of [["claim", f.claim], ["explanation", f.explanation]] as const) {
+      if (text.trim() === "") out.push(`${at}: the ${name} is empty`);
+      if (text.length > MAX_TEXT) out.push(`${at}: the ${name} is ${text.length} characters, more than ${MAX_TEXT}`);
+    }
+    out.push(...citeProblems(f.evidence, `${at} evidence`, f.kind === "rare-edge-case" ? ["base"] : ["base", "head"], MAX_CITES));
+    out.push(...citeProblems(f.changed, `${at} changed lines`, ["head", "base"], MAX_CITES));
+    if (f.kind === "rare-edge-case" && f.principle !== "") out.push(`${at}: principle is for over-strict-scope; leave it empty`);
+    if (f.kind === "over-strict-scope" && f.principle !== "" && !principles.some((p) => p.id === f.principle && p.verdict === "breaks")) out.push(`${at}: principle ${JSON.stringify(f.principle)} is not one this answer judges "breaks"`);
+    for (const gap of findingGaps(f, principles)) out.push(`${at}: ${gap}; cite it or leave the finding out`);
+  }
+  return out;
+}
+
+/**
+ * Drops the findings that lack their citations (no citation, no finding) and the second of a kind given twice, in code: a
+ * correction round for a finding the answerer cannot cite would cost the answers stage a second attempt. Returns the repaired
+ * result and the notes, or the result as is.
+ */
+export function dropUncitedFindings<T extends { findings?: NecessityFinding[]; principles: PrincipleVerdict[] }>(n: T): { value: T; notes: string[] } {
+  const list = n.findings ?? [];
+  const notes: string[] = [];
+  const kept: NecessityFinding[] = [];
+  for (const f of list) {
+    const gaps = findingGaps(f, n.principles);
+    if (gaps.length > 0) notes.push(`the plugin dropped the ${f.kind} finding: ${gaps[0]}`);
+    else if (kept.some((k) => k.kind === f.kind)) notes.push(`the plugin dropped a second ${f.kind} finding`);
+    else kept.push(f);
+  }
+  return notes.length === 0 ? { value: n, notes } : { value: { ...n, findings: kept }, notes };
+}
+
 /** Every deterministic problem with a necessity result (design §7.5); empty when it passes. */
 export function necessityProblems(n: Necessity, pinned: readonly PinnedText[], applicable: readonly { id: string }[] = []): string[] {
   const out: string[] = [];
@@ -263,6 +368,7 @@ export function necessityProblems(n: Necessity, pinned: readonly PinnedText[], a
   if ((d.effect === "preserves" || d.effect === "breaks") && (d.statements.length === 0 || d.changed.length === 0)) out.push(`${at} design: "${d.effect}" cites the design statement and the changed lines it is about`);
   if (d.effect === "not stated" && d.statements.length > 0) out.push(`${at} design: the effect is "not stated" but design statements are cited`);
   out.push(...principleProblems(n.principles, applicable));
+  out.push(...findingProblems(n.findings ?? [], n.principles));
   out.push(...citeProblems(n.alternatives.citations, `${at} alternative`, ["base", "head"], MAX_CITES));
   if (n.alternatives.exists && n.alternatives.citations.length === 0) out.push(`${at}: an existing or simpler way is cited (path:line in the base)`);
   if (p.quotes.length === 0 && (n.conclusion === "necessary" || n.conclusion === "unnecessary")) {
@@ -277,7 +383,19 @@ export function necessityProblems(n: Necessity, pinned: readonly PinnedText[], a
   return out;
 }
 
-type Judged = { necessity?: Pick<Necessity, "conclusion"> & { principles?: readonly PrincipleVerdict[] }; check: { verdict: string; principles?: readonly PrincipleCheck[] } };
+type Judged = { necessity?: Pick<Necessity, "conclusion"> & { principles?: readonly PrincipleVerdict[]; findings?: readonly NecessityFinding[] }; check: { verdict: string; principles?: readonly PrincipleCheck[]; findings?: readonly FindingCheck[] } };
+
+/**
+ * The findings the answerer gives and the checker supports (its judgment of that finding is `supported`): the ones that stop the
+ * run for the maintainer. An unchecked or downgraded answer, and a `partial` or `unsupported` finding, stop nothing: they are
+ * recorded in the report and change nothing (design §5.6.2).
+ */
+export function supportedFindings(a: Judged): FindingKind[] {
+  const given = a.necessity?.findings ?? [];
+  if (given.length === 0 || a.check.verdict === "unchecked" || a.check.verdict === "downgraded" || a.check.verdict === "unsupported") return [];
+  const ok = new Set((a.check.findings ?? []).filter((c) => c.verdict === "supported").map((c) => c.kind));
+  return FINDING_KINDS.filter((k) => ok.has(k) && given.some((f) => f.kind === k));
+}
 
 /** The principles the answerer says the change breaks and the checker supports (its verdict on that principle is `supported`). */
 export function supportedBreaks(a: Judged): string[] {
@@ -299,18 +417,63 @@ export function effectiveConclusion(a: Judged): Conclusion {
   return settled === "necessary" && supportedBreaks(a).length > 0 ? "questionable" : settled;
 }
 
+const findingLabel: Record<FindingKind, { claim: string; explanation: string }> = {
+  "rare-edge-case": { claim: "The condition that triggers the failure the change fixes", explanation: "Why it never or rarely happens" },
+  "over-strict-scope": { claim: "What the design intended", explanation: "How the change departs from it" },
+};
+const spot = (c: Cite): string => `\`${c.path}:${c.start === c.end ? c.start : `${c.start}-${c.end}`}\` (${c.tree})`;
+const oneLineText = (t: string): string => t.replace(/\s+/g, " ").trim();
+
+/**
+ * One finding as the maintainer and the author read it: what it claims, why, and the code it cites. Used by the stop's question,
+ * the report, the round-1 item and the posted review, so they all say the same thing.
+ */
+export function findingText(f: NecessityFinding): string {
+  const l = findingLabel[f.kind];
+  const evidence = f.evidence.length > 0 ? ` Evidence: ${f.evidence.map(spot).join(", ")}.` : "";
+  const changed = f.changed.length > 0 ? ` Changed lines: ${f.changed.map(spot).join(", ")}.` : "";
+  return `${f.kind}. ${l.claim}: ${oneLineText(f.claim)} ${l.explanation}: ${oneLineText(f.explanation)}${evidence}${changed}`;
+}
+
+/** The supported findings of a checked N1 answer, in text (see `findingText`); empty when none is supported. */
+export function supportedFindingTexts(a: Judged): string[] {
+  const kinds = new Set<string>(supportedFindings(a));
+  return (a.necessity?.findings ?? []).filter((f) => kinds.has(f.kind)).map(findingText);
+}
+
 /** The sentence that names the principles a supported break rests on, or empty. */
 export function brokenNote(a: Judged): string {
   const ids = supportedBreaks(a);
   return ids.length === 0 ? "" : `Design principle${ids.length > 1 ? "s" : ""} broken (${a.check.verdict === "unchecked" ? "as the answerer says; unchecked" : "the checker supports it"}): ${ids.join(", ")}.`;
 }
 
-export type NecessityDecision =
-  | { action: "skip"; reason: string }
-  | { action: "ask-all"; reason: string; override?: true };
+/**
+ * The maintainer's answer to the `pr-validity` approval (design §5.6.2), recorded in the decision once N1 has a supported finding:
+ * `invalid` skips the other questions and ends the run in the closing of the pull request, `valid` goes on as the rule would.
+ */
+export interface ValidityDecision {
+  verdict: (typeof VALIDITY_VERDICTS)[number];
+  reason: string;
+  operator: string;
+  /** The supported findings the decision answers. */
+  findings: FindingKind[];
+}
 
-/** What N1's checked answer decides: a confirmed `unnecessary` skips the other questions, unless the operator asked for every question. A principle break never skips. */
-export function necessityDecision(a: Judged, askAll: boolean): NecessityDecision {
+export type NecessityDecision =
+  | { action: "skip"; reason: string; validity?: ValidityDecision }
+  | { action: "ask-all"; reason: string; override?: true; validity?: ValidityDecision };
+
+/**
+ * What N1's checked answer decides: a confirmed `unnecessary` skips the other questions, unless the operator asked for every
+ * question; a pull request the maintainer judged invalid (`validity`) skips them too; a principle break never skips.
+ */
+export function necessityDecision(a: Judged, askAll: boolean, validity?: ValidityDecision): NecessityDecision {
+  if (validity?.verdict === "invalid") return { action: "skip", reason: `the maintainer judged the pull request invalid (pr-validity): ${validity.reason}`, validity };
+  const base = ruleDecision(a, askAll);
+  return validity !== undefined ? { ...base, reason: `${base.reason}; the maintainer judged the pull request valid (pr-validity)`, validity } : base;
+}
+
+function ruleDecision(a: Judged, askAll: boolean): NecessityDecision {
   const conclusion = effectiveConclusion(a);
   if (conclusion === "unnecessary" && a.check.verdict === "supported") {
     if (askAll) return { action: "ask-all", reason: "N1 concluded unnecessary and the checker supports it; the operator asked for every question anyway", override: true };
@@ -336,7 +499,7 @@ export interface NecessityRecord {
 
 /** `necessity.json` (`pr-necessity-v1`). */
 export function necessityJson(r: NecessityRecord): string {
-  return JSON.stringify({ schema: NECESSITY_JSON_SCHEMA, question: { id: NECESSITY_ID, text: NECESSITY_TEXT }, conclusion: effectiveConclusion(r.final), ...(r.carried !== undefined ? { carried: r.carried } : {}), ...(brokenNote(r.final) !== "" ? { conclusionNote: brokenNote(r.final) } : {}), decision: r.decision, ...(r.principles !== undefined ? { principles: { ...r.principles, verdicts: r.final.necessity?.principles ?? [], checks: r.final.check.principles ?? [], broken: supportedBreaks(r.final) } } : {}), answer: r.final });
+  return JSON.stringify({ schema: NECESSITY_JSON_SCHEMA, question: { id: NECESSITY_ID, text: NECESSITY_TEXT }, conclusion: effectiveConclusion(r.final), ...(r.carried !== undefined ? { carried: r.carried } : {}), ...(brokenNote(r.final) !== "" ? { conclusionNote: brokenNote(r.final) } : {}), ...(supportedFindings(r.final).length > 0 ? { supportedFindings: supportedFindings(r.final) } : {}), decision: r.decision, ...(r.principles !== undefined ? { principles: { ...r.principles, verdicts: r.final.necessity?.principles ?? [], checks: r.final.check.principles ?? [], broken: supportedBreaks(r.final) } } : {}), answer: r.final });
 }
 
 /** The record a `necessity.json` text holds, or undefined when it is not one. */
@@ -359,12 +522,21 @@ export function parseNecessityRecord(json: string): NecessityRecord | undefined 
 
 /**
  * Whether a recorded decision is one N1's checked answer allows: the rule's own, or, where the rule skips, the
- * operator's override to ask every question anyway (more questions never weaken a requirement).
+ * operator's override to ask every question anyway (more questions never weaken a requirement). With a supported finding the
+ * decision carries the maintainer's `pr-validity` answer, and only then: `invalid` skips, `valid` is the rule's decision.
  */
 export function admissibleDecision(final: FinalAnswer, decision: NecessityDecision): boolean {
   const same = (a: NecessityDecision, b: NecessityDecision): boolean => JSON.stringify(a) === JSON.stringify(b);
-  const rule = necessityDecision(final, false);
-  return same(decision, rule) || (rule.action === "skip" && same(decision, necessityDecision(final, true)));
+  const found = supportedFindings(final);
+  const v = decision.validity;
+  if (found.length === 0) {
+    if (v !== undefined) return false;
+    const rule = necessityDecision(final, false);
+    return same(decision, rule) || (rule.action === "skip" && same(decision, necessityDecision(final, true)));
+  }
+  if (v === undefined || (v.verdict !== "valid" && v.verdict !== "invalid") || JSON.stringify(v.findings) !== JSON.stringify(found)) return false;
+  const rule = necessityDecision(final, false, v);
+  return same(decision, rule) || (rule.action === "skip" && v.verdict === "valid" && same(decision, necessityDecision(final, true, v)));
 }
 
 /**

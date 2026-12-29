@@ -424,6 +424,20 @@ describe('a loop with hold: "subject" (docs/design-loop.md section 8.1): a block
     expect((await w.loops.decisions("nightly", 1)).entries[0]).toMatchObject({ blockedSubjects: [{ subject: "a" }] });
   });
 
+  it("the shipped intake review loop keeps selecting other pull requests while one run waits on pr-validity (a stop for the operator's decision is a blocked run)", async () => {
+    const shipped = JSON.parse(await readFile(new URL("../../../examples/plugins/pr-intake-review/loops/banyandb-intake-review.json", import.meta.url), "utf8")) as { hold: string; limits: Record<string, number> };
+    expect(shipped.hold).toBe("subject");
+    const w = await world(["nightly"], { hold: shipped.hold, limits: { maxStartsPerTick: shipped.limits.maxStartsPerTick, maxLiveRuns: shipped.limits.maxLiveRuns, maxStartsPerDay: 20 } });
+    w.state.next = cands("a");
+    await w.tick();
+    // The run stopped on `pr-validity`: the hub shows it blocked, waiting for the maintainer.
+    await w.end("loop:nightly:a:0", "blocked");
+    w.state.next = cands("a", "b");
+    const next = await w.tick();
+    expect(next.held).toBeUndefined();
+    expect(reasons(next.decisions)).toEqual([["a", "blocked: waiting for the operator, subject skipped (resume or cancel the run, or unpark the subject)"], ["b", "start"]]);
+  });
+
   it("frees the subject when the operator resolves the run: resumed and succeeded it is done, canceled it stays recorded, and nothing is held at any step", async () => {
     const w = await world(["nightly"], { hold: "subject" });
     w.state.next = cands("a");

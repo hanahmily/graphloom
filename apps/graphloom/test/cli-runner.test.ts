@@ -372,6 +372,19 @@ describe("configured CLI runner", () => {
     expect(grant(approveDescribed)).toMatchObject({ effectGranted: false });
     expect(JSON.stringify(approveDescribed)).not.toContain("appr0ve");
 
+    // The close executor likewise: only its own token grants it, and its token grants nothing else.
+    const close = (list: typeof described) => list.find((e) => e.id === "graphloom.github/close-pull");
+    expect(close(described)).toMatchObject({ effect: "write", effectGranted: false });
+    expect(close(approveDescribed)).toMatchObject({ effectGranted: false });
+    expect(close(mergeDescribed)).toMatchObject({ effectGranted: false });
+    const closing = createCliRunner(parseRunnerConfig({ ...base, github: { tokenEnv: "GL_TEST_GITHUB_TOKEN", closeTokenEnv: "GL_TEST_GITHUB_CLOSE" } }), { GL_TEST_GITHUB_TOKEN: "t0ken", GL_TEST_GITHUB_CLOSE: "cl0se" });
+    const closeDescribed = await closing.describeExecutors!();
+    expect(close(closeDescribed)).toMatchObject({ effect: "write", effectGranted: true });
+    expect(approve(closeDescribed)).toMatchObject({ effectGranted: false });
+    expect(merge(closeDescribed)).toMatchObject({ effectGranted: false });
+    expect(push(closeDescribed)).toMatchObject({ effectGranted: false });
+    expect(JSON.stringify(closeDescribed)).not.toContain("cl0se");
+
     // The report executor likewise: only its own token grants it, and its token grants nothing else.
     const report = (list: typeof described) => list.find((e) => e.id === "graphloom.github/publish-report");
     expect(report(described)).toMatchObject({ effect: "write", effectGranted: false });

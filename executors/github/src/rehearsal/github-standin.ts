@@ -27,6 +27,7 @@ import { executors as realExecutors } from "../executors.js";
 import { executors as pushExecutors } from "../push.js";
 import { executors as mergeExecutors } from "../merge.js";
 import { executors as approveExecutors } from "../approve.js";
+import { executors as closeExecutors } from "../close.js";
 import { executors as publishExecutors } from "../publish.js";
 
 const STAND_IN_NAME = "github";
@@ -107,6 +108,8 @@ export const executors = [
   ...(mergeExecutors as ExecutorDefinition<unknown, unknown>[]).map(writeExecutor),
   // And the approve package's.
   ...(approveExecutors as ExecutorDefinition<unknown, unknown>[]).map(writeExecutor),
+  // And the close package's.
+  ...(closeExecutors as ExecutorDefinition<unknown, unknown>[]).map(writeExecutor),
   // And the report package's.
   ...(publishExecutors as ExecutorDefinition<unknown, unknown>[]).map(writeExecutor),
 ];

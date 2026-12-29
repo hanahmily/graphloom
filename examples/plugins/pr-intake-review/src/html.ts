@@ -20,7 +20,7 @@ import { describeChecks } from "./kit/report.js";
 import { clip, esc } from "./kit/escape.js";
 import { changeMapSvg, stateDiagramSvg, type BarRow } from "./kit/htmlsvg.js";
 import { STATIC_ONLY_NOTE } from "./kit/measurements.js";
-import { brokenNote, effectiveConclusion, NECESSITY_ID, parseNecessityRecord, SKIPPED_NOTE, type NecessityRecord } from "./necessity.js";
+import { brokenNote, effectiveConclusion, NECESSITY_ID, parseNecessityRecord, SKIPPED_NOTE, findingText, type NecessityRecord } from "./necessity.js";
 import { itemIds, NO_OPEN_ITEMS, OPEN_ITEMS_LABEL, ROUND1_LABEL } from "./round1.js";
 import { DIVE_COLUMNS, DIVE_COMMAND, DIVE_HEADING, DIVE_LINE, DIVE_TEXT, diveRow } from "./kit/dive.js";
 import { hotspots, hotspotText, SCOPE_KINDS, SCOPE_TITLES, type Scope } from "./kit/scope.js";
@@ -198,6 +198,24 @@ function headerHtml(i: HtmlInput, g: Github, nav: string): string {
 
 // ---- necessity ----
 
+/** The findings N1 gave, with the checker's judgment of each and the maintainer's decision (design §5.6.2). */
+function necessityFindings(n: NecessityRecord): string {
+  const given = n.final.necessity?.findings ?? [];
+  if (given.length === 0) return "";
+  const judged = new Map((n.final.check.findings ?? []).map((c) => [c.kind, c] as const));
+  const v = n.decision.validity;
+  return [
+    `<h4>Findings</h4>`,
+    `<ul class="plain">`,
+    ...given.map((f) => {
+      const c = judged.get(f.kind);
+      return `<li>${esc(findingText(f))} <span class="muted">checker: ${c === undefined ? "not judged" : `${esc(c.verdict)}${c.note !== "" ? ` (${esc(clip(c.note, 300))})` : ""}`}</span></li>`;
+    }),
+    `</ul>`,
+    v !== undefined ? para(`The maintainer's decision (pr-validity, by ${v.operator}): ${v.verdict}. ${v.reason}`) : "",
+  ].join("");
+}
+
 function necessityHtml(n: NecessityRecord | undefined, g: Github, skipped?: QaDoc["roundsSkipped"]): string {
   if (n === undefined && skipped !== undefined) return details(`<h2>Necessity</h2> ${badge("grey", "skipped")}`, para(skipped.note), true, "sec");
   if (n === undefined) return details(`<h2>Necessity</h2> ${badge("grey", "pending")}`, para("N1, the necessity question, is asked after the report; this file is rewritten when it is answered."), false, "sec");
@@ -240,6 +258,7 @@ function necessityHtml(n: NecessityRecord | undefined, g: Github, skipped?: QaDo
     para(`Effect: ${nec.design.effect}. ${nec.design.explanation}`),
     `<ul class="plain">${nec.design.statements.map((s) => `<li>Design statement: ${cite(s)}</li>`).join("")}${nec.design.changed.map((s) => `<li>Changed lines: ${cite(s)}</li>`).join("")}</ul>`,
     principleBlock,
+    necessityFindings(n),
     `<h3>3. Is there a simpler or existing way?</h3>`,
     para(`${nec.alternatives.exists ? "Yes" : "None found"}. ${nec.alternatives.explanation}`),
     nec.alternatives.citations.length > 0 ? `<ul class="plain">${nec.alternatives.citations.map((s) => `<li>${cite(s)}</li>`).join("")}</ul>` : "",

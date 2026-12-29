@@ -47,6 +47,17 @@ const github = (o: Output): Record<string, unknown> => o.evidence?.[0]?.payload.
 const labelsOf = (s: FakeGitHub): string[] => [...(s.pulls[0]!.labels ?? [])].sort();
 
 describe("transition-stage-label", () => {
+  it("moves the intake review's stage label to gl:invalid, or to a profile's own gl: label, and nothing else", async () => {
+    const server = await fake({ labels: ["bug", "gl:intake-review"] }, ["bug", ...STAGES, "gl:invalid", "gl:rejected"]);
+    const out = await transition(server, "gl:intake-review", "gl:invalid", { idempotencyKey: "invalid-7" });
+    expect(github(out)).toMatchObject({ outcome: "updated", to: "gl:invalid" });
+    expect(labelsOf(server)).toEqual(["bug", "gl:invalid"]);
+    const custom = await fake({ labels: ["bug", "gl:intake-review"] }, ["bug", ...STAGES, "gl:rejected"]);
+    expect(github(await transition(custom, "gl:intake-review", "gl:rejected", { idempotencyKey: "invalid-7" }))).toMatchObject({ outcome: "updated" });
+    expect((await transition(custom, "bug", "gl:invalid")).status).toBe("failed");
+    expect((await transition(custom, "gl:intake-review", "invalid")).status).toBe("failed");
+  });
+
   it("is a write and takes only a stage label as from and to", async () => {
     const def = executors.find((e) => e.id === "graphloom.github/transition-stage-label")!;
     expect(def.effect).toBe("write");

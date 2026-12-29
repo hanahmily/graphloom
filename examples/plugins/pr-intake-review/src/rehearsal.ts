@@ -19,7 +19,7 @@
  */
 import { diagramInputFor } from "./diagramplan.js";
 import { prKindOf, type PrKind } from "./kit/prkind.js";
-import type { GraphRehearsal, RehearsalReply, RehearsalScenario } from "@graphloom/sdk";
+import type { GraphRehearsal, RehearsalAnswer, RehearsalReply, RehearsalScenario } from "@graphloom/sdk";
 import { detectFacts, type Fact } from "./kit/detectors.js";
 import { parseProfile, ProfileError, type Profile } from "./kit/profile.js";
 import { baseTargets } from "./kit/measurements.js";
@@ -38,7 +38,8 @@ import { fixtureDiagrams } from "./rehearsal-diagrams.js";
 import { assembleReport, numbered, type Cite, type FinalReport, type ReportContext, type ReportItem, type ReporterOutput, type StateEntry } from "./kit/report.js";
 import { detectStateCandidates } from "./kit/statecandidates.js";
 import { DOCS } from "./rehearsal-docs.js";
-import type { Necessity } from "./necessity.js";
+import type { FindingKind, Necessity, NecessityFinding } from "./necessity.js";
+import { VALIDITY_APPROVAL, VALIDITY_STOP_REASON } from "./validity.js";
 import { BASE_FILES, FLAGS_GO, NEW_HEAD_FILES, RETENTION_TTL_GO, BACKOFF_GO, JITTER_GO, LIMIT_GO, SYNC_GO, SYNC_CHANGED, STREAM_ADDED_LINES, STREAM_CHANGED, STREAM_PATH, STREAM_WRITE_BASE_GO, STREAM_WRITE_GO, WRITE_PATH_DOC, PRINCIPLES_FILE } from "./rehearsal-fixtures.js";
 import { FEATURE_TYPE, pinnedTexts } from "./questions.js";
 import { qaScenario, type QaSpec } from "./rehearsal-qa.js";
@@ -1133,6 +1134,44 @@ export function incrementalRehearsal(config: unknown, over: Pick<QaSpec, "necess
   return build(profile, LIMIT_PULL, { toolId: "static-go-1", qa: { ...CLEAN_DESIGN, purposes: LIMIT_PULL.qa!.purposes!, ...over } }).scenario;
 }
 
+/**
+ * The two findings N1 may give (design §5.6.2) on the TTL change: each with the citations its kind needs, which the canned
+ * verification resolves. The rare-edge-case names a trigger the base's callers never produce; the over-strict-scope a restriction
+ * the design does not ask for.
+ */
+const RARE_EDGE_CASE: NecessityFinding = {
+  kind: "rare-edge-case",
+  claim: "ParseTTL is handed an empty string, which the change now rejects with its own error.",
+  explanation: "Its only caller, the group loader, takes the retention from a schema the API has already validated as non-empty, and the default is 7d, so an empty string never reaches ParseTTL.",
+  evidence: [{ path: "pkg/timestamp/duration.go", tree: "base", start: 30, end: 42, quote: "func ParseDuration" }],
+  changed: [{ path: "pkg/schema/ttl.go", tree: "head", start: 6, end: 6, quote: "func ParseTTL" }],
+  principle: "",
+};
+const OVER_STRICT_SCOPE: NecessityFinding = {
+  kind: "over-strict-scope",
+  claim: "The design says a change does one thing, so it can be reviewed and reverted alone, and the retention unit stays optional.",
+  explanation: "The change refuses a duration with no unit, which the design allows, and adds a validation step the project chose to leave out.",
+  evidence: [{ path: "docs/design/README.md", tree: "base", start: 1, end: 2, quote: "A change does one thing, so it can be reviewed and reverted alone." }],
+  changed: [{ path: "pkg/schema/ttl.go", tree: "head", start: 6, end: 6, quote: "func ParseTTL" }],
+  principle: "",
+};
+/** An N1 answer that gives `finding`, which the checker judges `verdict` (supported unless said). */
+const withFinding = (finding: NecessityFinding, verdict: "supported" | "partial" | "unsupported" = "supported"): QaSpec => ({
+  ...CLEAN_DESIGN,
+  necessity: { result: (d) => ({ ...d, findings: [finding] }), findings: { [finding.kind as FindingKind]: verdict } },
+});
+/** Where the run waits for the maintainer's `pr-validity` decision: Fetch and Report are accepted, nothing is asked or posted. */
+const VALIDITY_STOP: RehearsalScenario["expect"] = { status: "stopped", stopReason: VALIDITY_STOP_REASON, receipts: ["fetch", "report"] };
+/** The maintainer's answers to `pr-validity`: valid goes on and ends where any review ends here (Publish's write is never granted); invalid does too, since the review is the write; a decline keeps waiting. */
+const VALIDITY_ANSWERS: RehearsalAnswer[] = [
+  { approval: VALIDITY_APPROVAL, decision: "approve", inputs: { verdict: "valid" }, expect: OPEN_ITEMS },
+  { approval: VALIDITY_APPROVAL, decision: "approve", inputs: { verdict: "invalid" }, expect: OPEN_ITEMS },
+  { approval: VALIDITY_APPROVAL, decision: "decline", expect: VALIDITY_STOP },
+];
+
+/** A supported finding stops the run only when an answer checker can support it: a profile without the role (the shipped one) leaves it unchecked, so every question is asked and nothing waits (design §5.6.2). */
+const stopsOnFinding = (profile: { checkers: { answer: boolean } }): Pick<RehearsalScenario, "expect" | "answers"> => (profile.checkers.answer ? { expect: VALIDITY_STOP, answers: VALIDITY_ANSWERS } : { expect: CLEAN });
+
 /** The scenarios, for the profile the run is described with (design-pr-review-split §11 item 4). */
 export function rehearsal(config: unknown): GraphRehearsal {
   let profile: Profile;
@@ -1195,6 +1234,13 @@ export function rehearsal(config: unknown): GraphRehearsal {
           ],
         },
       }).scenario,
+      // N1 gives a finding the checker supports (design §5.6.2): the run stops for the maintainer's pr-validity decision before another question or the post; valid goes on, invalid skips the other questions and posts the verdict.
+      "finding-rare-edge-case": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: withFinding(RARE_EDGE_CASE) }).scenario, ...stopsOnFinding(profile) },
+      "finding-over-strict-scope": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: withFinding(OVER_STRICT_SCOPE) }).scenario, ...stopsOnFinding(profile) },
+      // A finding the checker finds partial or unsupported is recorded and changes nothing: no stop, every question asked.
+      "finding-partial": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: withFinding(RARE_EDGE_CASE, "partial") }).scenario, expect: CLEAN },
+      // A finding with no citation is no finding: the plugin drops it, so nothing stops.
+      "finding-uncited": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: withFinding({ ...RARE_EDGE_CASE, evidence: [], changed: [] }) }).scenario, expect: CLEAN },
       // N1 concludes unnecessary (the change breaks the write path design) and the checker confirms it: no other question is asked.
       "necessity-unnecessary": build(profile, STREAM_PULL, { toolId: "static-go-1", report: streamReport, qa: { ...STREAM_PULL.qa, necessity: { result: streamUnnecessary } } }).scenario,
       // The checker refutes the unnecessary conclusion twice: it becomes questionable and every question is asked.

@@ -1996,7 +1996,9 @@ its memory limits, and the launches slice gets one of its own; below), under
   caller's environment, else `gh auth token`. The write token is opt-in:
   `--write-token` adds `github.writeTokenEnv` the same way, and `--push-token`
   adds `github.pushTokenEnv` (the push executor's own token), and `--approve-token`
-  adds `github.approveTokenEnv` (the re-approval executor's own token). A secret is never
+  adds `github.approveTokenEnv` (the re-approval executor's own token), and `--close-token`
+  adds `github.closeTokenEnv` (the close executor's own token, for pr-intake-review's invalid
+  verdict). A secret is never
   captured anywhere but this file, and never printed.
 - Without `--write` the drop-ins are printed and nothing is written; with it,
   the token file and the drop-ins are written (mode 0600). Either way only

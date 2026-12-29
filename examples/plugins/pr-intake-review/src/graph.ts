@@ -35,7 +35,7 @@ import {
 } from "@graphloom/sdk";
 import { attemptEvidence, noteAttempt, readAttempts } from "./kit/attempt.js";
 import { loopFetch, SUPERSEDED_CLAUSE, SUPERSEDED_OUTCOME, supersededFetch } from "./kit/loopfetch.js";
-import { STAGE_AWAITING_AUTHOR, STAGE_INTAKE_REVIEW, STAGE_LABELS, STAGE_NEEDS_MAINTAINER, STAGE_CODE_REVIEW, TRANSITION_STAGE_LABEL, transitionJob, transitionState } from "./kit/stagelabels.js";
+import { invalidLabel, STAGE_AWAITING_AUTHOR, STAGE_INTAKE_REVIEW, STAGE_LABELS, STAGE_NEEDS_MAINTAINER, STAGE_CODE_REVIEW, TRANSITION_STAGE_LABEL, transitionJob, transitionState } from "./kit/stagelabels.js";
 import { commandJobProblem, fitJob } from "./kit/bounds.js";
 import { analyze, reportFlowOf, type Analysis } from "./kit/analysis.js";
 import { checkoutCommand, GIT_ENV, GUARD_REFUSED, guardCommand, headTreeCommand, ledgerReadCommand, pinnedBase, reviewDirCommand } from "./kit/commands.js";
@@ -110,7 +110,8 @@ import { diagramInputFor } from "./diagramplan.js";
 import { diagramsOf, kindOfPull, outputsOf, validatorById, writtenHtmlProblems } from "./validators.js";
 import { ANSWER_CHECK_REFERENCES, ANSWER_CHECK_SCHEMA, ANSWER_CHECK_SCHEMA_NAME, ANSWERS_REFERENCES, ANSWERS_REVISION_SCHEMA_NAME, ANSWERS_SCHEMA, ANSWERS_SCHEMA_NAME, answersFlow } from "./answers.js";
 import { type Question } from "./questions.js";
-import { necessityQuestion, NECESSITY_ID, NECESSITY_REFERENCES, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA, NECESSITY_SCHEMA_NAME, type NecessityRecord } from "./necessity.js";
+import { necessityQuestion, NECESSITY_ID, NECESSITY_REFERENCES, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA, NECESSITY_SCHEMA_NAME, supportedFindings, supportedFindingTexts, type NecessityRecord, type ValidityDecision } from "./necessity.js";
+import { CLOSE_PULL, CLOSING_NOT_ENABLED, closeJob, closeState, INVALID_CLOSED_OUTCOME, validityAnswer, validityApproval, validityBlocker, validityOf, VALIDITY_STOP_REASON } from "./validity.js";
 import { planAnswerChecker, planAnswerer, planNecessity, planNecessityChecker } from "./qaprompts.js";
 import { afterNecessity, batchedAnswers, batchRecordId, batchRecordJson, answerWrites, necessityFlow, necessityRecordCommands, necessityRecordOf, qaContext, qaOutputs, questionSet, recordedNecessity, type AnswerWrites, type QaContext } from "./qaflow.js";
 
@@ -204,7 +205,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_ANSWERS,
-      statement: `N1 has its recorded answer first (when it is the only question, because it concluded unnecessary and the checker supports it, the Q&A says the remaining questions were skipped). Every other question has an answer from the ${harnessName(profile.roles.answerer)} answerer with evidence (citations that resolve in the tree they name, the searches run with their results, inventory entries) and a status of answered, partially answered or needs author. Every "none found" answer lists its whole-repository searches. The existing-feature answer is one statement with one status and its evidence. No answer proposes a split, a test outline or an assertion. ${QA_JSON}, ${REVIEW_MD}, ${REVIEW_HTML} and ${REVIEW_APPENDIX_HTML} (rendered from report.json, qa.json and necessity.json, with the same inert check) are written, each by one command or as a bounded multi-part write, and the ledger's design section was advanced by compare-and-swap from the value Fetch read with this head's report.json, qa.json and necessity.json (the review section carried as it was). The answerer answers the questions in batches of at most ${QUESTION_BATCH_SIZE} in one continuing session, each batch passing the same checks and recorded as evidence (answers-record-<n>).`,
+      statement: `N1 has its recorded answer first (when it is the only question, because it concluded unnecessary and the checker supports it, or because the maintainer judged the pull request invalid on a finding the checker supports, the Q&A says the remaining questions were skipped; a finding the checker supports stops the run before anything else is asked, on the pr-validity approval). Every other question has an answer from the ${harnessName(profile.roles.answerer)} answerer with evidence (citations that resolve in the tree they name, the searches run with their results, inventory entries) and a status of answered, partially answered or needs author. Every "none found" answer lists its whole-repository searches. The existing-feature answer is one statement with one status and its evidence. No answer proposes a split, a test outline or an assertion. ${QA_JSON}, ${REVIEW_MD}, ${REVIEW_HTML} and ${REVIEW_APPENDIX_HTML} (rendered from report.json, qa.json and necessity.json, with the same inert check) are written, each by one command or as a bounded multi-part write, and the ledger's design section was advanced by compare-and-swap from the value Fetch read with this head's report.json, qa.json and necessity.json (the review section carried as it was). The answerer answers the questions in batches of at most ${QUESTION_BATCH_SIZE} in one continuing session, each batch passing the same checks and recorded as evidence (answers-record-<n>).`,
       evidenceSchema: ANSWERS_SCHEMA_NAME,
     },
     {
@@ -219,7 +220,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_PUBLISHED,
-      statement: `Round 1's result was posted to the pull request as exactly one GitHub review of event COMMENT (never APPROVE or REQUEST_CHANGES), pinned to head <sha>, by the graphloom.github/create-pull-review executor, whose credential the plugin never sees, with the idempotency key design-<head12>, or a review of this head carrying this graph's head marker and this run's nonce was already there and was found by reading the pull request's reviews before any post (a review carrying graphloom-review is never this graph's). Its body's first line is "Changes requested: <n> open" (the open round-1 items, earlier ones included), its second the head marker <!-- graphloom-intake-review: <head> <nonce> -->, its third says it is the intake review (round 1) and that the PR review (pr-review) reviews the details; an item with a diff anchor is an inline comment (at most 50), the rest are in the body, each ending with its marker; on a later head the body lists what became of the items an earlier review posted. When round 1 is clean, one COMMENT review is posted all the same, with no item: its first line is \"Intake review: no open items\", then the head marker, then a three-to-five-line summary (kind, what the change does, why, whether it is needed, bug reproduced or by design, size and checks), the link to the published report when there is one, and one line saying the PR review follows; it is posted, reconciled and recorded like any review of this graph, once per head. In every case the ledger's design section records the head, its result (items or clean), its open count and any review and comment ids, advanced by compare-and-swap from this run's Answers write; the review section is never written. The review and the ledger record recompute from the recorded round 1 and the ledger's earlier items.`,
+      statement: `Round 1's result was posted to the pull request as exactly one GitHub review of event COMMENT (never APPROVE or REQUEST_CHANGES), pinned to head <sha>, by the graphloom.github/create-pull-review executor, whose credential the plugin never sees, with the idempotency key design-<head12>, or a review of this head carrying this graph's head marker and this run's nonce was already there and was found by reading the pull request's reviews before any post (a review carrying graphloom-review is never this graph's). Its body's first line is "Changes requested: <n> open" (the open round-1 items, earlier ones included), its second the head marker <!-- graphloom-intake-review: <head> <nonce> -->, its third says it is the intake review (round 1) and that the PR review (pr-review) reviews the details; an item with a diff anchor is an inline comment (at most 50), the rest are in the body, each ending with its marker; on a later head the body lists what became of the items an earlier review posted. When round 1 is clean, one COMMENT review is posted all the same, with no item: its first line is \"Intake review: no open items\", then the head marker, then a three-to-five-line summary (kind, what the change does, why, whether it is needed, bug reproduced or by design, size and checks), the link to the published report when there is one, and one line saying the PR review follows; it is posted, reconciled and recorded like any review of this graph, once per head. When the maintainer judged the pull request invalid (the pr-validity approval, asked only when N1 has a rare-edge-case or over-strict-scope finding the checker supports), the one review opens with \"Intake review: invalid\", then the head marker, and gives the maintainer's reason, N1's supported findings with their citations and the report link, and it is followed by closing the pull request (graphloom.github/close-pull, bound to no head, on the runner's closing grant) and moving its stage label to gl:invalid. In every case the ledger's design section records the head, its result (items or clean), its open count and any review and comment ids, advanced by compare-and-swap from this run's Answers write; the review section is never written. The review and the ledger record recompute from the recorded round 1 and the ledger's earlier items.`,
       evidenceSchema: "publish-v1",
     },
   ];
@@ -278,6 +279,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
     ...(profile.toolchains !== undefined ? { toolchains: { ...profile.toolchains } } : {}),
     agentRoles: agentRoles(profile),
     supervisor: structuredClone(profile.supervisorPreference),
+    // The one decision a run may wait for (design §5.6.2): a supported rare-edge-case or over-strict-scope finding stops the Answers stage.
+    approvals: [validityApproval(ANSWERS_STAGE)],
   };
 }
 
@@ -426,6 +429,10 @@ function finished(ctx: Context, view: RunView): GraphDecision {
   const flow = plan !== undefined ? publishFlow(view.evidence, plan, ctx.pr) : undefined;
   const url = flow?.state === "done" ? flow.posted?.url : undefined;
   const open = plan?.open ?? 0;
+  if (plan?.invalid === true) {
+    const link = url !== null && url !== undefined ? ` (${url})` : "";
+    return withPrivate(stop({ reason: "complete", blocker: `intake review: invalid at ${ctx.pr.head.slice(0, 7)} on the maintainer's judgment; the review is posted${link} and ${ctx.pr.owner}/${ctx.pr.repo}#${ctx.pr.number} is closed${reportNote(ctx, view)}`, retryable: false, outcome: INVALID_CLOSED_OUTCOME, nothingToDeliver: true }, "the pull request is judged invalid: the review is posted and the pull request is closed"));
+  }
   const blocker = resultLine(ctx.pr, ctx.profile.name, open, url, plan?.note === true) + (plan?.post === true ? reportNote(ctx, view) : "");
   return withPrivate(stop({ reason: "complete", blocker, retryable: false }, open > 0 ? "round 1 has open items: the intake review is posted and the run ends" : "round 1 is clean: the run ends, and the next command is named, not run"));
 }
@@ -1000,7 +1007,16 @@ function necessityPhase(ctx: Context, view: RunView): GraphDecision | undefined 
     case "done":
       break;
   }
-  const record: NecessityRecord = necessityRecordOf(c.ctx, nf.final[0]!, pr.askAll === true);
+  // A finding the checker supports asks the maintainer, before another question or the record (design §5.6.2).
+  const final = nf.final[0]!;
+  const found = supportedFindings(final);
+  let validity: ValidityDecision | undefined;
+  if (found.length > 0) {
+    const answered = validityAnswer(view.evidence);
+    if (answered?.state !== "answered") return validityStop(ctx, view, final, nf.refs, answered);
+    validity = validityOf(answered, found);
+  }
+  const record: NecessityRecord = necessityRecordOf(c.ctx, final, pr.askAll === true, validity);
   // necessity.json: one command, or a bounded multi-part write when it does not fit one (design §6.6).
   const necessityWrite = nextWrite(view, necessityRecordCommands(record), { failed: "recording the necessity answer failed", settle: "the recorded necessity answer keeps differing from the one the evidence recomputes" });
   if (necessityWrite !== undefined) {
@@ -1008,6 +1024,24 @@ function necessityPhase(ctx: Context, view: RunView): GraphDecision | undefined 
     return withPrivate(dispatch(commandJob(ANSWERS_STAGE, writeInstruction(necessityWrite.command, `Record N1's checked answer and its decision in ${NECESSITY_JSON}`), { commands: [necessityWrite.command] }), `record N1's outcome (${record.decision.action === "skip" ? "the other questions are skipped" : "every question is asked"}) as evidence`));
   }
   return undefined;
+}
+
+/**
+ * The run waits for the maintainer's `pr-validity` decision (design §5.6.2): a final stop, lifted by the approval, whose blocker
+ * gives the two commands that answer it and the findings with their evidence. Nothing is asked or posted while it waits.
+ */
+function validityStop(ctx: Context, view: RunView, final: Parameters<typeof supportedFindingTexts>[0], refs: readonly string[], answered: ReturnType<typeof validityAnswer>): GraphDecision {
+  const { pr } = ctx;
+  const resume = view.resumeCommand ?? `graphloom resume ${view.runId}`;
+  const blocker = validityBlocker({
+    pull: `${pr.owner}/${pr.repo}#${pr.number} at ${pr.head.slice(0, 12)}`,
+    resume,
+    findings: supportedFindingTexts(final),
+    ...(answered !== undefined ? { answered } : {}),
+    closingGranted: view.executors?.find((e) => e.id === CLOSE_PULL.id)?.effectGranted !== false,
+    report: `The change report is ${REVIEW_MD}, with report.json beside it, in the run's worktree; the report page is published with the review, when the profile publishes one. Answering takes the maintainer's word for the pinned commit.`,
+  });
+  return stop({ needs: "decision", reason: VALIDITY_STOP_REASON, blocker, evidenceRefs: refs.slice(-3), retryable: false }, "stop: N1 has a finding the checker supports; the maintainer decides whether the pull request is valid");
 }
 
 const sameArgv = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -1247,12 +1281,50 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
       return withPrivate(dispatch(commandJob(PUBLISH_STAGE, "Record this head's outcome in the ledger's design section by compare-and-swap (no repository code runs)", { commands: [flow.command], env: { ...GIT_ENV } }), flow.posted !== undefined ? `record review ${flow.posted.reviewId} and its comments' ids in the ledger` : "record this head as clean in the ledger: nothing is posted"));
     }
     case "done": {
+      // A pull request the maintainer judged invalid (design §9): the review is posted and recorded; now it is closed and its label moves.
+      if (p.plan.invalid === true) return invalidClose(ctx, view, p.outcome) ?? validateStage(ctx, view, PUBLISH_STAGE);
       // The loop's stage-label transition (design-pr-triage-loop §6): only once the review is on the pull request and recorded, never on a run that did not finish.
       const move = profile.stageLabels.transition || profile.stageLabels.consume ? stageTransition(ctx, view, p.plan, p.outcome) : undefined;
       if (move !== undefined) return move;
       return validateStage(ctx, view, PUBLISH_STAGE);
     }
   }
+}
+
+/**
+ * After the review of a pull request the maintainer judged invalid is posted and recorded (design §9): close it, then move its
+ * stage label to the profile's `invalid` label (default `gl:invalid`), bound to the head the review covers. The close is bound to no
+ * head: the judgment is about the change's purpose, so it closes a pull request whose head moved since the review began. Without
+ * the runner's close grant the review stays posted and the run stops `closing not enabled`. Undefined when both are settled.
+ */
+function invalidClose(ctx: Context, view: RunView, outcome: HeadOutcome): GraphDecision | undefined {
+  const { pr, profile } = ctx;
+  const close = closeState(view.evidence, PUBLISH_STAGE);
+  switch (close.state) {
+    case "write": {
+      if (view.executors?.find((e) => e.id === CLOSE_PULL.id)?.effectGranted === false) {
+        return stop({ needs: "authority", reason: CLOSING_NOT_ENABLED, blocker: `the maintainer judged ${pr.owner}/${pr.repo}#${pr.number} invalid and the review is posted, but the runner does not grant closing a pull request: set the runner config's github.closeTokenEnv (a token that may close pull requests of ${pr.owner}/${pr.repo}) and resume to close it`, retryable: false }, "stop: the pull request is judged invalid and the runner does not grant closing it");
+      }
+      return withPrivate(dispatch(closeJob(PUBLISH_STAGE, pr, GRAPH_ID), "close the pull request the maintainer judged invalid (the review is posted and recorded)"));
+    }
+    case "refused":
+      return stop({ needs: "decision", reason: "close refused", blocker: `the review is posted, but GitHub did not close ${pr.owner}/${pr.repo}#${pr.number}: ${close.why}`, evidenceRefs: [close.ref], retryable: false }, "stop: the pull request could not be closed");
+    case "failed":
+      return supervise({ reason: close.reason, evidenceRefs: close.refs }, "escalate a close that cannot be completed");
+    case "closed":
+      break;
+  }
+  const state = transitionState(view.evidence, PUBLISH_STAGE);
+  if (state.state === "moved" || state.state === "stale" || state.state === "changed") return undefined;
+  if (state.state === "failed") return supervise({ reason: state.reason, evidenceRefs: state.refs }, "escalate a stage label that cannot be moved");
+  const to = invalidLabel(profile.stageLabels);
+  const from = currentStage(view.evidence, pr, profile);
+  if (from === to) return undefined;
+  if (view.executors?.find((e) => e.id === TRANSITION_STAGE_LABEL.id)?.effectGranted === false) {
+    return stop({ needs: "authority", reason: POSTING_NOT_ENABLED, blocker: `the review is posted and the pull request closed, but the runner does not grant the stage label's write (set the runner config's github.writeTokenEnv and resume to move the label to ${to})`, retryable: false }, "stop: the stage label's write is not granted");
+  }
+  // Bound to the head the review covers (or one that only merged the base into it), as the consuming transition is.
+  return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, { ...pr, head: outcome.consume }, "design", from, to, pr.head), `move the stage label to ${to}: the maintainer judged the pull request invalid and it is closed${outcome.kind !== "unmoved" ? `; ${outcome.reason}` : ""}`));
 }
 
 /** The stage label a finished intake review moves the pull request to (design-pr-triage-loop §6): clean, ready for the PR review; N1 open, the maintainer's; else the author's. */

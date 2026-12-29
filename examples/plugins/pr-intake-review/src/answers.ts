@@ -24,7 +24,7 @@ import { parsePatch } from "./kit/patch.js";
 import type { PullFile } from "./kit/snapshot.js";
 import type { MetricsRecord } from "./kit/metrics/record.js";
 import { crapRounded } from "./kit/metrics/crap.js";
-import { capSearches, effectiveConclusion, NECESSITY_ID, NECESSITY_SCHEMA, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA_NAME, necessityAnswer, necessityProblems, statusOf, type Necessity, type PrincipleCheck } from "./necessity.js";
+import { capSearches, dropUncitedFindings, effectiveConclusion, FINDING_KINDS, NECESSITY_ID, NECESSITY_SCHEMA, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA_NAME, necessityAnswer, necessityProblems, statusOf, type FindingCheck, type Necessity, type PrincipleCheck } from "./necessity.js";
 import type { Principle } from "./kit/principles.js";
 import { BUG_TYPE, DECISION_TYPE, DESIGN_TYPE, FEATURE_TYPE, TEST_GAP_TYPE, hasFinding, quoteInPinned, type PinnedText, type Question } from "./questions.js";
 import type { ReportView } from "./kit/reportview.js";
@@ -170,7 +170,7 @@ export const ANSWER_CHECK_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["question", "verdict", "note", "searches", "principles", "reuse"],
+        required: ["question", "verdict", "note", "searches", "principles", "findings", "reuse"],
         properties: {
           question: { type: "string" },
           verdict: { type: "string", enum: VERDICTS },
@@ -180,6 +180,11 @@ export const ANSWER_CHECK_SCHEMA = {
           principles: {
             type: "array",
             items: { type: "object", additionalProperties: false, required: ["id", "verdict", "note"], properties: { id: { type: "string" }, verdict: { type: "string", enum: VERDICTS }, note: { type: "string" } } },
+          },
+          // N1 only: the judgment of each finding the answer gives, by its kind (design §5.6.2); empty for every other question.
+          findings: {
+            type: "array",
+            items: { type: "object", additionalProperties: false, required: ["kind", "verdict", "note"], properties: { kind: { type: "string", enum: FINDING_KINDS }, verdict: { type: "string", enum: VERDICTS }, note: { type: "string" } } },
           },
           // An existing-feature answer only: the judgment of each equivalent it says the pull request already reuses, by the
           // equivalent's 1-based number in the answer (design §5.4); empty for every other question.
@@ -268,6 +273,8 @@ export interface CheckVerdict {
   note: string;
   searches: Search[];
   principles: PrincipleCheck[];
+  /** N1: the judgment of each finding; absent in a result recorded before 0.19.0. */
+  findings?: FindingCheck[];
   /** Absent in a result recorded before 0.1.9. */
   reuse?: ReuseCheck[];
 }
@@ -598,10 +605,15 @@ export function parseAnswers(output: unknown, listed?: ReadonlySet<string>): Par
 
 /** The necessity result (`necessity-v1`) as the one answer N1, or what the contract refuses in it. */
 export function parseNecessity(output: unknown): ParsedAnswers | { problems: string[] } {
-  const shape = validateResultShape(output, NECESSITY_SCHEMA as unknown as Record<string, unknown>);
+  // A result recorded before 0.19.0 has no `findings`: it is read as one with none.
+  const given = typeof output === "object" && output !== null && !Array.isArray(output) && !("findings" in output) ? { ...output, findings: [] } : output;
+  const shape = validateResultShape(given, NECESSITY_SCHEMA as unknown as Record<string, unknown>);
   if (shape.length > 0) return { problems: shape.slice(0, 20) };
-  const capped = capSearches(output as Necessity);
-  return { answers: [necessityAnswer(capped.value)], notes: new Map(capped.note !== undefined ? [[NECESSITY_ID, [`the plugin ${capped.note}`]]] : []) };
+  const capped = capSearches(given as Necessity);
+  // No citation, no finding: a finding without its citations is dropped, and the answer says so (design §5.6.2).
+  const repaired = dropUncitedFindings(capped.value);
+  const notes = [...(capped.note !== undefined ? [`the plugin ${capped.note}`] : []), ...repaired.notes];
+  return { answers: [necessityAnswer(repaired.value)], notes: new Map(notes.length > 0 ? [[NECESSITY_ID, notes]] : []) };
 }
 
 /** The answers a result holds, and what was normalized in reading their ids (by question id). */
@@ -824,6 +836,8 @@ export interface AnswerReading {
   searches: Map<string, Search[]>;
   /** The checker's judgment of each principle verdict, on N1. */
   principles: Map<string, PrincipleCheck[]>;
+  /** The checker's judgment of each finding, on N1 (design §5.6.2). */
+  findings: Map<string, FindingCheck[]>;
   /** The checker's judgment of each reuse claim, on an existing-feature answer that makes one. */
   reuse: Map<string, ReuseCheck[]>;
   /** What was normalized in reading the verdicts' ids, by question id. */
@@ -837,8 +851,17 @@ export interface AnswerReading {
 /** The 1-based numbers of the equivalents an answer says the pull request already uses: the claims the checker judges. */
 export const reuseClaims = (a: Pick<Answer, "equivalents">): number[] => (a.equivalents ?? []).flatMap((e, i) => (e.reusedByPullRequest ? [i + 1] : []));
 
+/** A checker result whose verdicts lack `findings` (recorded before 0.19.0), with an empty one added to each. */
+function withFindings(output: unknown): unknown {
+  const o = output as { verdicts?: unknown } | null;
+  if (o === null || typeof o !== "object" || !Array.isArray(o.verdicts)) return output;
+  return { ...o, verdicts: o.verdicts.map((v) => (v !== null && typeof v === "object" && !Array.isArray(v) && !("findings" in v) ? { ...v, findings: [] } : v)) };
+}
+
 /** Reads a checker result against the answers it was asked about. */
-export function readAnswerCheck(output: unknown, questions: readonly Question[], answers: ReadonlyMap<string, Answer>): AnswerReading | { problems: string[] } {
+export function readAnswerCheck(raw: unknown, questions: readonly Question[], answers: ReadonlyMap<string, Answer>): AnswerReading | { problems: string[] } {
+  // A result recorded before 0.19.0 has no `findings` on its verdicts: it is read as one that judged none.
+  const output = withFindings(raw);
   const shape = validateResultShape(output, ANSWER_CHECK_SCHEMA as unknown as Record<string, unknown>);
   if (shape.length > 0) return { problems: shape.slice(0, 10) };
   const list = (output as { verdicts: CheckVerdict[] }).verdicts;
@@ -858,7 +881,7 @@ export function readAnswerCheck(output: unknown, questions: readonly Question[],
     // Two verdicts for one question: the weaker stands.
     if (earlier === undefined || VERDICTS.indexOf(v.verdict) > VERDICTS.indexOf(earlier.verdict)) byQuestion.set(r.id, v);
   }
-  const reading: AnswerReading = { unchecked: [], supported: new Set(), partial: new Map(), unsupported: new Map(), searches: new Map(), principles: new Map(), reuse: new Map(), notes, ignored };
+  const reading: AnswerReading = { unchecked: [], supported: new Set(), partial: new Map(), unsupported: new Map(), searches: new Map(), principles: new Map(), findings: new Map(), reuse: new Map(), notes, ignored };
   for (const q of questions) {
     const a = answers.get(q.id);
     const v = byQuestion.get(q.id);
@@ -870,6 +893,13 @@ export function readAnswerCheck(output: unknown, questions: readonly Question[],
       if (earlier === undefined || VERDICTS.indexOf(c.verdict) > VERDICTS.indexOf(earlier.verdict)) judged.set(c.id, c);
     }
     const mine = (a.necessity?.principles ?? []).map((p) => p.id);
+    // Every finding the answerer gave is judged too, by its kind (the weaker judgment of two stands); one left unjudged sends the check back.
+    const findingsJudged = new Map<string, FindingCheck>();
+    for (const c of v?.findings ?? []) {
+      const earlier = findingsJudged.get(c.kind);
+      if (earlier === undefined || VERDICTS.indexOf(c.verdict) > VERDICTS.indexOf(earlier.verdict)) findingsJudged.set(c.kind, c);
+    }
+    const given = (a.necessity?.findings ?? []).map((f) => f.kind);
     // Every reuse claim is judged too (the weaker judgment of two stands); one left unjudged sends the check back.
     const reuseJudged = new Map<number, ReuseCheck>();
     for (const c of v?.reuse ?? []) {
@@ -877,11 +907,12 @@ export function readAnswerCheck(output: unknown, questions: readonly Question[],
       if (earlier === undefined || VERDICTS.indexOf(c.verdict) > VERDICTS.indexOf(earlier.verdict)) reuseJudged.set(c.equivalent, c);
     }
     const claims = reuseClaims(a);
-    if (v === undefined || (needsOwnSearch(q, a) && v.searches.length === 0) || mine.some((id) => !judged.has(id)) || claims.some((n) => !reuseJudged.has(n))) {
+    if (v === undefined || (needsOwnSearch(q, a) && v.searches.length === 0) || mine.some((id) => !judged.has(id)) || given.some((k) => !findingsJudged.has(k)) || claims.some((n) => !reuseJudged.has(n))) {
       reading.unchecked.push(q.id);
       continue;
     }
     if (mine.length > 0) reading.principles.set(q.id, mine.map((id) => ({ id, verdict: judged.get(id)!.verdict, note: judged.get(id)!.note.trim() })));
+    if (given.length > 0) reading.findings.set(q.id, given.map((kind) => ({ kind: kind, verdict: findingsJudged.get(kind)!.verdict, note: findingsJudged.get(kind)!.note.trim() })));
     if (claims.length > 0) reading.reuse.set(q.id, claims.map((n) => ({ equivalent: n, verdict: reuseJudged.get(n)!.verdict, note: reuseJudged.get(n)!.note.trim() })));
     reading.searches.set(q.id, v.searches);
     if (v.verdict === "supported") reading.supported.add(q.id);
@@ -901,6 +932,8 @@ export interface FinalAnswer extends Answer {
     searches: MeasuredSearch[];
     /** N1: the checker's judgment of each principle verdict. */
     principles?: PrincipleCheck[];
+    /** N1: the checker's judgment of each finding it gave (design §5.6.2). */
+    findings?: FindingCheck[];
     /** An existing-feature answer: the checker's judgment of each equivalent it says the pull request already uses (the gate reads it, design §8). */
     reuse?: ReuseCheck[];
   };
@@ -1018,7 +1051,7 @@ export function answersFlow(evidence: readonly EvidenceRecord[], ctx: AnswerCont
   if (outcome.state === "missing") return { state: "verify", commands: outcome.commands, answers: current };
   if (outcome.state === "failed") return { state: "supervise", reason: outcome.reason, refs: outcome.refs };
   // Without an answer checker the answers stand as the answerer gave them (their citations were still resolved against the trees above), marked unchecked.
-  if (reading === undefined && ctx.unchecked === true) reading = { unchecked: [], supported: new Set(), partial: new Map(), unsupported: new Map(), searches: new Map(), principles: new Map(), reuse: new Map(), notes: new Map(), ignored: [], skipped: true };
+  if (reading === undefined && ctx.unchecked === true) reading = { unchecked: [], supported: new Set(), partial: new Map(), unsupported: new Map(), searches: new Map(), principles: new Map(), findings: new Map(), reuse: new Map(), notes: new Map(), ignored: [], skipped: true };
   if (reading === undefined) {
     if (checkTries > MAX_ANSWER_CHECK_RETRIES) return { state: "supervise", reason: `the answer checker did not judge every answer after ${checkTries} tries${ignored.length > 0 ? `; verdict ids that matched no question: ${ignored.slice(0, 4).join(", ")}` : ""}`, refs: tail };
     return { state: "checker", answers: current, retry: checkTries > 0 };
@@ -1076,8 +1109,9 @@ export function assemble(questions: readonly Question[], current: ReadonlyMap<st
     const notes = [...(idNotes.get(q.id) ?? []), ...(reading.notes.get(q.id) ?? [])];
     const mine = { ...a, searches: measured(a.searches), notes };
     const principles = reading.principles.get(q.id);
+    const findings = reading.findings.get(q.id);
     const reuse = reading.reuse.get(q.id);
-    const checked = (verdict: AnswerVerdict, note: string): FinalAnswer["check"] => ({ verdict, note, searches, ...(principles !== undefined ? { principles } : {}), ...(reuse !== undefined ? { reuse } : {}) });
+    const checked = (verdict: AnswerVerdict, note: string): FinalAnswer["check"] => ({ verdict, note, searches, ...(principles !== undefined ? { principles } : {}), ...(findings !== undefined ? { findings } : {}), ...(reuse !== undefined ? { reuse } : {}) });
     // A design principle the checker supports as broken makes N1 questionable, so its status says so (design §7.5.1).
     const settle = (f: FinalAnswer): FinalAnswer => (f.necessity !== undefined && effectiveConclusion(f) !== f.necessity.conclusion && f.check.verdict !== "downgraded" ? { ...f, status: statusOf(effectiveConclusion(f)) } : f);
     if (reading.unsupported.has(q.id)) {

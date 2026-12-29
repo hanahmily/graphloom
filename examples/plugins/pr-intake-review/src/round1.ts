@@ -21,7 +21,7 @@ import type { PullRequest } from "./kit/request.js";
 import type { PullFile } from "./kit/snapshot.js";
 import { coarsestChanges, highLevelId, type ViewItem } from "./kit/reportview.js";
 import type { Cite } from "./kit/report.js";
-import { effectiveConclusion, brokenNote, parseNecessityRecord, NECESSITY_ID } from "./necessity.js";
+import { effectiveConclusion, brokenNote, parseNecessityRecord, supportedFindingTexts, NECESSITY_ID } from "./necessity.js";
 import { registryFromEvidence, type PriorItem } from "./prior.js";
 import { BUG_TYPE, DECISION_TYPE, DESIGN_TYPE, FEATURE_TYPE, TEST_GAP_TYPE } from "./questions.js";
 
@@ -410,7 +410,9 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
   const conclusion = record !== undefined ? effectiveConclusion(record.final) : "needs author";
   const issues: Round1Issue[] = [];
   const place = (path: string, line: number): { path: string; line: number; anchored: boolean } => ({ path, line, anchored: anchored(i.files.find((f) => f.path === path), "RIGHT", line, line) });
-  if (conclusion !== "necessary") {
+  // A pull request the maintainer judged invalid (the `pr-validity` decision) is N1's one open item, whatever N1 concluded.
+  const invalid = record?.decision.validity?.verdict === "invalid" ? record.decision.validity : undefined;
+  if (conclusion !== "necessary" || invalid !== undefined) {
     const n = record?.final.necessity;
     const changed = n?.design.changed.find((c) => c.tree === "head");
     const note = record !== undefined ? brokenNote(record.final) : "";
@@ -419,7 +421,9 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
       key: "necessity|N1",
       kinds: ["necessity"],
       status: record?.final.status ?? "needs author",
-      body: scrub([`**Necessity: ${conclusion}.** ${clip(oneLine(n?.rationale ?? "N1 has no recorded answer."), 700)}`, ...(note !== "" ? [note] : []), `Please say why this change is needed, or what in the system's design it follows.`].join("\n\n")),
+      body: scrub(invalid !== undefined
+        ? [`**Invalid: the maintainer judged this pull request invalid.** ${clip(oneLine(invalid.reason), 700)}`, ...(record !== undefined ? supportedFindingTexts(record.final).map((t) => `- ${clip(oneLine(t), 900)}`) : [])].join("\n\n")
+        : [`**Necessity: ${conclusion}.** ${clip(oneLine(n?.rationale ?? "N1 has no recorded answer."), 700)}`, ...(note !== "" ? [note] : []), `Please say why this change is needed, or what in the system's design it follows.`].join("\n\n")),
       ...(changed !== undefined ? place(changed.path, changed.start) : { anchored: false }),
     });
   }

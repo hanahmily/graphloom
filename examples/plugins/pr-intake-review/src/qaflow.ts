@@ -15,7 +15,7 @@ import { carryNecessity, incrementalReads, openIssueIds, type CarriedNecessity, 
 import { isLarge, type ReviewMode } from "./kit/mode.js";
 import { COMMAND, QUESTION_BATCH_SIZE, REVIEW_DIR } from "./kit/constants.js";
 import { commandRuns, succeeded, type CommandRun } from "./kit/evidence.js";
-import { necessityDecision, necessityJson, necessityQuestion, parseNecessityRecord, type NecessityRecord } from "./necessity.js";
+import { necessityDecision, necessityJson, necessityQuestion, parseNecessityRecord, type NecessityRecord, type ValidityDecision } from "./necessity.js";
 import { principlesContext, principlesReading, principlesRecord, type PrinciplesContext } from "./kit/principles.js";
 import { continueIds, questionKeys, registryFromEvidence, type PriorRegistry } from "./prior.js";
 import { ledgerJson, ledgerMarkdown } from "./designledger.js";
@@ -199,7 +199,7 @@ export const answerContext = (ctx: QaContext, questions: readonly Question[]): A
 export const necessityContext = (ctx: QaContext): AnswerContext => ({ ...answerContext(ctx, [necessityQuestion()]), principles: ctx.principles?.applicable ?? [] });
 
 /** N1's checked answer with its decision and the principles file it was judged against: what `necessity.json` records. */
-export const necessityRecordOf = (ctx: QaContext, final: FinalAnswer, askAll: boolean): NecessityRecord => ({ final, decision: necessityDecision(final, askAll), ...(ctx.principles !== undefined ? { principles: principlesRecord(ctx.principles) } : {}), ...(carriedNecessityOf(ctx) !== undefined ? { carried: carriedNecessityOf(ctx)!.record.carried! } : {}) });
+export const necessityRecordOf = (ctx: QaContext, final: FinalAnswer, askAll: boolean, validity?: ValidityDecision): NecessityRecord => ({ final, decision: necessityDecision(final, askAll, validity), ...(ctx.principles !== undefined ? { principles: principlesRecord(ctx.principles) } : {}), ...(carriedNecessityOf(ctx) !== undefined ? { carried: carriedNecessityOf(ctx)!.record.carried! } : {}) });
 
 /** The questions the answerer answers after N1: every one but N1, which has its own flow and its own answerer job. */
 export const afterNecessity = (set: QuestionSet): Question[] => set.questions.filter((q) => q.type !== "necessity" && q.carried === undefined);
