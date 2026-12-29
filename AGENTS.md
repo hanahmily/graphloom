@@ -139,7 +139,9 @@ through the unrestricted `graphloom.hub-maintenance` executors
 (`executors/hub-maintenance`), served only on the runner config's `hubMaintenance`
 grant (`allowUnrestricted` for the reads, plus `allowWrites` for the writes,
 `timeoutMs` 120000 recommended); the janitor starts report-only and never forces
-a purge ([design](docs/design-hub-janitor.md), operating notes in its section 9).
+a purge ([design](docs/design-hub-janitor.md), operating notes in its section 9). One run archives
+up to `history.maxArchivesPerRun` in batches of 50, and with `history.highWaterSubmissions` (0.3.0, off unless
+the profile sets it) succeeded runs before their age while the hub retains more than that.
 Its rehearsal scenarios replay the executors' stand-in and are part of the
 shipped-graph hub-rehearsal suite; the hub's loop scheduler
 (`loop enable`, a 30 s timer) runs it daily as the shipped loop

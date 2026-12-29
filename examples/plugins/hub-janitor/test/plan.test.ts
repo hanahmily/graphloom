@@ -9,7 +9,7 @@ import { MAX_PURGE_PAGES } from "../src/constants.js";
 import { purgeCandidates } from "../src/observations.js";
 import { CATEGORIES } from "../src/observations.js";
 import { DEFAULT_PROFILE, HAPPY_WORLD, HUB_DOWN_WORLD, OBSERVED_AT, inspectPayloads, runOf, type ArchivedEntry, type LiveEntry, type World } from "../src/samples.js";
-import { bytesOf } from "../src/plan.js";
+import { bytesOf, planRecords } from "../src/plan.js";
 import { MAX_RECORD_BYTES } from "../src/constants.js";
 import type { Payload } from "../src/observations.js";
 
@@ -208,42 +208,42 @@ describe("the plan fits the record", () => {
     return only({ succeeded: archives, purge: purges }, { docker: { up: true, containers }, runStates: { "run-t": "live-terminal-drained" } });
   };
 
-  it("holds all 50 archives, 20 purges and 50 removals with real-length ids, with margin, and no contradicting notes", () => {
-    const p = planOf(fullCapsWorld());
+  it("holds 50 archives, 20 purges and 50 removals with real-length ids in one record, with margin, and no contradicting notes", () => {
+    const p = planOf(fullCapsWorld(), parseProfile({ name: "x", history: { maxArchivesPerRun: 50 } }));
+    expect(planRecords(p)).toEqual([p]);
     expect([p.archive.length, p.purge.length, p.dockerRemove.length]).toEqual([50, 20, 50]);
     // 11,108 bytes of the record's 11,500 (the previews' counts and the lookup note added about 190 to the earlier plan).
     expect(bytesOf(p)).toBeLessThanOrEqual(MAX_RECORD_BYTES - 300);
     expect(p.notes).toEqual([
-      "container runs by hub lookup: 60 live-terminal-drained",
       "archive cap reached: 50 planned, 10 more candidate(s) wait for a later run",
+      "container runs by hub lookup: 60 live-terminal-drained",
       "purge cap reached: 20 planned, 10 more candidate(s) wait for a later run",
       "removal cap reached: 50 planned, 10 more container(s) wait for a later run",
     ]);
   });
 
-  it("keeps every category in a plan that is still too long, cutting round-robin, and states what was planned and dropped", () => {
+  it("cuts purges and removals round-robin when they alone are too long for a record, states what was dropped, and never cuts an archive", () => {
     const longId = (i: number): string => `s-${String(i).padStart(3, "0")}-${"x".repeat(110)}`;
     const many = Array.from({ length: 50 }, (_, i) => live(longId(i), "succeeded", at(20 + i)));
     const purges = Array.from({ length: 20 }, (_, i) => archived(longId(100 + i), at(100 + i)));
-    const containers = Array.from({ length: 50 }, (_, i) => ({ id: `${i.toString(16).padStart(3, "0")}${"c".repeat(100)}`, run: "run-t", createdAt: "2026-11-20 10:00:00 +0000 UTC", state: "exited" }));
+    const containers = Array.from({ length: 50 }, (_, i) => ({ id: `${i.toString(16).padStart(3, "0")}${"c".repeat(200)}`, run: "run-t", createdAt: "2026-11-20 10:00:00 +0000 UTC", state: "exited" }));
     const p = planOf(only({ succeeded: many, purge: purges }, { docker: { up: true, containers }, runStates: { "run-t": "live-terminal-drained" } }));
-    expect(bytesOf(p)).toBeLessThanOrEqual(MAX_RECORD_BYTES);
-    // No category is starved or dropped entirely, and the counts differ by at most one round.
-    expect(p.archive.length).toBeGreaterThan(0);
-    expect(p.purge.length).toBeGreaterThan(0);
-    expect(p.dockerRemove.length).toBeGreaterThan(0);
-    expect(p.archive.length + p.purge.length + p.dockerRemove.length).toBeLessThan(120);
-    expect(Math.abs(p.archive.length - p.dockerRemove.length)).toBeLessThanOrEqual(1);
-    // What stays is the oldest of each category.
-    expect(ids(p.archive)).toEqual(many.slice().reverse().slice(0, p.archive.length).map((e) => e.id));
-    // The notes are written after the cut and agree with the plan.
-    const a = p.archive.length, u = p.purge.length, r = p.dockerRemove.length;
-    expect(p.notes).toContain(`archive: ${a} planned of 50 candidate(s), 0 over the cap of 50, ${50 - a} dropped to fit the ${MAX_RECORD_BYTES} byte record; ${50 - a} wait for a later run`);
-    // Purge has only 20 items, so round-robin keeps all of them while the longer lists are cut: nothing to say about it.
+    const u = p.purge.length, r = p.dockerRemove.length;
+    expect(p.archive).toHaveLength(50);
+    expect(ids(p.archive)).toEqual(many.slice().reverse().map((e) => e.id));
+    // Purge has only 20 items, so round-robin keeps all of them while the longer list is cut, oldest kept.
     expect(u).toBe(20);
+    expect(r).toBeGreaterThan(20);
+    expect(r).toBeLessThan(50);
+    expect(p.dockerRemove).toEqual(containers.slice(0, r).map((c) => c.id));
+    // The notes are written after the cut and agree with the plan.
     expect(p.notes.some((n) => n.startsWith("purge"))).toBe(false);
     expect(p.notes).toContain(`removal: ${r} planned of 50 candidate(s), 0 over the cap of 50, ${50 - r} dropped to fit the ${MAX_RECORD_BYTES} byte record; ${50 - r} wait for a later run`);
     expect(p.notes.some((n) => /cap reached|plan cut/.test(n))).toBe(false);
+    const parts = planRecords(p);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.flatMap((part) => part["archive"])).toEqual(p.archive);
+    for (const part of parts) expect(bytesOf(part)).toBeLessThanOrEqual(MAX_RECORD_BYTES);
   });
 
   it("recomputes the same compact plan a record carries", () => {

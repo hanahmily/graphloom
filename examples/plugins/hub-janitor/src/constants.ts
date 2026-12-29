@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "hub-janitor";
-export const GRAPH_VERSION = "0.2.2";
+export const GRAPH_VERSION = "0.3.0";
 export const PRIVATE_STATE_SCHEMA = "hub-janitor-private-v1";
 
 /** The graph's one node: it inspects, plans, applies (with `apply: true`) and reports, as jobs in that order. */
@@ -32,7 +32,10 @@ export function executorPin(operation: ReadOperation | WriteOperation): Executor
 export const READ_GRANT = "hubMaintenance.allowUnrestricted";
 export const WRITE_GRANT = "hubMaintenance.allowWrites";
 
-/** Per-call caps of the executors (executors/hub-maintenance/src/executors.ts): a profile's per-run caps stay within them. */
+/**
+ * Per-call caps of the executors (executors/hub-maintenance/src/executors.ts). The per-run caps of purges and removals stay within
+ * them; archives go in as many calls as `history.maxArchivesPerRun` needs.
+ */
 export const MAX_ARCHIVE_BATCH = 50;
 export const MAX_PURGE_BATCH = 20;
 export const MAX_REMOVE_BATCH = 50;
@@ -46,6 +49,14 @@ export const SAFE_RUN_ID_SOURCE = "^[A-Za-z0-9._-]{1,128}$";
 /** Ids one hub-purge-preview call takes, and runs one run-lookup call takes. */
 export const MAX_PREVIEW_BATCH = 20;
 export const MAX_LOOKUP_BATCH = 50;
+/** The most `history.maxArchivesPerRun` may be (docs/design-hub-janitor.md section 7 has the jobs it takes); absent, it stays one batch. */
+export const MAX_ARCHIVES_PER_RUN = 1000;
+/** Most further inventory pages one run reads for the archive candidates, all categories together (a page lists what fits 16 KiB, about 75 entries). */
+export const MAX_ARCHIVE_PAGES = 30;
+/** The most `history.highWaterSubmissions` may be: the hub never retains more. Absent, nothing is archived before its age. */
+export const MAX_HIGH_WATER = 10_000;
+/** A succeeded run is never archived younger than this, however full the hub is. */
+export const EARLY_MIN_AGE_DAYS = 1;
 /** `history.purgePreviewLimit` goes up to the most one run-inventory call may ask for (the executor takes 500). */
 export const MAX_PREVIEW_LIMIT = 500;
 /** Most inventory pages one run reads for the purge candidates (each lists what fits 16 KiB, about 75 entries). */
@@ -55,10 +66,7 @@ export const LOOKUP_FACTOR = 2;
 /** Most entries one run-inventory call returns. */
 export const MAX_INVENTORY_LIMIT = 500;
 
-/** The hub refuses new submissions at this many retained ones (docs/design-hub-janitor.md section 7). */
-export const HUB_QUEUE_CAP = 10_000;
-
-/** The record executor accepts at most 12,000 bytes of data; the plan, the apply record and the report stay under this. */
+/** The record executor accepts at most 12,000 bytes of data; each part of the plan, the apply record and the report stay under this. */
 export const MAX_RECORD_BYTES = 11_500;
 
 export const DAY_MS = 86_400_000;

@@ -19,7 +19,7 @@ describe("the shipped default profile", () => {
       docker: { minAgeHours: 24 },
       health: { minFreeDiskGiB: 10 },
       limits: { maxRemovalsPerRun: 50 },
-      history: { archiveSucceededAfterDays: 14, archiveCanceledAfterDays: 14, archiveFailedAfterDays: 30, archiveRehearsalsAfterDays: 1, archiveJanitorRunsAfterDays: 7, purgeAfterDays: 90, maxArchivesPerRun: 50, maxPurgesPerRun: 20, purgePreviewLimit: 200 },
+      history: { archiveSucceededAfterDays: 14, archiveCanceledAfterDays: 14, archiveFailedAfterDays: 30, archiveRehearsalsAfterDays: 1, archiveJanitorRunsAfterDays: 7, purgeAfterDays: 90, maxArchivesPerRun: 500, highWaterSubmissions: 2000, maxPurgesPerRun: 20, purgePreviewLimit: 200 },
     });
     expect(shipped["loop"]).toEqual({});
   });
@@ -39,6 +39,9 @@ describe("parseProfile", () => {
     expect(p.apply).toBe(false);
     expect(p.history.purgeAfterDays).toBe(90);
     expect(p.limits).toEqual({ maxRemovalsPerRun: 50 });
+    // A profile written before these settings keeps its one batch, and archives nothing before its age.
+    expect(p.history.maxArchivesPerRun).toBe(50);
+    expect(p.history).not.toHaveProperty("highWaterSubmissions");
   });
 
   const refused: [string, unknown, RegExp][] = [
@@ -54,7 +57,8 @@ describe("parseProfile", () => {
     ["a fractional age", { name: "x", history: { archiveFailedAfterDays: 1.5 } }, /whole number/],
     ["a negative age", { name: "x", docker: { minAgeHours: -1 } }, /docker\.minAgeHours/],
     ["an age as text", { name: "x", history: { archiveCanceledAfterDays: "14" } }, /whole number/],
-    ["more archives per run than the executor takes", { name: "x", history: { maxArchivesPerRun: 51 } }, /maxArchivesPerRun must be a whole number from 1 to 50/],
+    ["more archives per run than the job budget covers", { name: "x", history: { maxArchivesPerRun: 1001 } }, /maxArchivesPerRun must be a whole number from 1 to 1000/],
+    ["a high-water mark of zero", { name: "x", history: { highWaterSubmissions: 0 } }, /highWaterSubmissions must be a whole number from 1 to 10000/],
     ["more purges per run than the executor takes", { name: "x", history: { maxPurgesPerRun: 21 } }, /maxPurgesPerRun must be a whole number from 1 to 20/],
     ["more removals per run than the executor takes", { name: "x", limits: { maxRemovalsPerRun: 51 } }, /maxRemovalsPerRun must be a whole number from 1 to 50/],
     ["a zero cap", { name: "x", limits: { maxRemovalsPerRun: 0 } }, /maxRemovalsPerRun/],

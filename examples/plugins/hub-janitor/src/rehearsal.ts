@@ -5,7 +5,7 @@
  * The janitor's rehearsal scenarios (docs/design-graph-rehearsal.md §4.4/§4.5/§4.6). The graph has no agent, so
  * a scenario is the executors' recorded reads: the stand-in replays `reads["graphloom.hub-maintenance/<op>"]` in
  * call order and never touches the host. The reads are built from the sample worlds in the executors' own result
- * shapes; the three `record` reads are the plan, the apply outcome and the report the plugin computes from them,
+ * shapes; the `record` reads are the plan (in parts when it is long), the apply outcome and the report the plugin computes from them,
  * because the stand-in replays a recording rather than echoing its input (so a bug in the plan fails the
  * validators here exactly as it would in a real run).
  *
@@ -15,8 +15,9 @@
 import type { GraphRehearsal, RehearsalScenario } from "@graphloom/sdk";
 import { EXECUTOR_PREFIX, HOUSEKEEPING_STAGE } from "./constants.js";
 import { parseObservations } from "./observations.js";
+import { planRecords } from "./plan.js";
 import { ProfileError, parseProfile, type Profile } from "./profile.js";
-import { BACKLOG_WORLD, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, runOf, type ItemOutcome, type Run, type World } from "./samples.js";
+import { ARCHIVE_BACKLOG_WORLD, BACKLOG_WORLD, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, runOf, type ItemOutcome, type Run, type World } from "./samples.js";
 import { applyRecord, buildReport } from "./report.js";
 import { asRecorded } from "./run-data.js";
 
@@ -29,7 +30,7 @@ export function scenarioOf(run: Run): RehearsalScenario {
     executorCalls[id] = (executorCalls[id] ?? 0) + 1;
   };
   for (const payload of run.payloads) push(String(payload["operation"]), payload);
-  push("record", { operation: "record", label: "plan", data: asRecorded(run.plan) });
+  for (const part of planRecords(run.plan)) push("record", { operation: "record", label: "plan", data: asRecorded(part) });
   for (const payload of run.writes) push(String(payload["operation"]), payload);
   push("record", { operation: "record", label: "apply", data: asRecorded(applyRecord(run.plan, run.profile, run.batches, run.results)) });
   push("record", { operation: "record", label: "report", data: asRecorded(buildReport(parseObservations(run.payloads, run.profile), run.plan, run.profile, run.results)) });
@@ -60,6 +61,8 @@ export function rehearsalFor(profile: Profile): GraphRehearsal {
     "hub-down": scenarioOf(runOf(HUB_DOWN_WORLD, profile)),
     // Purge candidates the hub refuses sit in front of clean ones: the janitor pages past them (and never forces).
     "blocked-backlog": scenarioOf(runOf(BACKLOG_WORLD, profile)),
+    // A hub over the high-water mark with more runs to archive than one inventory page, one record or one write batch holds.
+    "archive-backlog": scenarioOf(runOf(ARCHIVE_BACKLOG_WORLD, profile)),
   };
   if (profile.apply) {
     const happy: World = HAPPY_WORLD;

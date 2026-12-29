@@ -40,11 +40,12 @@ export function loadInspected(evidence: readonly EvidenceRecord[], config: unkno
   return { ok: true, value: { profile: profile.value, observations, plan: makePlan(observations, profile.value) } };
 }
 
+/** Everything the node's `record` jobs wrote under `label`, in order: a long plan is recorded in parts. */
+export const recordedParts = (evidence: readonly EvidenceRecord[], label: string): unknown[] =>
+  stagePayloads(evidence, HOUSEKEEPING_STAGE).filter((p) => p["operation"] === "record" && p["label"] === label).map((p) => p["data"]);
+
 /** What the node's `record` job wrote under `label`, the newest. */
-export function recordedData(evidence: readonly EvidenceRecord[], label: string): unknown {
-  const records = stagePayloads(evidence, HOUSEKEEPING_STAGE).filter((p) => p["operation"] === "record" && p["label"] === label);
-  return records.length === 0 ? undefined : records[records.length - 1]!["data"];
-}
+export const recordedData = (evidence: readonly EvidenceRecord[], label: string): unknown => recordedParts(evidence, label).at(-1);
 
 export const hasRecord = (evidence: readonly EvidenceRecord[], label: string): boolean =>
   stagePayloads(evidence, HOUSEKEEPING_STAGE).some((p) => p["operation"] === "record" && p["label"] === label);

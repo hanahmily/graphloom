@@ -12,13 +12,13 @@ import { fakeRunnerConfig, writeFakeCodingAgents } from "./fixtures/fake-coding-
 const scope = createScope();
 afterEach(async () => { vi.unstubAllEnvs(); await scope.dispose(); });
 
-/** A hub-janitor task with no repo: the shipped profile, or one that applies. Offline, with fake agent CLIs so B2 genuinely passes. */
+/** A hub-janitor task with no repo: a profile that clears backlogs, report-only or applying. Offline, with fake agent CLIs so B2 genuinely passes. */
 async function fixture(apply: boolean) {
   const dir = await scope.tempDir("gl-janitor-rehearsal-");
   const taskDir = path.join(dir, "task");
   await mkdir(path.join(taskDir, "plugins"), { recursive: true });
   await symlink(exampleBundle("hub-janitor"), path.join(taskDir, "plugins", "hub-janitor"));
-  await writeFile(path.join(taskDir, "profile.json"), JSON.stringify({ name: "hub-janitor", apply, limits: { maxRemovalsPerRun: 50 } }));
+  await writeFile(path.join(taskDir, "profile.json"), JSON.stringify({ name: "hub-janitor", apply, limits: { maxRemovalsPerRun: 50 }, history: { maxArchivesPerRun: 500, highWaterSubmissions: 500 } }));
   const taskPath = path.join(taskDir, "task.yaml");
   await writeFile(taskPath, 'graph: hub-janitor\nconfig: profile.json\nrequest: "Hub housekeeping: report what is stale."\n');
   const agents = await writeFakeCodingAgents(dir);
@@ -31,7 +31,7 @@ async function fixture(apply: boolean) {
 const unready = (boundaries: Record<string, { status: string }>) => Object.entries(boundaries).filter(([, b]) => b.status !== "passed").map(([id, b]) => `${id}:${b.status}`);
 
 describe("rehearsing the hub-janitor graph on the stand-ins, offline, with no host access", () => {
-  for (const scenario of ["happy", "degraded", "hub-down", "blocked-backlog"]) {
+  for (const scenario of ["happy", "degraded", "hub-down", "blocked-backlog", "archive-backlog"]) {
     it(`${scenario}: reaches the expected end and the verdict is ready`, async () => {
       const f = await fixture(false);
       const report = await rehearse(f.taskPath, { scenario, offline: true });
@@ -42,7 +42,7 @@ describe("rehearsing the hub-janitor graph on the stand-ins, offline, with no ho
     }, 120_000);
   }
 
-  for (const scenario of ["happy", "apply", "blocked-backlog"]) {
+  for (const scenario of ["happy", "apply", "blocked-backlog", "archive-backlog"]) {
     it(`with apply on, ${scenario}: the write executors are served by the stand-in and the verdict is ready`, async () => {
       const f = await fixture(true);
       const report = await rehearse(f.taskPath, { scenario, offline: true });

@@ -10,16 +10,16 @@
  */
 import { DAY_MS, GIB, HOUR_MS, LOOKUP_FACTOR, MAX_RECORD_BYTES, SAFE_RUN_ID } from "./constants.js";
 import {
-  CANDIDATE_CATEGORIES, CATEGORIES, FINAL_RUN_STATES, STOPPED_STATES, belongs, byAt, cutoffOf, dockerTimeMs, instantMs, purgeCandidates,
+  CANDIDATE_CATEGORIES, CATEGORIES, FINAL_RUN_STATES, STOPPED_STATES, belongs, byAt, cutoffOf, dockerTimeMs, instantMs, overHighWater, purgeCandidates, retainedOf, selectArchives,
   type CandidateCategory, type CategoryDef, type InventoryObs, type Observations, type RunState, type State,
 } from "./observations.js";
 import type { Profile } from "./profile.js";
 
 export interface Finding { code: string; detail: string }
 /**
- * The recorded plan is compact: a full plan (50 archives, 20 purges, 50 removals, real-length ids) must fit the
- * record. It carries no per-item reasons (the validator recomputes the plan from the inspect evidence, so a reason
- * is derived, never evidence) and the purge cutoff once, not per item.
+ * The recorded plan is compact: it carries no per-item reasons (the validator recomputes the plan from the inspect evidence, so
+ * a reason is derived, never evidence) and the purge cutoff once, not per item. A plan with more archives than one record
+ * carries is recorded in parts (`planRecords`).
  */
 export interface ArchiveItem { id: string; expectState: State; expectUpdatedAt: string }
 export interface PurgeItem { id: string }
@@ -31,6 +31,8 @@ export interface CandidateSummary {
   /** What the plan accepted after re-checking each entry against the category's rule. */
   eligible: number;
   oldestAgeDays?: number;
+  /** Succeeded only, over the high-water mark: listed runs younger than their configured age, which may be archived early (`matched` and `returned` count them too). */
+  mayBeEarly?: number;
   /** Purge only: how the hub's own dry run judged the oldest candidates (`previewed` of them). */
   previewed?: number;
   wouldPurge?: number;
@@ -42,6 +44,8 @@ export interface Plan {
   observedAt?: string;
   findings: Finding[];
   archive: ArchiveItem[];
+  /** How many of `archive`, the last ones, are succeeded runs younger than their configured age, taken because the hub is over the high-water mark. */
+  archiveEarly?: number;
   purge: PurgeItem[];
   /** The cutoff every purge item is re-checked against by the executor; present only when `purge` is not empty. */
   purgeBefore?: string;
@@ -93,9 +97,10 @@ export function plan(observations: Observations, profile: Profile): Plan {
   }
 
   const candidates: Plan["candidates"] = {};
-  const archiveFound: { at: number; id: string; item: ArchiveItem }[] = [];
+  const over = overHighWater(obs.hub, profile);
+  let unlistedDue = 0;
+  const hostFindings = findings.length;
   let purgeBefore: string | undefined;
-  const seen = new Set<string>();
 
   const usable = (def: CategoryDef, inv: InventoryObs | undefined): InventoryObs | undefined => {
     if (inv === undefined) return undefined;
@@ -103,13 +108,18 @@ export function plan(observations: Observations, profile: Profile): Plan {
       add("inventory-unavailable", `${def.label}: ${inv.problem ?? "the hub did not answer"}`);
       return undefined;
     }
-    const expected = cutoffOf(def, profile, observedMs);
+    const expected = cutoffOf(def, profile, observedMs, over);
     if (inv.before !== expected || (inv.scope !== undefined && inv.scope !== def.scope)) {
       add("inventory-mismatch", `${def.label}: the inventory answered ${inv.scope ?? "?"} before ${inv.before ?? "?"}, not ${def.scope} before ${expected}; it is ignored`);
       return undefined;
     }
     if (!inv.windowComplete) add("hub-window-incomplete", `${def.label}: the hub's list window may hide older runs`);
-    if (inv.cut) add("more-remains", `${def.label}: ${inv.matched} match, ${inv.returned} listed; the rest wait for a later run`);
+    // Over the high-water mark the succeeded inventory lists younger runs too: once it reached them, nothing past its age is left unlisted.
+    const dueBefore = instantMs(cutoffOf(def, profile, observedMs))!;
+    if (inv.cut && !inv.entries.some((e) => instantMs(e.at)! >= dueBefore)) {
+      add("more-remains", `${def.label}: ${inv.matched} match, ${inv.returned} listed; the rest wait for a later run`);
+      if (def.id !== "purge" && inv.before === cutoffOf(def, profile, observedMs)) unlistedDue += Math.max(0, inv.matched - inv.returned);
+    }
     return inv;
   };
 
@@ -118,21 +128,29 @@ export function plan(observations: Observations, profile: Profile): Plan {
     const inv = usable(def, obs.inventories[category]);
     if (inv === undefined) continue;
     const beforeMs = instantMs(inv.before)!;
-    const accepted = inv.entries.filter((e) => belongs(def, e, beforeMs));
+    const dueBefore = instantMs(cutoffOf(def, profile, observedMs))!;
+    const old = inv.entries.filter((e) => belongs(def, e, beforeMs));
+    const accepted = old.filter((e) => instantMs(e.at)! < dueBefore);
     const ages = accepted.map((e) => observedMs - instantMs(e.at)!);
     candidates[category] = {
       matched: inv.matched, returned: inv.returned, eligible: accepted.length,
       ...(ages.length > 0 ? { oldestAgeDays: days(Math.max(...ages)) } : {}),
+      ...(old.length > accepted.length ? { mayBeEarly: old.length - accepted.length } : {}),
     };
-    if (category === "purge") {
-      if (accepted.length > 0) purgeBefore = inv.before!;
-      continue;
-    }
-    for (const entry of accepted) {
-      if (seen.has(entry.id)) continue;
-      seen.add(entry.id);
-      archiveFound.push({ at: instantMs(entry.at)!, id: entry.id, item: { id: entry.id, expectState: entry.state as State, expectUpdatedAt: entry.at } });
-    }
+    if (category === "purge" && accepted.length > 0) purgeBefore = inv.before!;
+  }
+
+  const selected = selectArchives(obs.inventories, obs.hub, profile, observedMs);
+  const maxArchives = profile.history.maxArchivesPerRun;
+  const waiting = selected.due.length + unlistedDue - (selected.chosen.length - selected.early);
+  // Below the cap nothing listed waits: what a hub matched and did not list has its own finding.
+  if (selected.chosen.length === maxArchives && waiting > 0) notes.push(`archive cap reached: ${maxArchives} planned, ${waiting} more candidate(s) wait for a later run`);
+  if (over) {
+    const retained = retainedOf(obs.hub)!;
+    const mark = profile.history.highWaterSubmissions!;
+    const left = retained - selected.chosen.length;
+    // Before the inventories' own findings, so the headline names it.
+    findings.splice(hostFindings, 0, { code: "over-high-water", detail: clip(`${retained} submissions retained, over the mark of ${mark}: ${selected.early} succeeded run(s) planned before their ${profile.history.archiveSucceededAfterDays} days, oldest first, none under a day old; ${left} left${left > mark ? ", still over the mark" : ""}`) });
   }
 
   // Purges: only what the hub's own dry run says it would purge. The oldest candidates were previewed (the hub refuses a
@@ -148,8 +166,6 @@ export function plan(observations: Observations, profile: Profile): Plan {
   }
   if (purgeVerdicts.notPreviewed > 0) notes.push(notPreviewedText(purgeVerdicts.notPreviewed));
 
-  archiveFound.sort(byAt);
-  const maxArchives = profile.history.maxArchivesPerRun;
   const maxPurges = profile.history.maxPurgesPerRun;
 
   const removeFound: { at: number; id: string; item: string }[] = [];
@@ -190,7 +206,8 @@ export function plan(observations: Observations, profile: Profile): Plan {
     {
       observedAt: obs.observedAt!,
       findings: capFindings(findings),
-      archive: archiveFound.slice(0, maxArchives).map((f) => f.item),
+      archive: selected.chosen.map(({ entry }) => ({ id: entry.id, expectState: entry.state as State, expectUpdatedAt: entry.at })),
+      ...(selected.early > 0 ? { archiveEarly: selected.early } : {}),
       purge: purgeVerdicts.ok.slice(0, maxPurges).map((id) => ({ id })),
       ...(purgeVerdicts.ok.length > 0 && purgeBefore !== undefined ? { purgeBefore } : {}),
       dockerRemove: removeFound.slice(0, maxRemovals).map((f) => f.item),
@@ -198,7 +215,6 @@ export function plan(observations: Observations, profile: Profile): Plan {
       candidates,
     },
     {
-      archive: { candidates: archiveFound.length, cap: maxArchives },
       // Candidates not previewed because the cap was already met still wait for a later run (otherwise the not-previewed note says so).
       purge: { candidates: purgeVerdicts.ok.length + (purgeVerdicts.ok.length >= maxPurges ? purgeVerdicts.unasked : 0), cap: maxPurges },
       dockerRemove: { candidates: removeFound.length, cap: maxRemovals },
@@ -262,13 +278,13 @@ function capNotes(notes: string[]): string[] {
 
 export const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf8");
 
-export type Cut = "archive" | "purge" | "dockerRemove";
+export type Cut = "purge" | "dockerRemove";
 /** What the world offered for a category and the profile's cap on it; the plan holds at most the smaller, less what the record cannot carry. */
 export interface Demand { candidates: number; cap: number }
 export type Demands = Record<Cut, Demand>;
 
-const NOUN: Record<Cut, string> = { archive: "archive", purge: "purge", dockerRemove: "removal" };
-const REST: Record<Cut, string> = { archive: "candidate(s)", purge: "candidate(s)", dockerRemove: "container(s)" };
+const NOUN: Record<Cut, string> = { purge: "purge", dockerRemove: "removal" };
+const REST: Record<Cut, string> = { purge: "candidate(s)", dockerRemove: "container(s)" };
 
 /** The note about a category that holds back candidates, from the final count, so a note never contradicts the plan. */
 function holdNote(cut: Cut, demand: Demand, planned: number): string | undefined {
@@ -280,31 +296,35 @@ function holdNote(cut: Cut, demand: Demand, planned: number): string | undefined
   return `${NOUN[cut]}: ${planned} planned of ${demand.candidates} candidate(s), ${overCap} over the cap of ${demand.cap}, ${droppedForSize} dropped to fit the ${MAX_RECORD_BYTES} byte record; ${demand.candidates - planned} wait for a later run`;
 }
 
-const CATEGORY_ORDER: readonly Cut[] = ["archive", "purge", "dockerRemove"];
+const CATEGORY_ORDER: readonly Cut[] = ["purge", "dockerRemove"];
+
+/** The plan's first record without its archives, which further records can carry. */
+const headOf = (plan: Plan): Record<string, unknown> => ({ ...plan, archive: [], parts: 99 });
 
 /**
- * The plan as the record executor will carry it: at most MAX_RECORD_BYTES serialized. `full` holds the capped
- * lists and the notes that do not concern the lists. Over the bound, items are kept round-robin across the three
- * categories (the oldest of each first), so no category is starved while another keeps its items, as many as fit.
- * The notes about caps and cuts are written last, from what the plan finally holds.
+ * The plan within what its records carry: everything but the archives in one record of at most MAX_RECORD_BYTES. `full` holds
+ * the capped lists and the notes that do not concern the lists. Over the bound, purges and removals are kept round-robin (the
+ * oldest of each first), so neither is starved while the other keeps its items, as many as fit. The archives are never cut:
+ * `planRecords` spreads them. The notes about caps and cuts are written last, from what the plan finally holds.
  */
 export function fitPlan(full: Plan, demands: Demands = demandsOf(full)): Plan {
   const keep = (n: number): Plan => {
-    const kept: Record<Cut, number> = { archive: 0, purge: 0, dockerRemove: 0 };
+    const kept: Record<Cut, number> = { purge: 0, dockerRemove: 0 };
     for (let picked = 0, progress = true; picked < n && progress;) {
       progress = false;
       for (const cut of CATEGORY_ORDER) {
         if (picked < n && kept[cut] < full[cut].length) { kept[cut] += 1; picked += 1; progress = true; }
       }
     }
-    const out: Plan = { ...full, archive: full.archive.slice(0, kept.archive), purge: full.purge.slice(0, kept.purge), dockerRemove: full.dockerRemove.slice(0, kept.dockerRemove) };
+    const out: Plan = { ...full, purge: full.purge.slice(0, kept.purge), dockerRemove: full.dockerRemove.slice(0, kept.dockerRemove) };
     if (out.purge.length === 0) delete out.purgeBefore;
     const holds = CATEGORY_ORDER.map((cut) => holdNote(cut, demands[cut], out[cut].length)).filter((note): note is string => note !== undefined);
     out.notes = [...full.notes, ...holds];
     return out;
   };
-  const total = full.archive.length + full.purge.length + full.dockerRemove.length;
-  const fits = (n: number): boolean => bytesOf(keep(n)) <= MAX_RECORD_BYTES;
+  const total = full.purge.length + full.dockerRemove.length;
+  const over = (plan: Plan): boolean => bytesOf(headOf(plan)) > MAX_RECORD_BYTES;
+  const fits = (n: number): boolean => !over(keep(n));
   if (fits(total)) return keep(total);
   let lo = 0;
   let hi = total;
@@ -317,16 +337,34 @@ export function fitPlan(full: Plan, demands: Demands = demandsOf(full)): Plan {
   const out = keep(lo);
   // A plan whose findings and notes alone are too long gives up their tails too: the record must fit.
   const base = full.notes.length;
-  while (bytesOf(out) > MAX_RECORD_BYTES && out.notes.length > base) out.notes.splice(base, 1);
-  while (bytesOf(out) > MAX_RECORD_BYTES && out.notes.length > 0) out.notes.pop();
-  while (bytesOf(out) > MAX_RECORD_BYTES && out.findings.length > 0) out.findings.pop();
+  while (over(out) && out.notes.length > base) out.notes.splice(base, 1);
+  while (over(out) && out.notes.length > 0) out.notes.pop();
+  while (over(out) && out.findings.length > 0) out.findings.pop();
   return out;
 }
 
 function demandsOf(plan: Plan): Demands {
   return {
-    archive: { candidates: plan.archive.length, cap: plan.archive.length },
     purge: { candidates: plan.purge.length, cap: plan.purge.length },
     dockerRemove: { candidates: plan.dockerRemove.length, cap: plan.dockerRemove.length },
   };
+}
+
+/**
+ * The plan as the `record` jobs carry it, each within MAX_RECORD_BYTES: the plan itself when it fits one, else the plan with the
+ * first of its archives and `parts`, and then as many `{ part, parts, archive }` as the rest takes. Together they hold every
+ * planned item once, in the plan's order.
+ */
+export function planRecords(plan: Plan): Record<string, unknown>[] {
+  if (bytesOf(plan) <= MAX_RECORD_BYTES) return [{ ...plan }];
+  const groups: ArchiveItem[][] = [[]];
+  let room = MAX_RECORD_BYTES - bytesOf(headOf(plan));
+  const partRoom = MAX_RECORD_BYTES - bytesOf({ part: 99, parts: 99, archive: [] });
+  for (const item of plan.archive) {
+    const size = bytesOf(item) + 1;
+    if (size > room) { groups.push([]); room = partRoom; }
+    groups.at(-1)!.push(item);
+    room -= size;
+  }
+  return groups.map((archive, i) => (i === 0 ? { ...plan, archive, parts: groups.length } : { part: i + 1, parts: groups.length, archive }));
 }

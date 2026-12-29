@@ -62,7 +62,7 @@ describe("graphloom check on a task for the hub-janitor graph", () => {
     expect(report.definition?.stages.map((s) => s.id)).toEqual(["housekeeping"]);
     const described = await describeTask(f.taskPath);
     expect(described.environment).toEqual([]);
-    expect(described.definition.defaultBudgets).toEqual({ agentInvocations: 2, recoveryReserve: 1, jobs: 96 });
+    expect(described.definition.defaultBudgets).toEqual({ agentInvocations: 2, recoveryReserve: 1, jobs: 160 });
   }, 60_000);
 
   it("refuses a profile the plugin refuses, with its message", async () => {

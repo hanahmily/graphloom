@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { MAX_RECORD_BYTES, SAFE_RUN_ID } from "../src/constants.js";
 import { lookupRuns } from "../src/observations.js";
 import { CANDIDATE_CATEGORIES, CATEGORIES, FINAL_RUN_STATES, RUN_STATES, cutoffOf, dockerTimeMs, instantMs, previewLimit, purgeCandidates, type CandidateCategory, type InventoryEntry, type InventoryObs, type Observations, type PreviewVerdict } from "../src/observations.js";
-import { bytesOf, plan } from "../src/plan.js";
+import { bytesOf, plan, planRecords } from "../src/plan.js";
 import { parseProfile, type Profile } from "../src/profile.js";
 import { OBSERVED_AT, inspectPayloads, type PreviewSpec } from "../src/samples.js";
 import { parseObservations } from "../src/observations.js";
@@ -190,7 +190,9 @@ describe(`plan invariants over ${CASES} random worlds`, { timeout: 120_000 }, ()
           if (a !== undefined && b !== undefined) check(a.at <= b.at, "purges are not oldest first", seed);
         }
       }
-      check(bytesOf(out) <= MAX_RECORD_BYTES, "the plan is over the record bound", seed);
+      const parts = planRecords(out);
+      check(parts.every((part) => bytesOf(part) <= MAX_RECORD_BYTES), "a part of the plan is over the record bound", seed);
+      check(JSON.stringify(parts.flatMap((part) => part["archive"])) === JSON.stringify(out.archive), "the parts do not hold every archive once, in order", seed);
       check(JSON.stringify(plan(JSON.parse(JSON.stringify(obs)) as Observations, profile)) === JSON.stringify(out), "the plan is not deterministic", seed);
       if (out.archive.length + out.purge.length + out.dockerRemove.length > 0) nonEmpty += 1;
     }

@@ -127,7 +127,7 @@ describe("a backlog of purge candidates the hub refuses (the end-to-end repro)",
     const many = Array.from({ length: 500 }, (_, i) => ({ id: `a-${String(i).padStart(3, "0")}`, runId: `run-a-${i}`, state: "succeeded" as const, archivedAt: new Date(Date.parse(OBSERVED_AT) - (900 - i) * 86_400_000).toISOString() }));
     const refuseAll: World = { ...world, pageSize: 60, inventories: { purge: many }, previews: Object.fromEntries(many.map((e) => [e.id, { refused: "its worktree has uncommitted changes" }])) };
     const run = runOf(refuseAll, parseProfile(config));
-    const driven = drive({ config, reads: readsOf(run), budgets: { jobs: 96 } });
+    const driven = drive({ config, reads: readsOf(run), budgets: { jobs: 160 } });
     expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
     expect(driven.jobs.length).toBeLessThanOrEqual(61);
     expect(run.plan.purge).toEqual([]);
@@ -398,7 +398,7 @@ describe("an executor the runner does not serve", () => {
 describe("budgets and the profile", () => {
   it("declares the smallest legal agent budget and a sufficient jobs budget", () => {
     const budgets = createGraph().describe(REPORT_ONLY).defaultBudgets!;
-    expect(budgets).toEqual({ agentInvocations: 2, recoveryReserve: 1, jobs: 96 });
+    expect(budgets).toEqual({ agentInvocations: 2, recoveryReserve: 1, jobs: 160 });
     expect(budgets.recoveryReserve!).toBeLessThan(budgets.agentInvocations!);
     // The longest run, at the largest purgePreviewLimit (500): about 55 inspect jobs (4 probes, 5 inventories, up to 10 pages of
     // purge candidates, about 34 previews (25 full batches, up to 9 partial), 2 run lookups), the plan record, three write batches, the apply record and the
@@ -410,9 +410,9 @@ describe("budgets and the profile", () => {
 
   it("completes a run under exactly the declared jobs budget", () => {
     const run = runOf(HAPPY_WORLD, parseProfile(APPLYING));
-    const driven = drive({ config: APPLYING, reads: readsOf(run), budgets: { jobs: 96 } });
+    const driven = drive({ config: APPLYING, reads: readsOf(run), budgets: { jobs: 160 } });
     expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
-    expect(driven.jobs.length).toBeLessThan(96);
+    expect(driven.jobs.length).toBeLessThan(160);
   });
 
   it("stops, non-retryably, when no jobs are left", () => {
