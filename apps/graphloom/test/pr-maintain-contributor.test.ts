@@ -181,6 +181,43 @@ function classifierAgent(answer: Record<string, unknown> | "fail", jobs: JobSpec
   };
 }
 
+/** The ways an approval in force at Describe is gone, or cannot be told, when Approve reads the reviews again after the branch write (#578). */
+const LOST = ["dismissed", "unread", "partial"] as const;
+type Lost = (typeof LOST)[number];
+const REVIEWS_PATH = "/repos/acme/widget/pulls/7/reviews";
+
+/**
+ * A repository that dismisses stale approvals on a push, as the fake GitHub shows it: once `moved` says the head is another one,
+ * every approval reads DISMISSED. Then `unread` refuses the reviews from then on, and `partial` has more of them than the run reads.
+ */
+function losesApproval(g: FakeGitHub, lost: Lost, moved: () => boolean): void {
+  let done = false;
+  const before = g.onRequest;
+  g.onRequest = (req) => {
+    before?.(req);
+    if (!done && moved()) {
+      done = true;
+      const reviews = (g.reviews.get(7) ?? []).map((r) => (r.state === "APPROVED" ? { ...r, state: "DISMISSED" as const } : r));
+      const comment = (id: number): FakeReview => ({ id, user: "passer-by", body: "", state: "COMMENTED", commitId: HEAD, comments: [] });
+      g.reviews.set(7, lost === "partial" ? [...reviews, ...Array.from({ length: 301 }, (_, i) => comment(1_000 + i))] : reviews);
+      if (lost === "unread") g.refuseNext("GET", REVIEWS_PATH, 403, "Resource not accessible", 20);
+    }
+  };
+}
+const LOST_TEXT: Record<Lost, string> = { dismissed: "is dismissed after the branch write", unread: "could not be read again", partial: "not all read again" };
+/** Who approved (docs/design-pr-maintain.md §13.4): the maintainer a contributor's pull request, or, live on apache/skywalking-banyandb#1611, another committer the maintainer's own (`merge.selfApproval`). */
+const APPROVERS = {
+  "a contributor's, approved by the maintainer": { author: "contributor", by: { user: "maintainer", association: "MEMBER" }, includeAuthor: false },
+  "the maintainer's own, approved by another committer": { author: "maintainer", by: { user: "carol", association: "MEMBER" }, includeAuthor: true },
+} as const;
+const lostCases = (Object.keys(APPROVERS) as Array<keyof typeof APPROVERS>).flatMap((who) => [false, true].flatMap((reapproveAfterUpdate) => LOST.filter((lost) => lost === "dismissed" || !APPROVERS[who].includeAuthor).map((lost) => [who, reapproveAfterUpdate, lost] as const)));
+const lostProfile = (who: keyof typeof APPROVERS, reapproveAfterUpdate: boolean): Record<string, unknown> => ({
+  update: { scope: "all" },
+  loop: { author: "maintainer", includeAuthor: APPROVERS[who].includeAuthor },
+  merge: { enabled: false, selfApproval: "committer", ...(reapproveAfterUpdate ? { reapproveAfterUpdate } : {}) },
+});
+const lostReviews = (who: keyof typeof APPROVERS, commitId: string): FakeReview[] => [{ id: 1, ...APPROVERS[who].by, body: "LGTM", state: "APPROVED", commitId, comments: [] }];
+
 const writes = (g: FakeGitHub) => g.requests.filter((r) => r.method !== "GET" && r.path !== "/graphql");
 const pr = (g: FakeGitHub) => g.pulls[0]!;
 const comments = (g: FakeGitHub) => g.comments.get(7) ?? [];
@@ -508,6 +545,21 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(comments(first.github).filter((c) => c.body.includes("graphloom-triage-hold"))).toHaveLength(1);
   }, 240_000);
 
+  it("a behind head with no update due is routed when CI is green; red, it is left alone, with no label and no comment (#579)", async () => {
+    const approvedScope = { route: ROUTE, maintain: { update: { scope: "approved" } } };
+    const green = await run("prc-route-behind", { ...approvedScope, pull: { ...greenCi, mergeState: "BEHIND" } });
+    expect(green.report, `${green.report.stopReason}: ${green.report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(green.report.outcome).toMatchObject({ label: "routed" });
+    expect(stageOf(green.github)).toEqual(["gl:code-review"]);
+    // The branch is not updated: the review pins the head it was asked for.
+    expect(pr(green.github).headSha).toBe(HEAD);
+    const red = await run("prc-route-behind-red", { ...approvedScope, pull: { ...greenCi, mergeState: "BEHIND", checkSuites: [{ status: "completed", conclusion: "failure" }] } });
+    expect(red.report.outcome).toMatchObject({ label: "route-waiting" });
+    expect(red.report.blocker).toContain("the failure may come from the old base");
+    expect(stageOf(red.github)).toEqual([]);
+    expect(comments(red.github)).toEqual([]);
+  }, 240_000);
+
   it("documents-only is not routed and gets no label, without reading CI", async () => {
     const { report, github } = await run("prc-route-docs", { route: ROUTE, files: ["docs/design/x.md"], pull: { labels: [] } });
     expect(report.outcome).toMatchObject({ label: "route-waiting" });
@@ -568,6 +620,14 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
       expect(writes(github).filter((r) => r.method === "PUT" && r.path.endsWith("/issues/7/labels"))).toHaveLength(1);
     }, 120_000);
 
+    it("a behind head advances too under update.scope approved (#579)", async () => {
+      const { report, github } = await run("prc-advance-behind", { ...base, pull: { ...greenCi, mergeState: "BEHIND" }, maintain: { update: { scope: "approved" } }, reviews: clean("intake"), route: { enabled: true, ...adv() } });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "advanced" });
+      expect(stageOf(github)).toEqual(["gl:code-review"]);
+      expect(pr(github).headSha).toBe(HEAD);
+    }, 120_000);
+
     it("a clean code review adds gl:review-passed and nothing approves", async () => {
       const { report, github } = await run("prc-advance-code", { ...base, reviews: clean("code"), route: adv() });
       expect(report.outcome).toMatchObject({ label: "advanced" });
@@ -626,6 +686,14 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
       expect(String((agentJobs[0] as { prompt?: unknown; assignment?: unknown }).prompt ?? JSON.stringify(agentJobs[0]))).toContain("Fixed: Query copies now.");
       const state = await loadRunState(report.stateDir);
       expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "rereview"]);
+    }, 120_000);
+
+    it("a behind head is re-reviewed too under update.scope approved (#579)", async () => {
+      const { report, github } = await run("prc-rereview-behind", { ...base, pull: { ...greenCi, mergeState: "BEHIND" }, maintain: { update: { scope: "approved" } }, route: { enabled: true, ...reReview() }, classifier: answer("answered") });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "re-review-requested" });
+      expect(stageOf(github)).toEqual(["gl:code-review"]);
+      expect(pr(github).headSha).toBe(HEAD);
     }, 120_000);
 
     it("an item not addressed writes nothing and says which; a dry run writes nothing; a run that is not a re-review check is unchanged", async () => {
@@ -718,6 +786,23 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
       expect(withReview.report.outcome?.label).toBe("approved");
       expect(approvalsOf(withReview.github)).toEqual(["/repos/acme/widget/actions/runs/501/approve"]);
     }, 180_000);
+
+    it.each(lostCases)("%s, reapproveAfterUpdate %s: the update loses the approval (%s), and the run ends updated with CI not approved (#578)", async (who, reapproveAfterUpdate, lost) => {
+      const { report, github } = await run(`prc-lost-update-${lostCases.findIndex((c) => c[0] === who && c[1] === reapproveAfterUpdate && c[2] === lost)}`, {
+        ...trusted, maintain: lostProfile(who, reapproveAfterUpdate), reviews: lostReviews(who, HEAD), approveToken: true,
+        pull: { ...behind, author: APPROVERS[who].author, updateRuns: [ci(601)] },
+        setup: (g) => losesApproval(g, lost, () => pr(g).headSha !== HEAD),
+      });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "updated", nothingToDeliver: true });
+      expect(report.blocker).toContain(`CI not approved: no maintainer approval (`);
+      expect(report.blocker).toContain(LOST_TEXT[lost]);
+      if (lost === "dismissed") expect(report.blocker).toContain(`${APPROVERS[who].by.user}'s latest decision is dismissed after the branch write`);
+      expect(pr(github).headSha).not.toBe(HEAD);
+      expect(approvalsOf(github)).toEqual([]);
+      const state = await loadRunState(report.stateDir);
+      expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "update", "approve"]);
+    }, 120_000);
 
     it("the trust policy still holds an approved pull request's new head whose runs are not pull_request", async () => {
       const { report, github } = await run("prc-all-untrusted", { ...trusted, reviews: approved(), pull: { ...behind, updateRuns: [ci(601), ci(602, { event: "pull_request_target" })] } });
@@ -902,6 +987,26 @@ describe("pr-maintain's contributor loop: a changelog-only conflict (docs/design
       expect(await stages(report)).toEqual(["inspect", "describe", "integrate", "push"]);
     }, 180_000);
 
+    it.each(lostCases)("%s, reapproveAfterUpdate %s: the push loses the approval (%s), and the run ends pushed with CI not approved (#578)", async (who, reapproveAfterUpdate, lost) => {
+      const { report, github, remote, head } = await branchRun(`prc-lost-push-${lostCases.findIndex((c) => c[0] === who && c[1] === reapproveAfterUpdate && c[2] === lost)}`, ...entries, {
+        ...trusted, reviews: lostReviews(who, "d".repeat(40)), maintain: lostProfile(who, reapproveAfterUpdate), approve: true, pull: { author: APPROVERS[who].author },
+        setup: (g, { remote }) => {
+          const before = remote("rev-parse", "fix");
+          // The fake GitHub does not see the git push: once the branch moves, the pull request it serves is at the pushed head.
+          g.onRequest = (req) => { if (req.method === "GET" && req.path === "/repos/acme/widget/pulls/7") g.pulls[0]!.headSha = remote("rev-parse", "fix"); };
+          losesApproval(g, lost, () => remote("rev-parse", "fix") !== before);
+        },
+      });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "pushed", nothingToDeliver: true });
+      expect(report.blocker).toContain("CI not approved: no maintainer approval (");
+      expect(report.blocker).toContain(LOST_TEXT[lost]);
+      if (lost === "dismissed") expect(report.blocker).toContain(`${APPROVERS[who].by.user}'s latest decision is dismissed after the branch write`);
+      expect(remote("rev-parse", "fix")).not.toBe(head);
+      expect(writes(github).filter((r) => r.path.endsWith("/approve") || r.path === REVIEWS_PATH)).toEqual([]);
+      expect(await stages(report)).toEqual(["inspect", "describe", "integrate", "push", ...(reapproveAfterUpdate ? ["reapprove"] : []), "approve"]);
+    }, 180_000);
+
     it("a behind pull request GitHub's update reports conflicting only on the 422 goes to the changelog merge in the same run when the conflict is the changelog's", async () => {
       const behind = { mergeable: "MERGEABLE" as const, mergeState: "BEHIND", behindBy: 1, updateBranch: "conflict" as const };
       const { report, github, remote, head } = await branchRun("prc-cl-update-422", ...entries, { ...trusted, reviews: approved, maintain: { update: { scope: "all" } }, pull: behind });
@@ -968,21 +1073,23 @@ describe("pr-maintain's contributor loop: every shape of run decides only nodes 
     "blocked, behind on a later read": { mergeState: "BLOCKED", mergeable: "MERGEABLE" as const, mergeStateLater: { afterReads: 1, state: "BEHIND" } },
   };
   // `pipeline` (docs/design-pr-maintain.md §17): the review pipeline's options all on (intakeFirst, advance, re-review, ci.approveBeforeReview); only with Route on, where they act.
-  type Shape = [approved: boolean, state: keyof typeof states, scope: "default" | "all", route: boolean, kind: "code" | "docs", waiting: boolean, pipeline: boolean];
+  type Shape = [approved: boolean, state: keyof typeof states, scope: "default" | "all", route: boolean, kind: "code" | "docs", waiting: boolean, pipeline: boolean, ci: "green" | "red"];
   const shapes: Shape[] = [];
   const names = Object.keys(states) as Array<keyof typeof states>;
   for (const approved of [false, true]) for (const state of names) for (const scope of ["default", "all"] as const) for (const route of [false, true]) {
     // A code change with runs waiting for approval or none (the #1564 path ends in Route only when nothing waits); a documents-only one needs no runs.
     for (const pipeline of route ? [false, true] : [false]) {
-      for (const waiting of [false, true]) shapes.push([approved, state, scope, route, "code", waiting, pipeline]);
-      if (state !== "conflicting") shapes.push([approved, state, scope, route, "docs", false, pipeline]);
+      for (const waiting of [false, true]) shapes.push([approved, state, scope, route, "code", waiting, pipeline, "green"]);
+      if (state !== "conflicting") shapes.push([approved, state, scope, route, "docs", false, pipeline, "green"]);
+      // Red CI on a head with no branch work due, up to date or behind its base (#579).
+      if (route && state !== "conflicting" && scope === "default") shapes.push([approved, state, scope, route, "code", false, pipeline, "red"]);
     }
   }
 
-  it.each(shapes)("approved %s, %s, update.scope %s, route %s, %s change, runs waiting %s, pipeline %s: succeeds on declared edges", async (approved, state, scope, route, kind, waiting, pipeline) => {
+  it.each(shapes)("approved %s, %s, update.scope %s, route %s, %s change, runs waiting %s, pipeline %s, CI %s: succeeds on declared edges", async (approved, state, scope, route, kind, waiting, pipeline, ci) => {
     // A run id is at most 64 characters: the shape's index names the run.
-    const id = `prc-sweep-${shapes.findIndex((x) => x[0] === approved && x[1] === state && x[2] === scope && x[3] === route && x[4] === kind && x[5] === waiting && x[6] === pipeline)}`;
-    const { report } = await run(id, {
+    const id = `prc-sweep-${shapes.findIndex((x) => x[0] === approved && x[1] === state && x[2] === scope && x[3] === route && x[4] === kind && x[5] === waiting && x[6] === pipeline && x[7] === ci)}`;
+    const { report, github } = await run(id, {
       ...trusted,
       ...(pipeline ? { ci: { ...trusted.ci, approveBeforeReview: true } } : {}),
       ...(approved ? { reviews: approvedBy } : {}),
@@ -990,12 +1097,18 @@ describe("pr-maintain's contributor loop: every shape of run decides only nodes 
       ...(scope === "all" ? { maintain: { update: { scope: "all" } } } : {}),
       files: kind === "docs" ? ["docs/design/x.md"] : ["server/widget.go"],
       workflowRuns: waiting ? [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }] : [],
-      pull: { labels: kind === "docs" ? ["documentation"] : ["bug"], milestone: 1, ...structuredClone(states[state]), updateRuns: [{ id: 601, name: "CI", path: CI_WORKFLOW }], checkSuites: [{ status: "completed", conclusion: "success" }], commitStatuses: [{ context: "ci/legacy", state: "success" }] },
+      pull: { labels: kind === "docs" ? ["documentation"] : ["bug"], milestone: 1, ...structuredClone(states[state]), updateRuns: [{ id: 601, name: "CI", path: CI_WORKFLOW }], checkSuites: [{ status: "completed", conclusion: ci === "green" ? "success" : "failure" }], commitStatuses: [{ context: "ci/legacy", state: "success" }] },
     });
     expect(`${report.stopReason ?? ""} ${report.blocker ?? ""}`).not.toMatch(/undeclared edge|no route of declared edges/);
     expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
     const st = await loadRunState(report.stateDir);
     expect(forwardRefusalsOf(st)).toEqual([]);
+    // Where a code change ends in Route (no conflict, no update due, no run waiting), its label is its review's when CI is green, behind or
+    // not (#579); red CI is the author's only on a head that is not behind.
+    if (route && kind === "code" && !waiting && state !== "conflicting" && !(state === "behind" && scope === "all")) {
+      const stage = (pr(github).labels ?? []).filter((l) => l.startsWith("gl:"));
+      expect(stage).toEqual(ci === "green" ? [pipeline ? "gl:intake-review" : "gl:code-review"] : state === "blocked" ? ["gl:awaiting-author"] : []);
+    }
   }, 180_000);
 });
 

@@ -2,10 +2,10 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
- * Route (docs/design-pr-maintain.md §15; it folds in pr-triage): a pull request the graph has prepared (branch current,
+ * Route (docs/design-pr-maintain.md §15; it folds in pr-triage): a pull request the graph has prepared (no branch work due,
  * its CI runs approved, its kind label and milestone set) is moved to the stage that acts next with one guarded
  * transition of its stage label: red CI to `gl:awaiting-author` with one hold
- * comment; green CI to `gl:intake-review` (a feature) or `gl:code-review` (a fix). A documents-only pull request is not routed and
+ * comment (not on a head behind its base, whose failure may be the old base's); green CI to `gl:intake-review` (a feature) or `gl:code-review` (a fix). A documents-only pull request is not routed and
  * gets no label: no review graph reads it, and the maintainer decides. Every condition is read again here.
  * The state machine reads the run's evidence and says what is next, with no state of its own, so the graph and its
  * validator replay it alike. It writes only `gl:` stage labels and the hold comment; it runs no model and no code.
@@ -120,7 +120,7 @@ export function routing(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
   const pullRead = latest(evidence, GET_PULL.id, stale);
   if (pullRead === undefined) return read(GET_PULL.id, { number: p.number }, `read pull request #${p.number} again: is it still at ${head12}, and which stage label does it carry?`);
   refs.push(pullRead.record.ref);
-  const now = pullRead.failure === undefined ? (pullRead.github?.item as { state?: unknown; draft?: unknown; merged?: unknown; head?: { sha?: unknown }; labels?: unknown } | undefined) : undefined;
+  const now = pullRead.failure === undefined ? (pullRead.github?.item as { state?: unknown; draft?: unknown; merged?: unknown; head?: { sha?: unknown }; labels?: unknown; mergeableState?: unknown } | undefined) : undefined;
   if (now === undefined) return waiting(`not routed: pull request #${p.number} could not be read again (${clipped(pullRead.failure ?? "no item")})`);
   if (now.state !== "open" || now.head?.sha !== p.headSha) {
     return { kind: "done", outcome: "superseded", refs, reason: `pull request #${p.number} is ${now.state !== "open" ? String(now.state ?? "not open") : `at ${short(String(now.head?.sha ?? ""))}`} now, not open at ${head12}: nothing was routed` };
@@ -178,6 +178,8 @@ export function routing(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
     if (ci.state === "pending") return waiting(`not routed: CI of ${head12} is not settled (${ci.why}); routed once it is`);
     if (ci.state === "red") {
       if (ciWasRed && from === STAGE_AWAITING_AUTHOR) return waiting(`not routed: it waits for its author on this head's red CI (${ci.why}); routed again when the head changes or CI turns green`);
+      // The failure may come from the old base, so the author is not asked to act on it (#579); a green one is reviewed at the head it pins.
+      if ((typeof now.mergeableState === "string" && now.mergeableState !== "unknown" ? now.mergeableState : p.mergeableState) === "behind") return waiting(`not routed: CI is red (${ci.why}) on a head behind ${p.baseRef}, and the failure may come from the old base; routed once CI is green or the head is brought up to date`);
       to = STAGE_AWAITING_AUTHOR;
       why = `CI is red (${ci.why})`;
       red = ci.why;

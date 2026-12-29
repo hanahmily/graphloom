@@ -697,7 +697,12 @@ a pull request about to merge). Under `all`:
   replaced the head, Approve reads them **again** before approving (a repository that dismisses
   stale approvals records the dismissal then; a request for changes may have come meanwhile), and
   GitHub's state at that moment decides: `approvalGate` in `contributor.ts`, one function the graph
-  and the Approve validator share. By default (`scope: "approved"`) an update is not gated (it ran
+  and the Approve validator share. When that read shows the approval gone, fails or does not return every
+  review, no run is approved, and that is Approve's own outcome (0.22.0): the validator accepts it only on the
+  reviews recorded in Approve after the write, and only when no approval was written there; the run then ends
+  `updated` or `pushed`, naming whose approval is gone (the maintainer's, or the other committer's under
+  `merge.selfApproval`). Before, the run asked to end with Approve entered and not accepted, which the
+  controller does not admit, and stopped as a possible defect (found on apache/skywalking-banyandb #1611). By default (`scope: "approved"`) an update is not gated (it ran
   because the pull request was about to merge) and a push is.
 
 #### 13.4.1 A pending review pauses the branch work (0.14.0; off by default since 0.16.0)
@@ -1078,6 +1083,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
+| 0.22.0 (built) | A pull request behind its base with no update due on it is routed when its CI is green (§15.1, §15.4; found on apache/skywalking-banyandb with `update.scope: "approved"`, where none got its first review); red CI on such a head is not routed, by the loop's selection or by the node. Fix: an approval the run's own update or push lost ends the run `updated` or `pushed` with Approve accepted on the reviews it read again (§13.4), where it stopped as a possible defect (found on apache/skywalking-banyandb #1611); the reason names whose approval is gone, another committer's under `merge.selfApproval` included |
 | 0.21.0 (built) | `route.includeAuthor` (§15.8, default `true`): `false` keeps `loop.author`'s own pull requests out of routing, advance and re-review, in the loop hook and in the nodes; CI triage, updates, labels, CI approval, Re-approval and Merge still apply to them |
 | 0.20.0 (built) | `route.unknownKind` (§15.7): `wait` (default), `lean` (route on Describe's recorded classifier lean, else as a feature) or `feature`; the outcome text names the guess; no kind label is written |
 | 0.17.0 (built) | The review pipeline (§17): `ci.approveBeforeReview` (CI approved before any review, §17.3), `route.intakeFirst` (every kind to `gl:intake-review`), `route.advance` (a clean review of the head advances to `gl:code-review`, then `gl:review-passed`, §17.2), the round cap per stage with `route.reReview.maxIntakeReviews` and a hold comment (§17.4), and Re-review asking again for the stage that raised the items. Everything off by default |
@@ -1089,7 +1095,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.13.1 (built) | Optional `ci.protectedPaths` (§13.7): replaces the issue-fix profile's `protectedPaths` for the CI-approval diff check (condition 4) only; unset, behaviour is unchanged. `.github/`, local actions and scripts the trusted workflows run hold regardless. No kit change |
 | 0.13.0 (built) | pr-maintain applies no `gl:needs-maintainer` label any more (decided 2026-12-24; the label stayed after its cause was gone, kept the pull request out of the loop, and with a second stage label made the loops skip it as ambiguous, found on #1575). **Hold** posts its one comment per head and reason (idempotent by its marker) and nothing else; the run still ends `held`. **Route** does not route a documents-only pull request (`route-waiting`, no write). The contributor loop no longer skips a pull request for carrying the label: a later head or base is a new subject and is re-evaluated; `loop.labels.none` excludes a label the operator wants out. The label stays in `STAGE_LABELS` (a maintainer may still set it by hand; the other graphs still count it as a stage label) and the profile value `holds: "label"` keeps its name |
 | 0.12.3 (built) | Kit change only: the review kit gained `samechange.ts` (a head that moved by a merge of the base alone is the same change; [triage loop §6.1](design-pr-triage-loop.md#61-a-head-that-moved-only-by-a-merge-of-the-base-is-the-same-change)) and `transitionJob` a `reviewedHead` argument; pr-maintain uses neither |
-| (tests) | `pr-maintain-contributor.test.ts` sweeps every shape of contributor run (approved or not, up to date, behind, conflicting, or behind only on a later read; `update.scope` default or all; route on or off; code or documents-only; runs waiting or none) through the real controller, whose own traversal (`forwardRefusal`, `runTopology`) refuses a node the tail's edges do not reach: every shape must end `succeeded` with every visit on a declared edge. The fake GitHub's `mergeStateLater` makes a later read of the pull request say `behind`, the shape of 0.12.2's bug |
+| (tests) | `pr-maintain-contributor.test.ts` sweeps every shape of contributor run (approved or not, up to date, behind, conflicting, or behind only on a later read; `update.scope` default or all; route on or off; code or documents-only; runs waiting or none; CI green, or red where Route decides) through the real controller, whose own traversal (`forwardRefusal`, `runTopology`) refuses a node the tail's edges do not reach: every shape must end `succeeded` with every visit on a declared edge. The fake GitHub's `mergeStateLater` makes a later read of the pull request say `behind`, the shape of 0.12.2's bug |
 | 0.12.1 (built) | The contributor loop lists a behind documents-only pull request whose update is due (`update.scope: "all"`, or approved) under the branch-work key `…@<head12>-<base12>`, not routing's `-route-docs`, which never names the base: once one routing run succeeded for the head, every later tick skipped it as already succeeded and it was never brought up to date (found on apache/skywalking-banyandb #1524, #1563, #1566) |
 | 0.12.0 (built) | `update.scope: "all"` (§13.4): every behind pull request is kept current, approved or not; the `update → integrate` edge (a changelog-only conflict GitHub's update reports on its 422) and the `push → approve` edge (a pushed changelog merge goes on to Approve); CI is approved after an update or push, and at all under `scope: "all"`, only where the maintainer's approval is in force (the latest decision of `loop.author` is an approval on any commit). The hub's loop engine gains `retick` (loop design §6.2) so a `merged` run brings the next tick forward. Topology change: a run in flight on 0.11.x keeps its topology |
 | 0.11.0 (built) | Describe's title rule (§13.3): a conventional-commit title prefix sets the kind label after a present label and the closing issue's, before the classifier; optional `routing.titleTypes` |
@@ -1458,9 +1464,14 @@ labels (`design-pr-triage-loop.md` §3 and §6) is unchanged; what changed is wh
 
 Contributor loop only, off unless `graphs["pr-maintain"].route.enabled`. Describe or Approve
 reaches Route: Describe's `documents-only` end, and Approve when no run awaits approval
-(`nothing-to-approve`: the pull request is prepared). It does not run for a conflicting or
-behind pull request (Integrate, Update and Hold come first), for one the maintainer approved
-(that is Merge's, §14), nor for a draft. Topology: edges `describe → route` and
+(`nothing-to-approve`: the pull request is prepared). It does not run for a conflicting pull
+request or one whose update is due (Integrate, Update and Hold come first), for one the
+maintainer approved (that is Merge's, §14), nor for a draft. One that is behind its base with
+no update due on it is routed when its CI is green (0.22.0): under `update.scope: "approved"`
+the update waits for an approval, the approval follows the reviews, and the reviews wait for
+Route, so leaving it out kept it from ever getting its first review. A review pins the commit
+it starts on ([triage loop §6.2](design-pr-triage-loop.md#62-a-review-pins-the-commit-it-started-on)),
+so the base moving does not matter to it. Topology: edges `describe → route` and
 `approve → route`; Route is terminal.
 
 ### 15.2 The rule, read again at Route time
@@ -1475,7 +1486,10 @@ behind pull request (Integrate, Update and Hold come first), for one the maintai
      no write (a design document needs the maintainer, not a review graph);
    - otherwise a kind label from the profile's `routing` is needed (none: not routed); with
      CI **green**: `gl:intake-review` for a feature, `gl:code-review` for a fix (both kind
-     labels: feature wins); with CI **red**: `gl:awaiting-author` and one comment; CI
+     labels: feature wins); with CI **red**: `gl:awaiting-author` and one comment, but on a
+     head behind its base (as this read says, or Inspect's when GitHub is still computing it)
+     not routed and nothing written, since the failure may come from the old base (0.22.0; CI triage, §18, which asks
+     nothing of the author, may still rerun an unrelated failure first); CI
      **pending**: not routed, nothing written.
 4. The write is one `graphloom.github/transition-stage-label` call, bound to the head.
    A head that moved is `superseded`; stage labels changed by someone else meanwhile is
@@ -1504,7 +1518,9 @@ mode are in the key, so a head that was waiting and then settled is a new subjec
 run's success never stands for the real routing (the lesson of #1541's merge key). A
 pull request with CI still pending is skipped with the reason "ready to route, waiting for
 CI". The hook does not list one the maintainer approved, one with another stage label, a
-conflicting or behind one, or one with runs awaiting approval; a documents-only one is listed
+conflicting one, one with runs awaiting approval, or a behind one whose update is wanted
+(`update.scope: "all"`, `gl:review-passed`, or approved: its new head is routed) or whose CI is
+red (0.22.0; before, no behind one); a documents-only one is listed
 for routing even when behind or awaiting approval, unless an update is due (§13.6), since the
 route key never names the base and one routing run would stand for every later update (0.12.1). If the rollup says settled and
 Route's own reading says pending, the run ends `route-waiting` and the key is consumed until
@@ -1512,7 +1528,7 @@ the state changes.
 
 ### 15.5 The red-CI hold
 
-Red CI moves the pull request to `gl:awaiting-author` and posts one comment with the marker
+Red CI, on a head that is not behind its base (§15.2), moves the pull request to `gl:awaiting-author` and posts one comment with the marker
 `<!-- graphloom-triage-hold: <head, 40 hex> ci-red -->` (distinct from the maintain hold's
 `graphloom-pr-maintain-hold`). A run finds the marker and does not comment again. A pull
 request that is `gl:awaiting-author` with such a hold is routed again when its head differs
@@ -1819,7 +1835,7 @@ One state per pull request head. A new head is a new subject and starts again at
 | State | Label | Who acts | Exit |
 |---|---|---|---|
 | **CI approval** | none | Approve (§13.7) approves the waiting runs under the trust policy; with `ci.approveBeforeReview` it does not wait for the maintainer's approval of the head | runs approved: CI. Policy refuses (protected path, workflow, script, `pull_request_target`, a self-hosted runner): **held with one comment, no label**: the maintainer approves CI by hand |
-| **CI** | none | GitHub | green: Route. Red: `gl:awaiting-author` and one comment (§15.5). Pending: nothing is written; the loop lists the head again when CI settles (§15.4) |
+| **CI** | none | GitHub | green: Route. Red: `gl:awaiting-author` and one comment (§15.5), but nothing on a head behind its base (§15.2). Pending: nothing is written; the loop lists the head again when CI settles (§15.4) |
 | **Needs intake** | none | Route (§15, `route.intakeFirst`) moves it to `gl:intake-review` | the label is on |
 | **Intake review** | `gl:intake-review` | `pr-intake-review` run, which consumes the label when its review is posted | clean (`Intake review: no open items`): **Intake passed**. Open items: **Intake answered?** |
 | **Intake passed** | none, a clean intake review of this head | Advance (§17.2): `gl:code-review` | **Code review** |

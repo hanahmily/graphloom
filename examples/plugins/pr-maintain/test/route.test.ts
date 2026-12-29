@@ -114,6 +114,17 @@ describe("Route's decisions", () => {
     expect(routing([...after, ...comments("hi"), ...job("graphloom.github/create-issue-comment", { outcome: "created" })], pull(), live, false)).toMatchObject({ kind: "done", outcome: "routed" });
   });
 
+  it("red CI on a head behind its base, as Route's own read says or else Inspect's, asks nothing of the author; a green one is routed (#579)", () => {
+    const red = [...suites({ status: "completed", conclusion: "failure" }), ...statuses("success", 1)];
+    const old = "the failure may come from the old base";
+    waits([...fresh({ mergeableState: "behind" }), ...red], old);
+    waits([...fresh({ mergeableState: "unknown" }), ...red], old, pull({ mergeableState: "behind" }));
+    waits([...fresh({ mergeableState: "behind", labels: ["bug", "gl:awaiting-author"] }), ...comments(routeHoldMarker(OLD, "ci-red")), ...red], old, pull({ labels: ["bug", "gl:awaiting-author"] }));
+    // Brought up to date since Inspect read it: the failure is this head's on the current base.
+    expect(routing([...fresh({ mergeableState: "blocked" }), ...red], pull({ mergeableState: "behind" }), live, false)).toMatchObject({ kind: "job", job: { input: { to: "gl:awaiting-author" } } });
+    expect(routing([...fresh({ mergeableState: "behind" }), ...green], pull({ mergeableState: "behind" }), live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", input: { to: "gl:code-review", expectedHead: HEAD } } });
+  });
+
   it("a pull request waiting on its author is routed again only after routing's own hold, and only when the head changed or CI is green", () => {
     const waiting = [...fresh({ labels: ["bug", "gl:awaiting-author"] })];
     expect(routing(waiting, pull({ labels: ["bug", "gl:awaiting-author"] }), live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-issue-comments" } });

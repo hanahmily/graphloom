@@ -278,7 +278,9 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const inForce = approvalInForce(p.reviews, loop.author, p.author, m.merge?.selfApproval);
     // A pull request with a review pending (its trigger label) is not updated: the new head would supersede the review (§13.4.1).
     const pending = pendingReviewLabel(m, labels);
-    const behindDue = !conflicting && p.mergeState === "behind" && pending === undefined && (scopeAll || labels.includes(REVIEW_PASSED_LABEL) || approved);
+    const behind = !conflicting && p.mergeState === "behind";
+    const updateWanted = behind && (scopeAll || labels.includes(REVIEW_PASSED_LABEL) || approved);
+    const behindDue = updateWanted && pending === undefined;
     // A documents-only pull request has branch work only to be brought up to date once approved (Describe ends the rest).
     const branchWork = documentsOnly ? behindDue : conflicting || behindDue;
     // Merge-ready (§14): approved by the maintainer on this head, GitHub says clean, every check passed.
@@ -298,7 +300,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     }
     const lacksKind = kinds.length > 0 && !labels.some((l) => kinds.includes(l));
     const lacksMilestone = p.milestone === null;
-    if (pending !== undefined && !conflicting && p.mergeState === "behind" && (scopeAll || labels.includes(REVIEW_PASSED_LABEL) || approved)) pendingSkip = `not updated: a review is pending (${pending}); updated after it posts`;
+    if (pending !== undefined && updateWanted) pendingSkip = `not updated: a review is pending (${pending}); updated after it posts`;
     const reasons = [
       ...(mergeReady ? [`approved by ${loop.author}, clean and every check passed: ready to merge`] : []),
       ...(branchWork ? [conflicting ? "conflicts with its base" : scopeAll && !approved && !labels.includes(REVIEW_PASSED_LABEL) ? `behind its base (update.scope: all${inForce ? `, approved by ${loop.author}` : ", CI not approved without the maintainer's approval"})` : `behind its base and about to merge (${approved ? `approved by ${loop.author}` : REVIEW_PASSED_LABEL})`] : []),
@@ -313,8 +315,11 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // route.includeAuthor false (§15.8): no routing, advance or re-review subject for the maintainer's own; a red one is still
     // listed for CI triage.
     const kept = keptFromPipeline(m, p.author);
-    const routeShape = m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (p.mergeState !== "behind" && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind || (m.route.unknownKind ?? "wait") !== "wait");
     const routeCi = documentsOnly ? "docs" : p.ciState === "success" ? "ok" : p.ciState === "failure" || p.ciState === "error" ? "red" : undefined;
+    // A head behind its base is routed when its CI is green and no update of it is wanted (#579): the update comes first, its new head is
+    // routed. Red CI may come from the old base, so its author is not asked to act on it.
+    const behindRed = behind && routeCi === "red";
+    const routeShape = m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (!updateWanted && !behindRed && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind || (m.route.unknownKind ?? "wait") !== "wait");
     const triage = m.ci?.triage;
     const keptTriage = kept && routeCi === "red" && triage?.enabled === true;
     const routeWork = routeShape && (!kept || keptTriage);
@@ -354,6 +359,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     }
     if (reasons.length === 0 && pendingSkip !== undefined) { skip(head, pendingSkip); continue; }
     if (reasons.length === 0 && kept) { skip(head, `nothing else is due: ${KEPT_REASON}`); continue; }
+    if (reasons.length === 0 && m.route?.enabled === true && behindRed && stages.length === 0) { skip(head, "not routed: CI is red on a head behind its base, and the failure may come from the old base"); continue; }
     if (reasons.length === 0) { skip(head, documentsOnly ? "documents-only and described" : "nothing to prepare: labelled, with a milestone, no branch work due and no run awaiting approval"); continue; }
     // Merge work is its own subject: the head's earlier run (Describe, Approve) must not stand for it.
     // A dry run's success (`-merge`) must not stand for the real merge once `merge.dryRun` is off: the real one is `-merge-live`.
