@@ -84,47 +84,63 @@ const stages: GraphDefinition["stages"] = [
   { id: DELIVER_STAGE, name: "Deliver", requirementIds: [REQUIREMENT_DELIVERY] },
 ];
 
+/**
+ * The Fix stage changes the workspace, which would invalidate every earlier command-backed receipt (they anchor to the whole candidate
+ * unless they name an artifact). The read-only stages rest on what was read, not on the workspace, so they name an artifact no job
+ * produces: their receipts then carry no workspace identity, and an edit never invalidates them. Fix and Review rest on their agents'
+ * results; the tree check in Deliver (the staged tree must be the one the status, the diff and the review saw) holds the change.
+ */
+const STABLE = "ci-stable-v1";
+
 const REQUIREMENTS: GraphDefinition["requirements"] = [
   {
     id: REQUIREMENT_WINDOW,
     statement:
       "The window's failures were listed: every workflow, base branch and failing conclusion the profile names was read for runs created up to the window's end, the jobs of every failing run still active in the window were read, and the failed jobs that completed inside the window and that the ledger does not already hold are recorded, bounded, with what any bound cut counted. A window with none of them ends the run quiet.",
     evidenceSchema: "ci-window-v1",
+    identityArtifactSchema: STABLE,
   },
   {
     id: REQUIREMENT_EXCERPTS,
     statement: "One bounded excerpt per failed job: the failing piece of its log (around the first error and the failure markers, and the last lines), scrubbed of secret shapes and within the profile's byte bound. An expired log or a run that never started is a recorded result.",
     evidenceSchema: "ci-excerpts-v1",
+    identityArtifactSchema: STABLE,
   },
   {
     id: REQUIREMENT_CLUSTERS,
     statement: "The failures grouped by fingerprint (kind, unit, signature), each cluster with its class (infra, flaky, consistent, unknown) and owner (repository or pull request author), recomputed from the excerpts: every failure is in exactly one cluster.",
     evidenceSchema: "ci-clusters-v1",
+    identityArtifactSchema: STABLE,
   },
   {
     id: REQUIREMENT_SUMMARY,
     statement: "The summary recorded as the run's result is the one recomputed from the evidence, within its byte bound, the ledger now holds the window's failed jobs, and the graph made no GitHub write of any kind.",
     evidenceSchema: "ci-summary-v1",
+    identityArtifactSchema: STABLE,
   },
   {
     id: REQUIREMENT_ROOT_CAUSE,
     statement: "Every cluster claimed for analysis has its analysis recorded: the agent's ci-root-cause-v1 answer (or the failure it returned) with each claim's citations held against the excerpts the agent was given and the repository's lines at the base head; an answer whose citations do not hold is not established.",
     evidenceSchema: ROOT_CAUSE_CONTRACT,
+    identityArtifactSchema: ROOT_CAUSE_CONTRACT,
   },
   {
     id: REQUIREMENT_COVERAGE,
     statement: "Every cluster whose cause Analyze established has exactly one verdict (covered-by, possibly-covered-by, fixed-on-base or uncovered) recomputed from the pull request reads: the open and closed listings of the repository's pull requests and the changed files of the likely ones. A read that failed or a list that was cut makes the verdict possibly-covered-by, never uncovered.",
     evidenceSchema: "ci-coverage-v1",
+    identityArtifactSchema: STABLE,
   },
   {
     id: REQUIREMENT_FIX,
     statement: "The fix attempt for the first uncovered, consistent cluster is decided from the evidence: claimed in the ledger, then either unfixed with its reason or verified: the implementer reproduced the failure with a new test, the change touches no workflow or protected path and deletes no test, the profile's checks pass in the worktree and at least one fails at the base with only the new tests applied.",
     evidenceSchema: FIX_CONTRACT,
+    identityArtifactSchema: FIX_CONTRACT,
   },
   {
     id: REQUIREMENT_REVIEW,
     statement: "A read-only reviewer judged the verified change's whole diff against the established cause: approved (the cause addressed, no high finding), or asked for changes, which ends the attempt unfixed.",
     evidenceSchema: REVIEW_CONTRACT,
+    identityArtifactSchema: REVIEW_CONTRACT,
   },
   {
     id: REQUIREMENT_DELIVERY,
@@ -345,6 +361,8 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
           // Workflow and CI files, the graph's own state and agent configuration are never the fix's to change.
           writeScope: [".", "!.github", "!.graphloom", "!.circleci", "!.claude", "!.codex"],
           executor: CODING_AGENT,
+          // The shell is unrestricted inside the job: the run's sandbox (home hidden, root read-only, the worktree writable) is what holds it.
+          confinement: { kind: "bwrap", network: true, mask: [], binds: [] },
           input: { assignment: fixAssignment(profile, w, target, excerpts.length > 0 ? excerpts : [target.cluster.excerpt.join("\n")]), ...harness },
           onFailure: "return",
           ...clock,
@@ -381,7 +399,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
     }
     if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
     const proposal = proposalOf(profile, w, target, s.fix, s.review, s.changed, s.passed);
-    return command(DELIVER_STAGE, `Commit the verified change on the local branch ${branchOf(fp)} (nothing is pushed)`, { id: DELIVER_ID, argv: ["sh", "-c", DELIVER_SCRIPT, DELIVER_ID, branchOf(fp), proposal.message, proposal.body], timeoutMs: 120_000 }, true);
+    return command(DELIVER_STAGE, `Commit the verified change on the local branch ${branchOf(fp)} (nothing is pushed)`, { id: DELIVER_ID, argv: ["sh", "-c", DELIVER_SCRIPT, DELIVER_ID, branchOf(fp), proposal.message, proposal.body, s.tree], timeoutMs: 120_000 }, true);
   }
   if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
   if (p.kind === "unfixed") {

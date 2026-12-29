@@ -137,9 +137,10 @@ printf 'check %s %s\n' "$id" "$code"`;
 export const DELIVER_SCRIPT = String.raw`set -eu
 ${IDENTITY}
 ${GIT}
-branch="$1"; msg="$2"; body="$3"
+branch="$1"; msg="$2"; body="$3"; want="$4"
 g add -A -- . ':!.graphloom'
 tree=$(g write-tree)
+if [ "$tree" != "$want" ]; then echo "the staged tree is not the one verified and reviewed" >&2; exit 4; fi
 if g show-ref --verify --quiet "refs/heads/$branch"; then
 if [ "$(g rev-parse "$branch^{tree}")" != "$tree" ]; then echo "the branch $branch exists with a different change" >&2; exit 3; fi
 g checkout -q "$branch"
@@ -258,7 +259,7 @@ export type Step =
   | { kind: "check"; check: Profile["fix"]["checks"][number] }
   | { kind: "diff" }
   | { kind: "review-agent"; fix: FixResult; diff: { text: string; cut: boolean }; passed: string[]; reproduction: string }
-  | { kind: "deliver"; fix: FixResult; review: ReviewResult; changed: string[]; passed: string[] };
+  | { kind: "deliver"; fix: FixResult; review: ReviewResult; changed: string[]; passed: string[]; tree: string };
 
 export type FixProgress =
   | { kind: "next"; step: Step }
@@ -367,7 +368,7 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (diff.cut) return { kind: "unfixed", at: "review", reason: "the diff was cut at its bound: the reviewer approved a change it did not see in full" };
 
   const deliver = ran(evidence, DELIVER_ID, stale);
-  if (deliver === undefined) return { kind: "next", step: { kind: "deliver", fix, review, changed: paths, passed } };
+  if (deliver === undefined) return { kind: "next", step: { kind: "deliver", fix, review, changed: paths, passed, tree: total[2]! } };
   if (isProblem(deliver)) return { kind: "problem", problem: deliver.problem };
   const m = new RegExp(`^branch (${branchOf(fp).replace(/[/.]/g, "\\$&")}) ([0-9a-f]{40,64})$`, "m").exec(deliver.text);
   if (m === null) return { kind: "problem", problem: `the delivery printed no branch line: ${deliver.text.trim().slice(-200)}` };

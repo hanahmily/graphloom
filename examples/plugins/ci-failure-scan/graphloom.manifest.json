@@ -21,7 +21,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "efef2967980227c6cd0a5e89b095ed12d9706114dced9c58f028a8f4b293f425",
+    "sourceTree": "2608d979322c4746dd5a479fd9be0d5b48b6c317fa4994f780cd912c1441e3f2",
     "packageLock": "f6223ff6bc6a29a252169be4b961dd5ce52a35948ba67602025468ddfc876613",
     "files": {
       "package.json": "2f8e1b0d43c2dfb136897745905ad6b64f312e5c25e597fa9205cba8b295d16d",
@@ -36,8 +36,8 @@
       "src/extract.ts": "1c311ac52a2f6c9ced57ddd466b18144e6e266244d8a6b37a9bc0df49588d2f2",
       "src/extraction.ts": "a0de0841e0ff1f24bc8062326120abf85bae1e4309db030a43d9f21834d05aef",
       "src/fingerprint.ts": "52376915fa57946d81a2d508008b6fbc5d07c0970db6226834021b20a795f7ef",
-      "src/fix.ts": "06f2e5be180cb0761310d2aca77c699d2b5dddd1761ee800c0288e23e38cd549",
-      "src/graph.ts": "b1e7d967826129f220a9ce82759344c9394c495ee09a331cec380ee4497c41d1",
+      "src/fix.ts": "809c68c3bb395c082457e342aa10e56af8c4497636094a119c351582252b6faa",
+      "src/graph.ts": "9ab29723b5dc2e8eb963a47af1910618ca055045d5d7bc7f048af0143ab141aa",
       "src/index.ts": "f1fe8cb73e0b90017d74b27be2b21c8f94485cf9b66dcc19ae2e79112d2e100e",
       "src/ledger.ts": "62398984eaab3faf839f65c43ae2397b3706179084e82679ae3dcca5c58ae7bc",
       "src/loop.ts": "07b20828e8ced11da23189967269b03343d93301f99b43532a946e578d29d86c",
@@ -57,7 +57,7 @@
       "test/analyze.test.ts": "cfa6ca0702be7a2ba4aade5de000bfe20121bbd192221b7628b6f4786d255a01",
       "test/covered.test.ts": "fad06b4c58f90d1bbb5cc6980e5dabb5449c49b88438be380a96f1fc6e62ed9c",
       "test/extract.test.ts": "0f525eec8bd2eb5f36ca01650b1c03fc4f9caa5cabc74650ea84c504cec3bd52",
-      "test/fix.test.ts": "da727d332ad1580490473f5616c11ab925447837415bf42771b9fc4475016b37",
+      "test/fix.test.ts": "9ae5877cb006e8f6d266c076b15d137c40c43081616c56785577e4ca66c24a91",
       "test/graph.test.ts": "2ddd81ef72311dc012fd29377d6618f8b07c6e3aadb56061c7ac908e03bee05e",
       "test/ledger.test.ts": "72480bf008c13d10d015dd1ed9b1550c3837d1af5eded7c2bc71514ab4703cc9",
       "test/loop.test.ts": "0f03aa02c9d5e84f1e9ed710eed1fbfc33d7e11fcb3effe7028bf2a3b55fc8d3",
