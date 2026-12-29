@@ -358,10 +358,10 @@ describe("the hub-janitor graph with the real hub-maintenance executors", () => 
     expect(o.jobs.filter((j) => j.executor.id.endsWith("/run-lookup")).map((j) => (j.input as { runIds: string[] }).runIds)).toEqual([[`run-${submissionId(1)}`]]);
   });
 
-  it("the plugin's preview limit ceiling is the executor's run-inventory limit maximum, and the inventory takes the notBefore cursor", async () => {
+  it("the plugin's inventory limit ceiling is the executor's run-inventory limit maximum, and the inventory takes the notBefore cursor", async () => {
     const inventory = executors.find((e) => e.id.endsWith("/run-inventory"))! as unknown as { inputShape: { schema: { properties: { limit: { maximum: number }; notBefore: { type: string } } } } };
-    const { MAX_PREVIEW_LIMIT } = (await import(dist("constants.js"))) as { MAX_PREVIEW_LIMIT: number };
-    expect(MAX_PREVIEW_LIMIT).toBe(inventory.inputShape.schema.properties.limit.maximum);
+    const { MAX_INVENTORY_LIMIT } = (await import(dist("constants.js"))) as { MAX_INVENTORY_LIMIT: number };
+    expect(MAX_INVENTORY_LIMIT).toBe(inventory.inputShape.schema.properties.limit.maximum);
     expect(inventory.inputShape.schema.properties.notBefore.type).toBe("string");
   });
 
@@ -369,6 +369,24 @@ describe("the hub-janitor graph with the real hub-maintenance executors", () => 
     const lookup = executors.find((e) => e.id.endsWith("/run-lookup"))! as unknown as { inputShape: { schema: { properties: { runIds: { items: { pattern: string } } } } } };
     expect(SAFE_RUN_ID_SOURCE).toBe(lookup.inputShape.schema.properties.runIds.items.pattern);
     expect(SAFE_RUN_ID.source).toBe(SAFE_RUN_ID_SOURCE);
+  });
+
+  it("purges a backlog in several calls, past the runs the hub refused before, and reports the run files and what is left", async () => {
+    const refusal = "cannot delete run r: its worktree has uncommitted changes (notes.txt); pass force to discard them";
+    const entry = (i: number, days: number) => fakeArchiveEntry({ id: submissionId(i), state: "succeeded", archivedAt: ago(days, i % 24), acceptedAt: ago(days + 5) });
+    const refused = Array.from({ length: 30 }, (_, i) => entry(i, 200));
+    const clean = Array.from({ length: 110 }, (_, i) => entry(100 + i, 120));
+    const young = Array.from({ length: 10 }, (_, i) => entry(300 + i, 80));
+    const archive = [...refused, ...clean, ...young];
+    const refusedIds = refused.map((e) => e.id as string);
+    const world: World = { data: { submissions: [], archive, unpurged: { total: 150, refused: refusedIds.map((id) => ({ id, reason: "its worktree has uncommitted changes" })), unindexed: [] } }, containers: [], hubOptions: { purgeRefusals: Object.fromEntries(refusedIds.map((id) => [id, refusal])) } };
+    const o = await runJanitor(world, { ...APPLYING, history: { maxPurgesPerRun: 500 } });
+    expect(o.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
+    expect(o.records["report"].headline).toBe("applied: archived 0, purged 110, removed 0 container(s); 0 unknown, 0 refused, 0 failed; 30 purge(s) blocked by the hub; no findings");
+    expect(o.records["report"].runFiles).toMatchObject({ runs: 0, complete: true, notPurged: 40, refusedBefore: 30, refusedReasons: [{ reason: "its worktree has uncommitted changes", count: 30 }] });
+    const purged = new Set(archive.filter((e) => e.purgedAt !== undefined).map((e) => e.id));
+    expect(purged).toEqual(new Set(clean.map((e) => e.id)));
   });
 
   it("applies a full plan of 50 archives, 20 purges and 50 removals end to end", async () => {

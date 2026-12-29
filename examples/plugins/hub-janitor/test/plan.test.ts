@@ -455,12 +455,12 @@ describe("purges the hub refuses do not take slots (its own dry run decides)", (
     const candidates = many(41);
     const previews = Object.fromEntries(candidates.slice(0, 24).map((c) => [c.id, { refused: refusal(c.id) }]));
     const payloads = inspectPayloads(only({ purge: candidates }, { previews, pageSize: 10 }), profile);
-    // Inventory pages of 10 (each after the first starts at the newest candidate so far, inclusive, so it adds 9 new ones) are read as the candidates in hand run out.
-    expect(payloads.filter((x) => x["operation"] === "hub-purge-preview").map((c) => (c["items"] as unknown[]).length)).toEqual([10, 9, 9]);
+    // Inventory pages of 10 (each after the first starts after the newest candidate so far) are read as the candidates in hand run out.
+    expect(payloads.filter((x) => x["operation"] === "hub-purge-preview").map((c) => (c["items"] as unknown[]).length)).toEqual([10, 10, 10]);
     expect(payloads.filter((x) => x["operation"] === "run-inventory" && x["scope"] === "archived")).toHaveLength(3);
     const p = plan(parseObservations(payloads, profile), profile);
     expect(ids(p.purge)).toEqual(["s-24"]);
-    expect(p.candidates.purge).toMatchObject({ matched: 41, previewed: 28, wouldPurge: 4, blocked: 24, unknown: 0 });
+    expect(p.candidates.purge).toMatchObject({ matched: 41, previewed: 30, wouldPurge: 6, blocked: 24, unknown: 0 });
   });
 
   it("with no limit in the way, pages until the candidates are exhausted and plans nothing when every one is refused", () => {

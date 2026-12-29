@@ -13,8 +13,8 @@
     "purgeAfterDays": 90,
     "maxArchivesPerRun": 500,
     "highWaterSubmissions": 2000,
-    "maxPurgesPerRun": 20,
-    "purgePreviewLimit": 200
+    "maxPurgesPerRun": 500,
+    "purgePreviewLimit": 1000
   },
   "loop": {}
 }

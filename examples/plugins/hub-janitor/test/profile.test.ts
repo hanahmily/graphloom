@@ -19,7 +19,7 @@ describe("the shipped default profile", () => {
       docker: { minAgeHours: 24 },
       health: { minFreeDiskGiB: 10 },
       limits: { maxRemovalsPerRun: 50 },
-      history: { archiveSucceededAfterDays: 14, archiveCanceledAfterDays: 14, archiveFailedAfterDays: 30, archiveRehearsalsAfterDays: 1, archiveJanitorRunsAfterDays: 7, purgeAfterDays: 90, maxArchivesPerRun: 500, highWaterSubmissions: 2000, maxPurgesPerRun: 20, purgePreviewLimit: 200 },
+      history: { archiveSucceededAfterDays: 14, archiveCanceledAfterDays: 14, archiveFailedAfterDays: 30, archiveRehearsalsAfterDays: 1, archiveJanitorRunsAfterDays: 7, purgeAfterDays: 90, maxArchivesPerRun: 500, highWaterSubmissions: 2000, maxPurgesPerRun: 500, purgePreviewLimit: 1000 },
     });
     expect(shipped["loop"]).toEqual({});
   });
@@ -59,7 +59,7 @@ describe("parseProfile", () => {
     ["an age as text", { name: "x", history: { archiveCanceledAfterDays: "14" } }, /whole number/],
     ["more archives per run than the job budget covers", { name: "x", history: { maxArchivesPerRun: 1001 } }, /maxArchivesPerRun must be a whole number from 1 to 1000/],
     ["a high-water mark of zero", { name: "x", history: { highWaterSubmissions: 0 } }, /highWaterSubmissions must be a whole number from 1 to 10000/],
-    ["more purges per run than the executor takes", { name: "x", history: { maxPurgesPerRun: 21 } }, /maxPurgesPerRun must be a whole number from 1 to 20/],
+    ["more than 500 purges per run", { name: "x", history: { maxPurgesPerRun: 501 } }, /maxPurgesPerRun must be a whole number from 1 to 500/],
     ["more removals per run than the executor takes", { name: "x", limits: { maxRemovalsPerRun: 51 } }, /maxRemovalsPerRun must be a whole number from 1 to 50/],
     ["a zero cap", { name: "x", limits: { maxRemovalsPerRun: 0 } }, /maxRemovalsPerRun/],
     ["a purge that is not after the archive", { name: "x", history: { purgeAfterDays: 14 } }, /purgeAfterDays \(14\) must be greater than history\.archiveSucceededAfterDays \(14\)/],
@@ -67,8 +67,8 @@ describe("parseProfile", () => {
     ["a byte cap, which nothing enforces", { name: "x", limits: { maxBytesPerRun: "20g" } }, /limits\.maxBytesPerRun is not supported: nothing enforces a byte cap; use history\.maxPurgesPerRun/],
     ["a malformed byte cap, refused the same way", { name: "x", limits: { maxBytesPerRun: "lots" } }, /limits\.maxBytesPerRun is not supported/],
     ["a non-positive disk floor", { name: "x", health: { minFreeDiskGiB: 0 } }, /minFreeDiskGiB must be a positive number/],
-    ["a preview limit of zero", { name: "x", history: { purgePreviewLimit: 0 } }, /purgePreviewLimit must be a whole number from 1 to 500/],
-    ["a preview limit over 500", { name: "x", history: { purgePreviewLimit: 501 } }, /purgePreviewLimit must be a whole number from 1 to 500/],
+    ["a preview limit of zero", { name: "x", history: { purgePreviewLimit: 0 } }, /purgePreviewLimit must be a whole number from 1 to 1000/],
+    ["a preview limit over 1,000", { name: "x", history: { purgePreviewLimit: 1001 } }, /purgePreviewLimit must be a whole number from 1 to 1000/],
     ["a fractional preview limit", { name: "x", history: { purgePreviewLimit: 2.5 } }, /whole number/],
     ["a preview limit below the purge cap", { name: "x", history: { maxPurgesPerRun: 20, purgePreviewLimit: 19 } }, /purgePreviewLimit \(19\) must be at least history\.maxPurgesPerRun \(20\)/],
     ["a loop section with settings", { name: "x", loop: { every: "1d" } }, /loop must be empty/],
@@ -80,9 +80,11 @@ describe("parseProfile", () => {
     });
   }
 
-  it("takes a preview limit from the purge cap to 500, defaulting to 200", () => {
+  it("takes a preview limit from the purge cap to 1,000, defaulting to 200 or twice a larger cap", () => {
     expect(parseProfile({ name: "x" }).history.purgePreviewLimit).toBe(200);
-    expect(parseProfile({ name: "x", history: { purgePreviewLimit: 500 } }).history.purgePreviewLimit).toBe(500);
+    expect(parseProfile({ name: "x", history: { maxPurgesPerRun: 100 } }).history.purgePreviewLimit).toBe(200);
+    expect(parseProfile({ name: "x", history: { maxPurgesPerRun: 300 } }).history.purgePreviewLimit).toBe(600);
+    expect(parseProfile({ name: "x", history: { purgePreviewLimit: 1000 } }).history).toMatchObject({ maxPurgesPerRun: 20, purgePreviewLimit: 1000 });
     expect(parseProfile({ name: "x", history: { maxPurgesPerRun: 5, purgePreviewLimit: 5 } }).history.purgePreviewLimit).toBe(5);
   });
 

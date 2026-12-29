@@ -571,7 +571,7 @@ identity, times, state and clipped paths.
 
 The index is history, not authority. Tombstones alone reserve keys and answer
 repeated submissions; evicting an index entry never makes a request runnable
-again. Retention is bounded: the newest 5,000 entries and at most 8 MiB, the
+again, nor does it lose the run's files: the tombstone keeps the time of the archive, so a purge by age still finds the run (§4.3). Retention is bounded: the newest 5,000 entries and at most 8 MiB, the
 oldest evicted first when either bound is exceeded. Each archive rewrites the
 file through the same temporary-file, fsync and rename sequence as the snapshot.
 A crash between the index write and the snapshot commit leaves an entry for a
@@ -680,8 +680,9 @@ graphloom hub purge --archived --key widgets --rehearsal  # hub list filters sel
 `hub purge` accepts submission or run ids, or `--archived` with `hub list`'s
 filters (`--state`, `--graph`, `--repo`, `--key`, `--since`, `--until`, `--grep`;
 §3.1) plus `--before <iso|duration>` (archived before) and `--rehearsal`
-(rehearsal submissions only). A bulk purge reads the archive index, so a
-submission the index no longer lists is purged only by its id. Entries already
+(rehearsal submissions only). A bulk purge reads the archive index. A
+submission the index no longer lists has only its age to be found by: a bulk purge takes it with no filter or with
+`--before` alone, and any other filter leaves it out (its id always works). Entries already
 purged are skipped. Each submission is one request
 (`POST /v1/submissions/:id/purge`, body `{"dryRun"?, "force"?}`), so one refusal
 never stops the rest; the command exits 1 when any was refused.
@@ -712,6 +713,16 @@ For each submission the hub:
    home the run's state names and in the hub's own home) when it names this state
    directory.
 4. Marks the archive index entry `purgedAt` (§4.1) and refreshes retention.
+
+**What is not purged yet.** `GET /v1/submissions?...&unpurged=true` also answers, whatever the other filters:
+`unpurged: { total, refused, unindexed }`: how many archived submissions still have their files, the ones whose last purge or dry run
+the hub refused (`{ id, reason }`), and the ones the archive index has dropped (`{ id, runId, archivedBy }`, at most 10,000, those not refused
+before the refused). An archived submission counts while its index entry has no `purgedAt` or, without an entry, while `runs/<runId>`
+exists. `archivedBy` is the time of the archive from the tombstone; a tombstone written before that was kept takes the next later known time, so it is
+never earlier than the truth. A refusal is remembered in `purge-refusals.json` beside `scheduler.json` (at most 10,000, the kind of refusal in at most 120 characters, without the files it lists), written only when it changes and
+dropped by the next purge, or dry run without `--force`, that goes through. It is a hint: a lost or damaged file starts empty, and it is not in the tombstone, where it would take
+room older GraphLooms count. It decides nothing here: it lets whoever clears a backlog, the
+[hub janitor](design-hub-janitor.md#7-run-history-cleanup), ask about the others first.
 
 A purge is idempotent and finishes one that failed partway: the controller removes
 `state.json` only after the worktree and branch, so a state directory without it
@@ -777,9 +788,9 @@ the two hard bounds alone, and those cannot be reached by the room others took.
 
 With finished records of the size measured in use (3.2 KiB on average) and no archived
 submissions the hub holds about 3,400 finished ones, or 716 live ones, or 2,000
-finished and about 290 live. Each archived submission keeps a tombstone (some 350
-bytes, its key included) for the life of the store, which no archive or purge frees:
-10,000 of them take a quarter of the room, and the store takes at most some 40,000.
+finished and about 290 live. Each archived submission keeps a tombstone (some 390
+bytes, its key and the time of the archive included) for the life of the store, which no archive or purge frees:
+10,000 of them take over a quarter of the room, and the store takes at most some 36,000.
 
 **A submission of an older GraphLoom.** A launch runs the GraphLoom its run is pinned
 to, and reads `scheduler.json` with that version's rule. Before this rule there was one
@@ -1941,7 +1952,7 @@ its authentication remain a separately designed feature.
 | Request | Meaning |
 | --- | --- |
 | `POST /v1/submissions` | Durable task submission; body `{taskPath, key?, rehearsal?, preflight?}`; the optional body `key` is the idempotency key (a repeat answers with the existing submission) |
-| `GET /v1/submissions` and `GET /v1/submissions/:id` | Bounded list and detail; search parameters `state` (repeatable), `graph`, `repo`, `key`, `since`, `until`, `grep`, `limit`, `archived` (§3.1) |
+| `GET /v1/submissions` and `GET /v1/submissions/:id` | Bounded list and detail; search parameters `state` (repeatable), `graph`, `repo`, `key`, `since`, `until`, `grep`, `limit`, `archived` (§3.1), and `unpurged` (§4.3) |
 | `POST /v1/submissions/:id/{pause,resume,cancel,archive,policy}` | One route per typed command; body `{commandId?}`, and `remedy` for resume, `retry`/`renew` for policy; `GET /v1/submissions/:id/snapshot` is the monitor snapshot |
 | `POST /v1/submissions/:id/purge` | Remove an archived submission's run files, or report them with `dryRun`; body `{"dryRun"?, "force"?}` (§4.3) |
 | `POST /v1/limit` | Change the global concurrency limit; body `{limit}` |

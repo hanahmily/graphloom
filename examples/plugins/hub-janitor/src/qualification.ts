@@ -7,7 +7,7 @@ import { createGraph } from "./graph.js";
 import { maintenanceOf } from "./observations.js";
 import { parseProfile } from "./profile.js";
 import {
-  ARCHIVE_BACKLOG_WORLD, BACKLOG_WORLD, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, fullEvidence, inspectEvidence, inspectPayloads, recordEvidence, runOf,
+  ARCHIVE_BACKLOG_WORLD, BACKLOG_WORLD, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, PURGE_BACKLOG_WORLD, fullEvidence, inspectEvidence, inspectPayloads, recordEvidence, runOf,
   type ItemOutcome, type Run,
 } from "./samples.js";
 
@@ -85,6 +85,9 @@ const LARGE = { ...APPLYING, history: { maxArchivesPerRun: 500, highWaterSubmiss
 const archiveBacklog = runOf(ARCHIVE_BACKLOG_WORLD, parseProfile(LARGE));
 const archivePages = archiveBacklog.payloads.filter((p) => p["operation"] === "run-inventory" && p["notBefore"] !== undefined).length;
 const firstArchivePage = archiveBacklog.payloads.findIndex((p) => p["operation"] === "run-inventory" && p["notBefore"] !== undefined);
+const LARGE_PURGE = { ...APPLYING, history: { maxPurgesPerRun: 500 } };
+const purgeBacklog = runOf(PURGE_BACKLOG_WORLD, parseProfile(LARGE_PURGE));
+const lastPurgePage = purgeBacklog.payloads.map((p) => p["operation"]).lastIndexOf("run-inventory");
 const planParts = full(archiveBacklog).filter(isPlanRecord).length;
 /** The evidence with the `index`-th plan record left out. */
 const withoutPlanPart = (evidence: EvidenceRecord[], index: number): EvidenceRecord[] => {
@@ -124,6 +127,8 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   observed(`a backlog of runs to archive is paged through: ${archivePages} further inventory pages before the lookups`, inspectEvidence(archiveBacklog.payloads), "passed", LARGE),
   observed("an archive backlog of which only the first page was read", inspectEvidence(archiveBacklog.payloads.slice(0, firstArchivePage)), "inconclusive", LARGE),
   observed("a preview where the next page of runs to archive is due", inspectEvidence([...archiveBacklog.payloads.slice(0, firstArchivePage), backlogPayloads[firstPreview]!]), "failed", LARGE),
+  observed("a backlog of runs to purge is paged through, the ones the hub refused before last", inspectEvidence(purgeBacklog.payloads), "passed", LARGE_PURGE),
+  observed("a purge backlog of which the runs the hub refused before are still to be listed", inspectEvidence(purgeBacklog.payloads.slice(0, lastPurgePage)), "inconclusive", LARGE_PURGE),
   observed("a hub that refuses every purge and cannot answer the lookups is an observation", inspectEvidence(inspectPayloads({ ...HAPPY_WORLD, previewHubProblem: "hub answered 503", lookupHubProblem: "hub answered 503" })), "passed"),
   observed("hub-health without a clock", inspectEvidence(unreachableHealth), "failed"),
   observed("a profile the plugin refuses", inspectEvidence(inspectPayloads(HAPPY_WORLD)), "failed", { name: "x", docker: { minAgeHour: 1 } }),
@@ -139,6 +144,8 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   planned("a refused purge skipped and the next candidate taken is the plan", full(runOf({ ...HAPPY_WORLD, previews: { "s-old-1": { refused: "cannot delete run run-old-1: its worktree has uncommitted changes (a); the janitor never forces" } } }, parseProfile(REPORT_ONLY))), "passed"),
   planned("a backlog plan recomputed through the paging", full(backlog), "passed", BACKLOG),
   planned("a backlog plan that gave up on the refused heads and purges nothing", rewrite(full(backlog), "plan", (d) => ({ ...d, purge: [], purgeBefore: undefined })), "failed", BACKLOG),
+  planned("a purge backlog of several batches", full(purgeBacklog), "passed", LARGE_PURGE),
+  planned("a purge backlog cut to one batch although the profile allows more", rewrite(full(purgeBacklog), "plan", (d) => ({ ...d, purge: (d["purge"] as unknown[]).slice(0, 20) })), "failed", LARGE_PURGE),
   planned("a purge dropped although the hub would do it", rewrite(full(reportOnly), "plan", (d) => ({ ...d, purge: (d["purge"] as unknown[]).slice(1) })), "failed"),
   planned("a container whose run the lookup says is still live", rewrite(full(reportOnly), "plan", (d) => ({ ...d, dockerRemove: [...(d["dockerRemove"] as unknown[]), "c0ffee02"] })), "failed"),
   planned("a container of an archived run the lookup found (it is in no inventory)", full(runOf({ ...HAPPY_WORLD, runStates: { ...HAPPY_WORLD.runStates, "run-succ-1": "purged" } }, parseProfile(REPORT_ONLY))), "passed"),

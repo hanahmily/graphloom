@@ -132,7 +132,7 @@ export const CATEGORIES: Record<CandidateCategory, CategoryDef> = {
   failed: { id: "failed", scope: "live", states: ["failed"], rehearsal: false, ageDays: (p) => p.history.archiveFailedAfterDays, limit: archiveLimit, label: "failed runs to archive" },
   rehearsal: { id: "rehearsal", scope: "live", states: TERMINAL, rehearsal: true, ageDays: (p) => p.history.archiveRehearsalsAfterDays, limit: archiveLimit, label: "rehearsal runs to archive" },
   janitor: { id: "janitor", scope: "live", states: ["succeeded", "canceled"], rehearsal: false, graph: JANITOR_GRAPH, ageDays: (p) => p.history.archiveJanitorRunsAfterDays, limit: archiveLimit, label: "the janitor's own succeeded and canceled runs to archive" },
-  purge: { id: "purge", scope: "archived", states: TERMINAL, ageDays: (p) => p.history.purgeAfterDays, limit: (p) => previewLimit(p), label: "archived runs to purge" },
+  purge: { id: "purge", scope: "archived", states: TERMINAL, ageDays: (p) => p.history.purgeAfterDays, limit: (p) => Math.min(previewLimit(p), MAX_INVENTORY_LIMIT), label: "archived runs to purge" },
 };
 
 /** How many submissions the hub retains, by its own counts per state; undefined when it gave none. */
@@ -159,13 +159,17 @@ export function inventoryInput(def: CategoryDef, profile: Profile, observedMs: n
     ...(def.rehearsal !== undefined ? { rehearsal: def.rehearsal } : {}),
     ...(def.graph !== undefined ? { graph: def.graph } : {}),
     ...(def.notGraph !== undefined ? { notGraph: def.notGraph } : {}),
+    // Also the runs the hub's archive index has dropped: nothing but their age is known, which is all a purge goes by. The runs
+    // whose last purge the hub refused are left for after the others (`walkPurge`): they stay on the disk for good unless
+    // somebody looks, so they gather at the old end of the list and would take every preview.
+    ...(def.id === "purge" ? { unindexed: true, purgeRefused: false } : {}),
     limit: def.limit(profile),
   };
 }
 
 /** An inventory entry that really belongs to the category: the executor filtered it, and the plan checks again. */
 export function belongs(def: CategoryDef, entry: InventoryEntry, beforeMs: number): boolean {
-  if (!(def.states as readonly string[]).includes(entry.state)) return false;
+  if (!(def.states as readonly string[]).includes(entry.state) && !(def.scope === "archived" && entry.unindexed === true)) return false;
   if (def.rehearsal !== undefined && entry.rehearsal !== def.rehearsal) return false;
   if (def.graph !== undefined && entry.graph !== def.graph) return false;
   // The janitor never archives a run of its own graph that is younger than its own age.
@@ -299,10 +303,12 @@ export interface HubObs {
   errors: Record<string, string>;
 }
 export interface DockerObs { available: boolean; problem?: string }
-export interface DiskObs { ok: boolean; freeBytes?: number; totalBytes?: number; problem?: string }
+export interface DiskObs { ok: boolean; freeBytes?: number; totalBytes?: number; problem?: string; runFiles?: RunFilesObs }
+/** What the hub's run directories take: the `measured` ones of `runs`, all of them when `complete`; and `measured` of the `count` worktrees of its runs. */
+export type RunFilesObs = { ok: true; bytes: number; runs: number; measured: number; complete: boolean; worktrees?: { count: number; measured: number; bytes: number } } | { ok: false; problem: string };
 export interface Container { id: string; run: string; name?: string; createdAt?: string; state?: string }
 export interface ContainersObs { available: boolean; problem?: string; items: Container[]; total: number; truncated: boolean }
-export interface InventoryEntry { id: string; runId: string; state: string; at: string; graph?: string; rehearsal: boolean; drained: boolean }
+export interface InventoryEntry { id: string; runId: string; state: string; at: string; graph?: string; rehearsal: boolean; drained: boolean; /** The hub's archive index dropped it: its final state is unknown, and `at` is a time it was archived at or before. */ unindexed?: true }
 export interface InventoryObs {
   reachable: boolean;
   problem?: string;
@@ -314,12 +320,22 @@ export interface InventoryObs {
   returned: number;
   /** The executor cut its list (the limit or its size bound): more remains than the entries show. */
   cut: boolean;
+  /** Purge inventory: how many the `purgeRefused: false` filter left out. */
+  refused?: number;
+  /** Purge inventory: the archived runs the hub has not purged, whatever their age, and how many of them it refused to purge last time; absent from a hub that does not say. */
+  unpurged?: { total: number; refused: number; reasons: { reason: string; count: number }[] };
 }
 
 /** What a purge preview said about one candidate: the hub would purge it, the hub refuses it (with its reason), or it is not known. */
 export type PreviewVerdict = { kind: "ok"; outcome: "would-remove" | "already-purged" } | { kind: "blocked"; reason: string } | { kind: "unknown"; reason: string };
 /** The previews of the oldest purge candidates: the ids asked about (oldest first) and a verdict for each. */
-export interface PreviewObs { asked: string[]; verdicts: Record<string, PreviewVerdict>; problem?: string }
+export interface PreviewObs {
+  asked: string[];
+  verdicts: Record<string, PreviewVerdict>;
+  problem?: string;
+  /** Candidates left out because the hub refused them before and they were not asked about again (`walkPurge`). */
+  refusedUnasked?: number;
+}
 
 export type RunState = "live-terminal-drained" | "live-terminal-undrained" | "live-nonterminal" | "archived" | "purged" | "unknown";
 export const RUN_STATES: readonly RunState[] = ["live-terminal-drained", "live-terminal-undrained", "live-nonterminal", "archived", "purged", "unknown"];
@@ -384,8 +400,17 @@ export function parseDisk(payload: Payload | undefined, problems: string[]): Dis
     ok: disk["ok"],
     ...(num(disk["freeBytes"]) !== undefined ? { freeBytes: num(disk["freeBytes"])! } : {}),
     ...(num(disk["totalBytes"]) !== undefined ? { totalBytes: num(disk["totalBytes"])! } : {}),
+    ...(isRecord(disk["runFiles"]) ? { runFiles: parseRunFiles(disk["runFiles"]) } : {}),
     ...(text(disk["problem"]) !== undefined ? { problem: clip(text(disk["problem"])!) } : {}),
   };
+}
+
+function parseRunFiles(value: Payload): RunFilesObs {
+  const [bytes, runs, measured] = [num(value["bytes"]), num(value["runs"]), num(value["measured"])];
+  if (value["ok"] !== true || bytes === undefined || runs === undefined || measured === undefined) return { ok: false, problem: clip(text(value["problem"]) ?? "disk-usage reported no measure of the run files") };
+  const trees = isRecord(value["worktrees"]) ? value["worktrees"] : {};
+  const [count, sampled, treeBytes] = [num(trees["count"]), num(trees["measured"]), num(trees["bytes"])];
+  return { ok: true, bytes, runs, measured, complete: value["complete"] === true, ...(count !== undefined && sampled !== undefined && treeBytes !== undefined ? { worktrees: { count, measured: sampled, bytes: treeBytes } } : {}) };
 }
 
 export function parseContainers(payload: Payload | undefined, problems: string[]): ContainersObs {
@@ -419,6 +444,9 @@ export function parseContainers(payload: Payload | undefined, problems: string[]
   };
 }
 
+const refusalReasons = (value: unknown): { reason: string; count: number }[] =>
+  (Array.isArray(value) ? value : []).flatMap((item) => (isRecord(item) && text(item["reason"]) !== undefined && num(item["count"]) !== undefined ? [{ reason: clip(text(item["reason"])!), count: num(item["count"])! }] : [])).slice(0, 5);
+
 export function parseInventory(payload: Payload | undefined, label: string, problems: string[]): InventoryObs {
   const dead = (problem: string): InventoryObs => ({ reachable: false, problem, windowComplete: false, entries: [], matched: 0, returned: 0, cut: false });
   if (payload === undefined) return dead(`${label}: not read`);
@@ -445,6 +473,7 @@ export function parseInventory(payload: Payload | undefined, label: string, prob
       rehearsal: row["rehearsal"] === true,
       // A live row the executor lists is drained; an archived one has no launch.
       drained: row["drained"] !== false,
+      ...(row["unindexed"] === true ? { unindexed: true as const } : {}),
     });
   }
   if (malformed > 0) problems.push(`${label}: ${malformed} inventory row(s) could not be read`);
@@ -460,6 +489,8 @@ export function parseInventory(payload: Payload | undefined, label: string, prob
     matched,
     returned,
     cut: matched > returned || isRecord(payload["truncated"]),
+    ...(num(counts["refused"]) !== undefined ? { refused: num(counts["refused"])! } : {}),
+    ...(isRecord(payload["unpurged"]) && num(payload["unpurged"]["total"]) !== undefined ? { unpurged: { total: num(payload["unpurged"]["total"])!, refused: num(payload["unpurged"]["refused"]) ?? 0, reasons: refusalReasons(payload["unpurged"]["reasons"]) } } : {}),
   };
 }
 
@@ -559,8 +590,9 @@ export function walkArchive(profile: Profile, payloads: readonly Payload[], prob
  * The purge phase of the inspect stage, replayed from the payloads. The oldest purge candidates are previewed (the hub's
  * dry run) in batches of 20, oldest first, until `maxPurgesPerRun` of them are ones the hub would purge, the candidates
  * run out, or `purgePreviewLimit` have been previewed; when the page of candidates a run-inventory call returned is used
- * up and the hub listed more, the next page is read (`notBefore` the newest candidate so far, inclusive). Each step
- * depends on the payloads before it, so this is a state machine; the validator replays it from the evidence.
+ * up and the hub listed more, the next page is read (from after the newest candidate so far: its time and, among those that share it, its id, since
+ * runs the index dropped before their time was kept share one). Those
+ * pages leave out the runs the hub refused before, and what the limits still allow after them goes to pages of the refused ones, oldest first, so a refusal that was dealt with is noticed. Each step depends on the payloads before it, so this is a state machine; the validator replays it from the evidence.
  */
 export interface PurgeWalk {
   /** The purge phase's keys so far, with the next step's key last when its payload is not in yet. */
@@ -575,10 +607,16 @@ export interface PurgeWalk {
   asked: string[];
   verdicts: Record<string, PreviewVerdict>;
   problem?: string;
+  /** Candidates the hub refused before that this run did not ask about. */
+  refusedUnasked: number;
 }
 
+/** The last of `entries` in the order the executor lists them: where the next page goes on. */
+const lastOf = (entries: readonly InventoryEntry[], from = { at: 0, id: "" }): { at: number; id: string } =>
+  entries.map((e) => ({ at: instantMs(e.at)!, id: e.id })).reduce((a, b) => (byAt(a, b) < 0 ? b : a), from);
+
 export function walkPurge(profile: Profile, payloads: readonly Payload[], archive: ArchiveWalk = walkArchive(profile, payloads)): PurgeWalk {
-  const walk: PurgeWalk = { keys: [], inputs: {}, done: false, merged: undefined, asked: [], verdicts: {} };
+  const walk: PurgeWalk = { keys: [], inputs: {}, done: false, merged: undefined, asked: [], verdicts: {}, refusedUnasked: 0 };
   const observedMs = instantMs(payloads[0]?.["observedAt"]);
   const first = payloads[PURGE_INDEX];
   if (observedMs === undefined || first === undefined || !archive.done) return walk;
@@ -591,7 +629,17 @@ export function walkPurge(profile: Profile, payloads: readonly Payload[], archiv
   const cap = profile.history.maxPurgesPerRun;
   const entries = [...usable.entries];
   const known = new Set(entries.map((e) => e.id));
-  const mergedOf = (): InventoryObs => ({ ...usable, entries: [...entries], returned: entries.length, cut: usable.matched > entries.length });
+  /** The pages now read are those of the runs refused before: `refused` are the new ones they listed, and the last one listed is at `refusedUpTo`. */
+  let askingRefused = false;
+  const refused = new Set<string>();
+  let refusedUpTo = { at: 0, id: "" };
+  const refusedAsked = (): number => [...refused].filter((id) => previewed.has(id)).length;
+  // A run refused before counts as listed only once it was asked about: the others are `refusedUnasked`.
+  const mergedOf = (): InventoryObs => {
+    const shown = entries.filter((e) => !refused.has(e.id) || previewed.has(e.id));
+    const matched = usable.matched + refusedAsked();
+    return { ...usable, entries: shown, matched, returned: shown.length, cut: matched > shown.length };
+  };
   let lastCut = usable.cut;
   let pages = 1;
   let previewN = 0;
@@ -600,8 +648,9 @@ export function walkPurge(profile: Profile, payloads: readonly Payload[], archiv
   let index = PURGE_INDEX + 1 + archive.keys.length;
   for (;;) {
     walk.merged = mergedOf();
+    walk.refusedUnasked = Math.max(0, (usable.refused ?? 0) - refusedAsked());
     if (found >= cap || previewed.size >= limit) return { ...walk, done: true };
-    const candidates = purgeCandidates(walk.merged, profile, observedMs);
+    const candidates = purgeCandidates({ ...usable, entries }, profile, observedMs);
     const next = candidates.filter((e) => !previewed.has(e.id)).slice(0, Math.min(MAX_PREVIEW_BATCH, limit - previewed.size)).map((e) => e.id);
     if (next.length > 0) {
       previewN += 1;
@@ -624,11 +673,13 @@ export function walkPurge(profile: Profile, payloads: readonly Payload[], archiv
       continue;
     }
     // Every candidate in hand is previewed: read the next page when the hub listed more and the limits allow it.
-    if (!lastCut || pages >= MAX_PURGE_PAGES || candidates.length === 0) return { ...walk, done: true };
-    const newest = Math.max(...candidates.map((e) => instantMs(e.at)!));
+    const turnToRefused: boolean = !lastCut && !askingRefused && walk.refusedUnasked > 0;
+    if (pages >= MAX_PURGE_PAGES || (!turnToRefused && (!lastCut || candidates.length === 0))) return { ...walk, done: true };
+    const newest = askingRefused ? refusedUpTo : lastOf(candidates);
+    askingRefused ||= turnToRefused;
     const key: InspectKey = `purge-page-${pages}`;
     walk.keys.push(key);
-    walk.inputs[key] = { ...inventoryInput(def, profile, observedMs), notBefore: isoOf(newest) };
+    walk.inputs[key] = { ...inventoryInput(def, profile, observedMs), ...(askingRefused ? { purgeRefused: true } : {}), ...(turnToRefused ? {} : { notBefore: isoOf(newest.at), afterId: newest.id }) };
     const payload = payloads[index];
     if (payload === undefined) return walk;
     const pageInv = usableInventory(def, parseInventory(payload, "purge", ignore), profile, observedMs);
@@ -637,10 +688,18 @@ export function walkPurge(profile: Profile, payloads: readonly Payload[], archiv
       if (known.has(entry.id)) continue;
       known.add(entry.id);
       entries.push(entry);
+      if (askingRefused) refused.add(entry.id);
       added += 1;
     }
-    // A page that adds nothing new, or is not a usable answer, ends the paging (no loop on a hub that repeats itself).
-    lastCut = pageInv !== undefined && pageInv.cut && added > 0;
+    // A page that adds nothing new, or is not a usable answer, ends the paging (no loop on a hub that repeats itself). One of the
+    // refused runs may list only those this run was just refused: it goes on while its last one is later than the page's before.
+    let onwards = added > 0;
+    if (askingRefused) {
+      const upTo = lastOf(pageInv?.entries ?? [], refusedUpTo);
+      onwards ||= byAt(upTo, refusedUpTo) > 0;
+      refusedUpTo = upTo;
+    }
+    lastCut = pageInv !== undefined && pageInv.cut && onwards;
     pages += 1;
     index += 1;
   }
@@ -658,7 +717,7 @@ export function lookupBatches(profile: Profile, payloads: readonly Payload[]): s
  * (hub reachable) the six candidate inventories, then the further pages of the archive inventories (`walkArchive`), then the purge phase (`walkPurge`: previews of the oldest purge
  * candidates, and further inventory pages) and the lookups of the runs of the containers that could go (batches of 50).
  * The sequence is a function of the payloads and the profile alone, so the validator recomputes it. At most
- * 4 + 6 + 30 archive pages + 9 purge pages + about 34 previews (a partial batch per page) + 2 lookups = about 85 jobs.
+ * 4 + 6 + 30 archive pages + 19 purge pages + about 70 previews (a partial batch per page) + 2 lookups = about 131 jobs.
  */
 export function expectedKeys(profile: Profile, payloads: readonly Payload[]): InspectKey[] {
   const keys: InspectKey[] = [...BASE_KEYS];
@@ -686,7 +745,7 @@ export type InspectState =
 const INSTRUCTIONS: Record<CandidateCategory | "hub-health" | "docker-health" | "disk-usage" | "docker-list", string> = {
   "hub-health": "Read the hub's health and the hub's own clock",
   "docker-health": "Check that Docker is installed and its daemon answers",
-  "disk-usage": "Read the free space where the hub keeps its state",
+  "disk-usage": "Read the free space where the hub keeps its state, and what the run files take of it",
   "docker-list": "List the GraphLoom-labelled containers",
   succeeded: "List succeeded runs old enough to archive",
   canceled: "List canceled runs old enough to archive",
@@ -723,7 +782,7 @@ export function inspectState(profile: Profile, payloads: readonly Payload[]): In
     const runIds = lookupBatches(profile, payloads)[Number(key.slice("run-lookup-".length)) - 1]!;
     return { kind: "next", step: { key, operation, input: { runIds }, instruction: `Look up ${runIds.length} run(s) the containers name (${key.slice("run-lookup-".length)} of ${lookupBatches(profile, payloads).length})` } };
   }
-  if (operation !== "run-inventory") return { kind: "next", step: { key, operation, input: {}, instruction: INSTRUCTIONS[key as keyof typeof INSTRUCTIONS] } };
+  if (operation !== "run-inventory") return { kind: "next", step: { key, operation, input: key === "disk-usage" ? { runFiles: true } : {}, instruction: INSTRUCTIONS[key as keyof typeof INSTRUCTIONS] } };
   const observedMs = instantMs(payloads[0]?.["observedAt"]);
   if (observedMs === undefined) return { kind: "problem", problem: "hub-health reported no usable observedAt" };
   return { kind: "next", step: { key, operation, input: inventoryInput(CATEGORIES[key as CandidateCategory], profile, observedMs, overHighWater(parseHub(payloads[0], []), profile)), instruction: INSTRUCTIONS[key as CandidateCategory] } };
@@ -796,7 +855,7 @@ export function parseObservations(payloads: readonly Payload[], profile: Profile
   if (purgeFirst !== undefined) inventories.purge = parseInventory(purgeFirst, "purge", problems);
   const purge = walkPurge(profile, payloads, archive);
   if (purge.merged !== undefined) inventories.purge = purge.merged;
-  const previews: PreviewObs = { asked: purge.asked, verdicts: purge.verdicts, ...(purge.problem !== undefined ? { problem: purge.problem } : {}) };
+  const previews: PreviewObs = { asked: purge.asked, verdicts: purge.verdicts, ...(purge.problem !== undefined ? { problem: purge.problem } : {}), ...(purge.refusedUnasked > 0 ? { refusedUnasked: purge.refusedUnasked } : {}) };
   const lookups: LookupObs = { asked: [], states: {} };
   for (const [i, runs] of lookupBatches(profile, payloads).entries()) {
     lookups.asked.push(...runs);

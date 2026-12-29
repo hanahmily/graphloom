@@ -298,6 +298,25 @@ describe("hub purge", () => {
     expect(Object.fromEntries((search.archived ?? []).map((entry) => [entry.id, entry.purgedAt !== undefined]))).toEqual({ [widgets.id]: true, [gadgets.id]: false, [rehearsal.id]: true });
   });
 
+  it("purges in bulk by age the runs the archive index dropped too, but not under a filter on what only the index knew", async () => {
+    const hub = await purgeHub();
+    const dropped = await finishedAndArchived(hub, "dropped-1");
+    const kept = await finishedAndArchived(hub, "kept-1");
+    const runs = [await runFor(hub, dropped), await runFor(hub, kept)] as const;
+    // As archiving past the index's 5,000 entries does.
+    const index = (hub.service.hub as unknown as { archiveIndex: { entries: unknown[] } }).archiveIndex;
+    index.entries = index.entries.slice(1);
+    const common = ["--socket", hub.socket];
+    expect((await invoke(["purge", "--archived", "--key", "1", "--dry-run", ...common])).out).not.toContain(dropped.id);
+    expect((await invoke(["purge", "--archived", "--before", "2000-01-01", ...common])).out).toBe("Purged 0 submissions (0 B freed).");
+    const dry = await invoke(["purge", "--archived", "--before", "0m", "--dry-run", ...common]);
+    expect(dry.out).toContain(`would purge ${dropped.id}`);
+    expect(dry.out).toContain(`would purge ${kept.id}`);
+    expect((await invoke(["purge", "--archived", ...common])).code).toBe(0);
+    for (const run of runs) expect(existsSync(run.stateDir) || existsSync(run.worktreePath)).toBe(false);
+    expect((await invoke(["purge", "--archived", ...common])).out).toBe("Purged 0 submissions (0 B freed), 1 already purged.");
+  });
+
   it("purges a run of a graph without a repository through its private repository, never the submission's recorded path", async () => {
     const hub = await purgeHub();
     const item = await finishedAndArchived(hub, "survey-1");

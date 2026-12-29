@@ -17,7 +17,7 @@ import { EXECUTOR_PREFIX, HOUSEKEEPING_STAGE } from "./constants.js";
 import { parseObservations } from "./observations.js";
 import { planRecords } from "./plan.js";
 import { ProfileError, parseProfile, type Profile } from "./profile.js";
-import { ARCHIVE_BACKLOG_WORLD, BACKLOG_WORLD, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, runOf, type ItemOutcome, type Run, type World } from "./samples.js";
+import { ARCHIVE_BACKLOG_WORLD, BACKLOG_WORLD, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, PURGE_BACKLOG_WORLD, runOf, type ItemOutcome, type Run, type World } from "./samples.js";
 import { applyRecord, buildReport } from "./report.js";
 import { asRecorded } from "./run-data.js";
 
@@ -63,6 +63,8 @@ export function rehearsalFor(profile: Profile): GraphRehearsal {
     "blocked-backlog": scenarioOf(runOf(BACKLOG_WORLD, profile)),
     // A hub over the high-water mark with more runs to archive than one inventory page, one record or one write batch holds.
     "archive-backlog": scenarioOf(runOf(ARCHIVE_BACKLOG_WORLD, profile)),
+    // Archived runs to purge that take several inventory pages, previews and (with a cap over one batch) purge batches.
+    "purge-backlog": scenarioOf(runOf(PURGE_BACKLOG_WORLD, profile)),
   };
   if (profile.apply) {
     const happy: World = HAPPY_WORLD;

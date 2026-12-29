@@ -727,6 +727,69 @@ describe("archive index", () => {
     expect(kept.at(-1)?.key).toBe("k6");
     expect(Buffer.byteLength(await readFile(path.join(f.directory, "archive-index.json"), "utf8"))).toBeLessThanOrEqual(1200 + 1);
   });
+  it("still names the unpurged submissions its index dropped, with a time they were archived at or before, for as long as their run directory exists", async () => {
+    const f = await fixture(0); await f.hub.close({ graceMs: 0 });
+    const options = { ...f.options, archiveIndexBounds: { entries: 2, bytes: 1024 * 1024 } };
+    const hub = await openHub(options); hubs.push(hub);
+    const archived = [];
+    for (const key of ["k1", "k2", "k3", "k4"]) { archived.push(await cancelAndArchive(hub, key)); f.advance(60_000); }
+    const [k1, k2, k3, k4] = archived as [typeof archived[0], typeof archived[0], typeof archived[0], typeof archived[0]];
+    const everything = new Set(archived.map((item) => item.runId));
+    const times = Object.fromEntries((JSON.parse(await readFile(path.join(f.directory, "scheduler.json"), "utf8")) as { tombstones: { id: string; archivedAt: string }[] }).tombstones.map((item) => [item.id, item.archivedAt]));
+    expect(hub.unpurgedArchives(everything)).toEqual({ total: 4, refused: [], unindexed: [{ id: k1.id, runId: k1.runId, archivedBy: times[k1.id] }, { id: k2.id, runId: k2.runId, archivedBy: times[k2.id] }] });
+    // Purged runs are gone from it: an indexed one by its mark, a dropped one by its missing directory.
+    await hub.markPurged(k3.id);
+    expect(hub.unpurgedArchives(new Set([k2.runId, k3.runId]))).toMatchObject({ total: 2, unindexed: [{ id: k2.id }] });
+    await hub.close({ graceMs: 0 });
+
+    // A store of an older GraphLoom: its tombstones have no time, so the next one the hub knows stands for it, never an earlier one.
+    const file = path.join(f.directory, "scheduler.json");
+    const stored = JSON.parse(await readFile(file, "utf8")) as { tombstones: { archivedAt?: string }[] };
+    for (const item of stored.tombstones) delete item.archivedAt;
+    await writeFile(file, `${JSON.stringify(stored)}\n`);
+    const reopened = await openHub(options); hubs.push(reopened);
+    const third = reopened.archived()[0]!.archivedAt;
+    expect(reopened.archived()[0]!.id).toBe(k3.id);
+    expect(reopened.unpurgedArchives(everything).unindexed.map((item) => item.archivedBy)).toEqual([third, third]);
+    expect(Date.parse(third)).toBeGreaterThan(Date.parse(times[k2.id]!));
+    expect(k4.id).toBe(reopened.archived()[1]!.id);
+  });
+  it("remembers a refused purge across restarts, until one is not refused", async () => {
+    const f = await fixture(0);
+    const item = await cancelAndArchive(f.hub, "a");
+    await cancelAndArchive(f.hub, "b");
+    const before = await readFile(path.join(f.directory, "scheduler.json"), "utf8");
+    await f.hub.markPurgeRefused(item.id, "its worktree has uncommitted changes");
+    // The state admission counts, and older GraphLooms read, does not grow with it.
+    expect(await readFile(path.join(f.directory, "scheduler.json"), "utf8")).toBe(before);
+    await f.hub.close({ graceMs: 0 });
+    const hub = await openHub(f.options); hubs.push(hub);
+    expect(hub.unpurgedArchives(new Set())).toMatchObject({ total: 2, refused: [{ id: item.id, reason: "its worktree has uncommitted changes" }] });
+    expect(await hub.submit(request("a"))).toMatchObject({ archived: true, id: item.id });
+    await hub.markPurgeRefused(item.id, undefined);
+    expect(hub.unpurgedArchives(new Set()).refused).toEqual([]);
+    await hub.markPurgeRefused("s-unknown", "x");
+    expect(hub.unpurgedArchives(new Set()).refused).toEqual([]);
+    await hub.markPurgeRefused(item.id, "x");
+    await hub.close({ graceMs: 0 });
+    await writeFile(path.join(f.directory, "purge-refusals.json"), "{not json");
+    const again = await openHub(f.options); hubs.push(again);
+    expect(again.unpurgedArchives(new Set())).toMatchObject({ total: 2, refused: [] });
+  });
+  it("names a dropped submission the hub would purge however many refused ones are older", async () => {
+    const f = await fixture(0);
+    await f.hub.close({ graceMs: 0 });
+    const file = path.join(f.directory, "scheduler.json");
+    const stored = JSON.parse(await readFile(file, "utf8")) as { hubId: string; tombstones: unknown[] };
+    const at = (i: number) => new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString();
+    stored.tombstones = Array.from({ length: 10_001 }, (_, i) => ({ archived: true, id: `s-${i}`, runId: `hub-${i}`, requestDigest: "sha256:a", contentDigest: "sha256:b", archivedAt: at(i) }));
+    await writeFile(file, `${JSON.stringify(stored)}\n`);
+    await writeFile(path.join(f.directory, "purge-refusals.json"), JSON.stringify({ schemaVersion: 1, hubId: stored.hubId, refused: Array.from({ length: 10_000 }, (_, i) => [`s-${i}`, "dirty"]) }));
+    const hub = await openHub(f.options); hubs.push(hub);
+    const { total, refused, unindexed } = hub.unpurgedArchives(new Set(Array.from({ length: 10_001 }, (_, i) => `hub-${i}`)));
+    expect([total, refused.length, unindexed.length]).toEqual([10_001, 10_000, 10_000]);
+    expect(unindexed.at(-1)).toEqual({ id: "s-10000", runId: "hub-10000", archivedBy: at(10_000) });
+  });
   it("starts empty for a store without an index and sets a damaged index aside without faulting", async () => {
     const f = await fixture(0);
     expect(f.hub.archived()).toEqual([]);

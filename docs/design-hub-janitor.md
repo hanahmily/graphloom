@@ -75,15 +75,15 @@ full catalog (caps, outcome words, the never-force rule) is in
 |---|---|---|
 | `hub-health` | read | The hub's `GET /v1/health` reply summarized (counts, slots, warnings) and `observedAt`, the graph's only clock. An absent socket or an unreachable hub is a result |
 | `docker-health` | read | CLI present, daemon reachable (`docker info`); absent Docker is a result, not an error |
-| `disk-usage` | read | Total and free bytes of the file system holding the hub's state directory (`GRAPHLOOM_HUB_STATE`); not per-directory sizes |
+| `disk-usage` | read | Total and free bytes of the file system holding the hub's state directory (`GRAPHLOOM_HUB_STATE`) and, asked with `runFiles: true` as the janitor does, what the run files take: the run directories, and a sample of the runs' worktrees, measured with `du` for at most 30 seconds together (section 7, "What the run files take") |
 | `docker-list` | read | GraphLoom-labelled **containers** (`graphloom.run` label), with state, creation time and run id. Images are pinned by digest and never pulled by the runner, so removing one breaks docker-confined jobs; volumes are bind mounts. v1 cleans up containers only |
-| `run-inventory` | read | The hub's submissions (`scope: "live"`) or archive entries (`"archived"`) older than an instant, by state, rehearsal and graph, oldest first, from the hub's read API (`GET /v1/submissions`, the hub's whole window), not by scanning files |
+| `run-inventory` | read | The hub's submissions (`scope: "live"`) or archive entries (`"archived"`) older than an instant, by state, rehearsal and graph, oldest first, from the hub's read API (`GET /v1/submissions`, the hub's whole window), not by scanning files. For archived runs also those the archive index has dropped (`unindexed`), with or without the ones the hub refused to purge before (`purgeRefused`), and how many are not purged in all |
 | `hub-purge-preview` | read | A purge dry run for up to 20 ids, which makes every check the purge makes (a worktree with uncommitted changes, a branch with extra commits and a live controller are refused, with the hub's reason). The janitor previews its oldest purge candidates, so a candidate the hub refuses never takes a slot (section 7) |
 | `run-lookup` | read | What the hub says each of up to 50 run ids is: `live-terminal-drained`, `live-terminal-undrained`, `live-nonterminal`, `archived`, `purged` or `unknown`, from the same lookup `docker-remove` repeats before every removal. The janitor asks about the runs of its candidate containers |
 | `record` | read | Puts a label and a JSON value (at most 12,000 bytes) into evidence: how the plan, the apply record and the report are recorded |
 | `hub-archive` | write | Archive named submissions through `POST /v1/submissions/:id/archive`. The executor re-reads each submission first: it must still be in the planned state at the planned `updatedAt`, terminal, with its launch drained, and not the janitor's own run. No command id is sent (the server ignores one); archiving an already archived id returns its tombstone, reported `already`, so a retry is safe |
 | `docker-remove` | write | `docker rm -v` of named containers, after inspecting each at that moment: it must carry the GraphLoom label, be stopped (exited, created or dead), and its run must be known to the hub as over: terminal with no live launch, archived or purged (the same lookup as `run-lookup`); never `-f`, never an image or a volume. An unknown run is refused, since the container may belong to another hub |
-| `hub-purge` | write | Purge named archived submissions' run files through `POST /v1/submissions/:id/purge` with the body `{}`: never `force`, never `dryRun`. The item must be in the archive index, unpurged, archived before the plan's cutoff; an entry whose run files are already gone from the disk is `purged` (this call sets `purgedAt`), and `already` only when the hub's reply carries an earlier `purgedAt`; the hub itself refuses a live submission, a run a live controller owns, a worktree with uncommitted changes or a branch with extra commits (section 7, layer 2) |
+| `hub-purge` | write | Purge named archived submissions' run files through `POST /v1/submissions/:id/purge` with the body `{}`: never `force`, never `dryRun`. The item must be in the archive index, or among the unpurged runs the hub says the index has dropped, unpurged, archived before the plan's cutoff; an entry whose run files are already gone from the disk is `purged` (this call sets `purgedAt`), and `already` only when the hub's reply carries an earlier `purgedAt`; the hub itself refuses a live submission, a run a live controller owns, a worktree with uncommitted changes or a branch with extra commits (section 7, layer 2) |
 | `versions-prune` | not built | The installer's `self prune` rules; deferred to a later version of the janitor |
 
 Every removal operation takes the ids from the plan and **re-verifies the
@@ -100,10 +100,10 @@ once, on all four, after the report is recorded.
 
 | Phase (jobs in `housekeeping`) | Requirement | Behaviour |
 |---|---|---|
-| Inspect | `observations-complete` | At most about 85 read jobs (about 33 at the default limits): `hub-health` first (its `observedAt` is the only clock), `docker-health`, `disk-usage`, `docker-list`, then, with the hub reachable, one `run-inventory` per category (succeeded, canceled, failed, rehearsal, the janitor's own, archived for purge, asked for up to `history.purgePreviewLimit` entries, oldest first), then further `run-inventory` pages of the categories to archive from while an unlisted run could still be in the plan (at most 30, section 7), then the purge phase: `hub-purge-preview` calls (20 ids each) for the oldest purge candidates, one after another, with a further `run-inventory` page (`notBefore` the newest candidate so far) whenever the candidates in hand are all previewed and the hub listed more, until `maxPurgesPerRun` purgeable candidates are found, the candidates run out or `purgePreviewLimit` have been previewed; then one or two `run-lookup` calls (50 runs each) for the runs of the stopped containers old enough to go (at most `2 x maxRemovalsPerRun` runs). A failed probe (daemon down, disk low) is recorded **as a finding**, not a graph failure; the run still advances |
-| Plan | `plan-recorded` | One `record` of the plan (or one per part, when it holds more archives than a record carries), a pure function of the observations and the profile (`plan(observations, profile)`): archive candidates by state and age, over the profile's high-water mark also succeeded runs before their age, archived runs older than `history.purgeAfterDays` that the hub's own purge preview says it would purge (the first `maxPurgesPerRun` of the oldest-first candidates previewed, paging past refused ones), and stopped containers older than `docker.minAgeHours` whose run the hub's lookup says is over (terminal and drained, archived or purged), each capped. The validator recomputes the plan from the inspect evidence and compares |
+| Inspect | `observations-complete` | At most about 131 read jobs (about 33 when little is due): `hub-health` first (its `observedAt` is the only clock), `docker-health`, `disk-usage`, `docker-list`, then, with the hub reachable, one `run-inventory` per category (succeeded, canceled, failed, rehearsal, the janitor's own, archived for purge, asked for up to `history.purgePreviewLimit` entries, 500 a call, oldest first), then further `run-inventory` pages of the categories to archive from while an unlisted run could still be in the plan (at most 30, section 7), then the purge phase: `hub-purge-preview` calls (20 ids each) for the oldest purge candidates, one after another, with a further `run-inventory` page (`notBefore` the newest candidate so far) whenever the candidates in hand are all previewed and the hub listed more, until `maxPurgesPerRun` purgeable candidates are found, the candidates run out or `purgePreviewLimit` have been previewed; then one or two `run-lookup` calls (50 runs each) for the runs of the stopped containers old enough to go (at most `2 x maxRemovalsPerRun` runs). A failed probe (daemon down, disk low) is recorded **as a finding**, not a graph failure; the run still advances |
+| Plan | `plan-recorded` | One `record` of the plan (or one per part, when it holds more archives and purges than a record carries), a pure function of the observations and the profile (`plan(observations, profile)`): archive candidates by state and age, over the profile's high-water mark also succeeded runs before their age, archived runs older than `history.purgeAfterDays` that the hub's own purge preview says it would purge (the first `maxPurgesPerRun` of the oldest-first candidates previewed, paging past refused ones), and stopped containers older than `docker.minAgeHours` whose run the hub's lookup says is over (terminal and drained, archived or purged), each capped. The validator recomputes the plan from the inspect evidence and compares |
 | Apply | `apply-matches-plan` | `apply: false`: one `record` saying "report-only: nothing archived, purged or removed", and the requirement fails if any write job ran. `apply: true`: `docker-remove`, then `hub-archive`, then `hub-purge` (planned ids only, in batches within the executors' caps, purges only with the plan's cutoff), then one `record`. The requirement passes when every planned item has exactly one outcome in the executor's own vocabulary (acted on, already, refused, timed out, failed, not attempted) and nothing outside the plan was touched; an item that was refused, failed or has an unknown outcome is reported, not a failed requirement |
-| Report | `report` | One `record` of the report, at most 11,500 bytes: the headline, the hub's reachability, findings, candidate counts per category (matched, listed, eligible and the category's oldest age in days; the purge category also how many were previewed, would be purged, are blocked and are unknown), what is planned, in report-only the ids it would archive, purge and remove, otherwise the ids archived, purged and removed and the unknown, refused and failed ones with reasons, `bytesFreed` of purges, the queue figures (retained, the high-water mark if the profile sets one, afterwards) and notes (containers skipped and why, container runs counted by lookup state, what a cap cut). `purgeBlocked` lists the purges the hub refused, each an id and the hub's reason (clipped), with one note that an operator who has looked can run `graphloom hub purge <id> --force` deliberately; the janitor never forces. The report carries ids and the oldest age per category, **not an age per item**: with real-length ids and up to 200 listed ids per list an age each would not fit the record. When the record is over 11,500 bytes the informational lists (`purgeBlocked.items`, the would-do ids, refusals) are cut first, their counts kept; ids that were purged, removed or have an unknown outcome are never cut unless nothing else is left to cut. Archived ids are cut only after the informational lists, to what fits beside the findings and notes (some 200 of real length): an archive keeps the run's files, and the recorded plan and the executors' results hold every id. Either way the report says so (`actedCut`). It has no duration, and no byte estimate in report-only |
+| Report | `report` | One `record` of the report, at most 11,500 bytes: the headline, the hub's reachability, findings, candidate counts per category (matched, listed, eligible and the category's oldest age in days; the purge category also how many were previewed, would be purged, are blocked and are unknown), what is planned, in report-only the ids it would archive, purge and remove, otherwise the ids archived, purged and removed and the unknown, refused and failed ones with reasons, `bytesFreed` of purges, `runFiles` (what the run files take, and how many archived runs are not purged, section 7), the queue figures (retained, the high-water mark if the profile sets one, afterwards) and notes (containers skipped and why, container runs counted by lookup state, what a cap cut). `purgeBlocked` lists the purges the hub refused, each an id and the hub's reason (clipped), with one note that an operator who has looked can run `graphloom hub purge <id> --force` deliberately; the janitor never forces. The report carries ids and the oldest age per category, **not an age per item**: with real-length ids and up to 200 listed ids per list an age each would not fit the record. When the record is over 11,500 bytes the informational lists (`purgeBlocked.items`, the would-do ids, refusals) are cut first, their counts kept; ids that were purged, removed or have an unknown outcome are never cut unless nothing else is left to cut. Archived ids are cut only after the informational lists, to what fits beside the findings and notes (some 200 of real length): an archive keeps the run's files, and the recorded plan and the executors' results hold every id. Of more than one batch of purges the purged ids may be cut too, after the archived ones; their count is kept. Either way the report says so (`actedCut`). It has no duration, and no byte estimate in report-only |
 
 **Findings are results.** A degraded hub (Docker down, low disk) should reach the
 operator as a report, not as a stopped run that wakes the supervisor to "repair"
@@ -116,10 +116,10 @@ profile the plugin refuses. Any other failed job
 goes to the supervisor. The graph has
 no agent jobs, but budgets cannot be zero: every budget is a positive integer and
 `recoveryReserve` must be smaller than `agentInvocations`, so the smallest
-declaration is `{ agentInvocations: 2, recoveryReserve: 1 }` (the janitor declares `{ agentInvocations: 2, recoveryReserve: 1, jobs: 160 }`
-as its default budgets. The longest run a profile allows is about 121 jobs: 85 inspect jobs (4 probes, 6 inventories, up to 30 further pages of
-runs to archive and 9 of purge candidates, about 34 previews at the largest `purgePreviewLimit` of 500, a partial batch per page included, 2 run lookups), up to 12
-parts of a plan of 1,000 archives, 22 write batches, the apply record and the report record. Archiving 500 runs takes about 45, a run at the defaults about 40; the rest is room after a resume). A plugin cannot turn the supervisor
+declaration is `{ agentInvocations: 2, recoveryReserve: 1 }` (the janitor declares `{ agentInvocations: 2, recoveryReserve: 1, jobs: 240 }`
+as its default budgets. The longest run a profile allows is about 195 jobs: 131 inspect jobs (4 probes, 6 inventories, up to 30 further pages of
+runs to archive and 19 of purge candidates, about 70 previews at the largest `purgePreviewLimit` of 1,000, a partial batch per page included, 2 run lookups), up to 15
+parts of a plan of 1,000 archives and 500 purges, 46 write batches, the apply record and the report record. Archiving 500 runs takes about 45, purging 500 about 75, a run with little to do about 40; the rest is room after a resume). A plugin cannot turn the supervisor
 off, only state a preference; with no agent job nothing spends the allowance, so
 an unexpected stop reaches the operator. **Rehearsal:** a graph that declares no
 result contracts and scripts no agent replies passes boundary B5 with a note, so
@@ -185,17 +185,18 @@ manifest's `taskConfig` is `"required"`):
     "purgeAfterDays": 90,                 // layer 2: an archived run's files, counted from archivedAt; 2 to 3650
     "maxArchivesPerRun": 500,             // 1 to 1000, in batches of 50; absent: 50
     "highWaterSubmissions": 2000,         // 1 to 10000; over it, succeeded runs are archived before their age (section 7); absent: never
-    "maxPurgesPerRun": 20,                // 1 to 20
-    "purgePreviewLimit": 200              // 1 to 500, at least maxPurgesPerRun: most oldest-first purge candidates previewed (the hub's dry run) while looking for maxPurgesPerRun purgeable ones
+    "maxPurgesPerRun": 500,               // 1 to 500, in batches of 20; absent: 20
+    "purgePreviewLimit": 1000             // 1 to 1000, at least maxPurgesPerRun: most oldest-first purge candidates previewed (the hub's dry run) while looking for maxPurgesPerRun purgeable ones; absent: 200, or twice maxPurgesPerRun when that is more
   },
   "loop": {}                              // present, so the profile can be looped; it must be empty: the schedule is the loop file's `every: 1d`
 }
 ```
 
 Every key but `name` is optional and defaults to the value above (`apply`
-defaults to false), except the two the shipped profile raises: without `maxArchivesPerRun`
-a run archives at most 50, and without `highWaterSubmissions` nothing before its age, as before
-0.3.0, so a profile written earlier keeps its behaviour. Unknown keys are refused, at the top level and in each
+defaults to false), except the four the shipped profile raises: without `maxArchivesPerRun`
+a run archives at most 50, without `highWaterSubmissions` nothing before its age, without
+`maxPurgesPerRun` it purges at most 20 and without `purgePreviewLimit` it previews at most 200, as before
+0.3.0 and 0.4.0, so a profile written earlier keeps its behaviour. Unknown keys are refused, at the top level and in each
 section, so a misspelling cannot leave a default in force. `history.purgeAfterDays`
 must be greater than every archive age, so a run is never purged sooner than it
 could have been archived. A profile the plugin refuses stops the run as an
@@ -322,7 +323,7 @@ profile's own mark, never with a limit it would have to guess. Three layers, by 
 |---|---|---|---|
 | 1. Archive | A terminal, drained submission older than its age in `history` | Moves its record out of the queue into the bounded archive index; **keeps** run artifacts (worktree, evidence, state) and the idempotency tombstone | v1, uses the hub's existing `archive` command |
 | 2. Purge | An archived run's worktree, branch, evidence and state directory, `history.purgeAfterDays` (default 90) after it was archived | Frees disk; the hub marks the archive index entry `purgedAt` and keeps the idempotency tombstone | v1, uses the hub's existing `hub purge` (run hub §4.3); the hub's refusals stand, and the plan asks the hub's own dry run first (see below) |
-| 3. Bounds | The archive index (5,000 entries, 8 MiB) and tombstones | The hub's own retention evicts the oldest index entries | Not the janitor's job |
+| 3. Bounds | The archive index (5,000 entries, 8 MiB) and tombstones | The hub's own retention evicts the oldest index entries; a run whose entry went is still found by its tombstone and purged (see "How age, cap and index size relate") | Not the janitor's job |
 
 **Never touched, by design.**
 - **Tombstones.** An archived key stays reserved for the life of the hub store
@@ -375,19 +376,20 @@ While submissions of an older GraphLoom are live, the hub holds about 700
 category with its own cutoff (`before`), so each call returns only what the
 graph can act on, oldest first. The recorded plan is compact (archive items
 `{id, expectState, expectUpdatedAt}`, purge ids with one `purgeBefore`, container
-ids; reasons are recomputed, not stored) so that 50 archives with the full caps (20
+ids; reasons are recomputed, not stored) so that 50 archives with one batch of each other kind (20
 purges, 50 container removals, with 38-character submission ids and 64-hex
 container ids) fit the plan's 11,500-byte bound, under the `record` executor's
 12,000-byte input: the worst case measures about 11,100 to 11,300 bytes (the
 previews' counts and the lookup note added about 190). A plan with more
 archives than one record carries goes on in further `plan` records, each `{part, parts,
-archive}`: six for 500 archives. The `plan-recorded` validator checks every part, in order.
-Purges and removals that alone cannot fit are cut round-robin, oldest first, with notes
-written after the cut; an archive is never dropped for size. Containers are removal candidates only when the hub's lookup of
+archive}`: six for 500 archives. More than 20 purges follow the archives in the same way (`purge` in
+the parts that hold any). The `plan-recorded` validator checks every part, in order.
+Removals, and purges of one batch, that alone cannot fit are cut round-robin, oldest first, with notes
+written after the cut; an archive, or a purge of more than one batch, is never dropped for size. Containers are removal candidates only when the hub's lookup of
 their run says it is over.
 
 **Purges the hub refuses must not starve the rest.** The hub refuses a purge for
-a worktree with uncommitted changes (a rehearsal's worktree always has one:
+a worktree with uncommitted changes, ignored files such as build output included (a rehearsal's worktree always has one:
 `GREETING.txt`), a branch with extra commits and a run a live controller owns,
 and the janitor never forces. The hub's dry run (`hub-purge-preview`) makes the
 same checks, so Inspect previews the purge candidates oldest first, in calls of
@@ -398,11 +400,11 @@ dozens can pile up), so the graph **pages**: after each preview it decides the n
 job from the evidence. It previews the next 20 candidates while fewer than
 `maxPurgesPerRun` purgeable ones are found; when the candidates in hand are all
 previewed and the hub listed more (a `run-inventory` call lists what fits 16 KiB,
-about 75 entries), it reads the next page (`notBefore` the newest candidate so far,
-inclusive, so entries sharing a time are not lost, duplicates dropped); it stops
+about 75 entries), it reads the next page (from the newest candidate so
+far on: `notBefore` its time and `afterId` its id, so entries sharing a time are neither lost nor repeated); it stops
 when enough purgeable ones are found, the candidates run out, a page adds nothing
-new, ten pages are read, or `history.purgePreviewLimit` (default 200, at most
-500) candidates have been previewed. The `observations-complete` validator
+new, twenty pages are read, or `history.purgePreviewLimit` (at most
+1,000) candidates have been previewed. The `observations-complete` validator
 replays this state machine from the evidence, and `plan-recorded` recomputes the
 plan including the paging. A candidate the hub refuses is not planned; the
 report's `purgeBlocked` section lists them (the list is cut like the others, the
@@ -415,10 +417,74 @@ purge only marks it. When the limit is reached with candidates left and fewer th
 `maxPurgesPerRun` purgeable ones, the plan and the report (`purgeNotPreviewed`) say
 "N purge candidates were not previewed; if blocked entries persist, review them with
 `graphloom hub purge <id> --dry-run` and purge them deliberately with --force".
-Known limit: the cursor is inclusive and a page that adds nothing new ends the paging,
-so more entries sharing one archive instant than a page holds (dozens) would stop it.
-Time: previews cost about 3.5 s per 60 worktrees of 21 MB (measured), so the default
-limit of 200 is about 12 s at the worst, and 500 about 30 s.
+Time: previews cost about 3.5 s per 60 worktrees of 21 MB (measured), so 200 are
+about 12 s and 1,000 about a minute; worktrees of 90 MB would take some four times that (reckoned, not measured).
+
+**Asking the refused ones last (0.4.0).** Paging past the refused runs is enough while there are dozens.
+But the hub refuses every run whose worktree holds uncommitted changes, and a review run's always
+does: Fetch checks the pull request's head out over the pinned base (`git checkout --no-overlay <head> -- .`) and leaves it
+staged. At some 45 a day they fill any limit within weeks, and nothing behind them would be purged. So
+the hub remembers that it refused a run's last purge or dry run, and why
+([run hub §4.3](design-run-hub.md#43-purging-an-archived-submissions-run-files)), and Inspect asks
+in two rounds: first the candidates not refused before, oldest first, then, with what is
+left of the cap, the pages and the preview limit, the refused ones, oldest first, so a refusal
+somebody has dealt with is noticed (`hub purge <id> --dry-run` makes the hub forget it at once). Refused runs
+get only the previews nothing else needs. This holds for every profile; it changes the order of asking, never what may go:
+that is still the age in the profile and the hub's answer at that moment. The report counts the
+refused ones with the reason (`runFiles.refusedBefore`, `refusedReasons`), asked about again or not.
+
+**How age, cap and index size relate.** Three figures decide whether purging keeps up. With `r`
+runs a day, an archive age `A` and a purge age `P` in days:
+
+- **The cap must be above `r`.** Below it the backlog grows by the difference every day, however short the ages are. The shipped
+  500 is one day of the busiest hub measured (235) and as much again to catch up. At the old 20 a hub with 235 a day kept 215 more every day.
+- **Disk: `r x (A + P)` runs are on the disk**, each with its run directory and its worktree. The
+  worktree is a checkout of the task's repository and is often the larger part. The hub refuses some purges, and those runs stay for good on top.
+- **Index: `r x P` archived runs wait for their purge**, against an index of 5,000 entries. Beyond that the hub
+  drops the entry of a run whose files are still there. That is allowed, and the run is still purged on time (below), but its graph, state and
+  request can no longer be searched: `r x P` under 5,000 keeps every waiting run in the list.
+
+Worked example: a hub that takes 160 to 235 runs a day, with 15 MB of run directory a run (without a Go build cache, which a
+succeeded run no longer keeps) and a repository whose checkout is 90 MB, so about 105 MB a run.
+
+| Ages (succeeded + purge) | Runs on the disk | Disk | Waiting in the index | |
+|---|---|---|---|---|
+| 14 + 90 days, the shipped ages | 16,600 to 24,400 | 1.7 to 2.6 TB | 14,400 to 21,200 | Neither the disk nor the index holds it |
+| 7 + 14 days | 3,400 to 4,900 | 350 to 520 GB | 2,200 to 3,300 | The index holds it; a large disk is needed |
+| 2 + 5 days | 1,100 to 1,600 | 120 to 170 GB | 800 to 1,200 | Fits some 200 GB |
+
+So on such a hub the ages, not the cap, are what the disk limits, and the profile for 200 GB is:
+
+```json
+"history": {
+  "archiveSucceededAfterDays": 2, "archiveCanceledAfterDays": 2, "archiveFailedAfterDays": 4,
+  "archiveRehearsalsAfterDays": 1, "archiveJanitorRunsAfterDays": 2,
+  "purgeAfterDays": 5,
+  "maxArchivesPerRun": 500, "highWaterSubmissions": 2000,
+  "maxPurgesPerRun": 500, "purgePreviewLimit": 1000
+}
+```
+
+The refused runs come on top and are not freed by any age or cap: if a fifth of the runs are reviews, that is 3 to 5 GB a day until the operator purges them
+(section 9, "Upgrading to 0.4.0").
+
+With more disk, take the largest `A + P` that fits: `disk / (r x size of a run)`, less room for the refused ones. The
+sizes to put in are in the report (`runFiles`). The shipped ages suit a hub of some 10 runs a day and are not changed: how long evidence is kept is the operator's decision.
+
+**A run the index has dropped is still purged.** The index is history and bounded; the tombstone is what reserves the key,
+and it stays. So the hub keeps the time of the archive in the tombstone too (some 40 bytes), and an archived run
+is unpurged while its index entry says so or, without an entry, while its run directory exists. `run-inventory` lists such runs with state `unknown`,
+`hub-purge` finds them there, and both judge them by the same cutoff. A tombstone written before the time was kept takes the time of the next later
+one that is known, else the present: never earlier than the truth, so such a run is purged on time or later, never too early.
+The other rule, keeping an entry while its files exist, was not chosen: the index would no longer be bounded (21,200 entries at the shipped ages above, over 20 MB
+rewritten at every archive), and a run the hub refuses to purge would hold its entry for good.
+
+**What the run files take.** Every report says it in one line, `runFiles.text`, for example `at least 5.1 GiB in the 310 of 951 run
+directories measured in time, about 15.6 GiB in all; about 81.0 GiB in 890 worktrees (60 measured); 45 archived run(s) not
+purged; the hub had refused to purge 12 before this run (12: its worktree has uncommitted changes)`, with the figures beside it. Reading every file of a thousand runs takes
+over a minute, so `du` runs for at most 15 seconds over the run directories and 10 over up to 100 worktrees, picked by run id (random, so no age or
+repository is favoured), and what it finished is scaled up and called "about". The worktrees lie in the tasks' repositories, at `<repository>/graphloom/<run id>`,
+and are counted for the runs the hub still lists; when they cannot be counted in time the line leaves them out. The daemon measures nothing itself.
 
 **Containers and purged runs.** The plan used to find a container's run in the
 two inventories (live and archived), which drop purged runs and cut their lists
@@ -572,7 +638,7 @@ hub socket and state variables are unset, so every operation reports a finding.
    next report says what was archived, purged and removed, and what was
    refused or has an unknown outcome. Raise or lower `history` ages and caps in
    the profile as you see fit; a first apply is bounded by the caps (`maxArchivesPerRun`,
-   20 purges, 50 removals per run), and the rest waits for the next day.
+   `maxPurgesPerRun`, 50 removals per run), and the rest waits for the next day.
 
 ### Daily: the hub loop
 
@@ -657,6 +723,17 @@ names, or 50. To clear a backlog, set `history.maxArchivesPerRun` (500) and, if 
 add <file> --replace` and `loop enable` (a definition captures its profile and bundle). A
 profile that sets `maxArchivesPerRun: 50` itself, as the shipped one did, stays at 50
 until it is edited.
+
+**Upgrading to 0.4.0.** Install the GraphLoom that ships it and restart the hub on it first: the plugin asks the
+executors for things older ones refuse. (New executors on a hub that was not restarted work, without the dropped runs.) An existing
+profile keeps its ages and caps: at most the purges it names or 20 a run. What changes for it is that runs the hub refused before are asked about last. To clear a backlog:
+
+1. Set `history.maxPurgesPerRun` (500) and `history.purgePreviewLimit` (1000), and choose the ages with the formula in
+   [section 7](#7-run-history-cleanup). A shorter `purgeAfterDays` deletes files sooner, for good: a run with `apply: false` lists what would go first.
+2. `graphloom loop add <file> --replace` and `loop enable`.
+3. Look at the refused ones (`purgeBlocked`). The janitor never forces, so finished review runs, whose worktree holds the reviewed
+   change uncommitted, stay until the operator purges them: `graphloom hub purge --archived --graph pr-review --before 30d --dry-run --force`
+   shows what would go, the same without `--dry-run` removes it.
 
 ### What it never touches
 
