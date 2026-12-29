@@ -3,10 +3,11 @@
 
 import { isDeepStrictEqual } from "node:util";
 import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
-import { COMMAND, MAX_SUMMARY_BYTES, PUBLISH_REPORT, READ_EXECUTORS } from "./constants.js";
+import { COMMAND, COVERED_READS, MAX_SUMMARY_BYTES, PUBLISH_REPORT, READ_EXECUTORS } from "./constants.js";
 import { commandRuns, isObject } from "./evidence.js";
 import { scrubText } from "./scrub.js";
 import { analysisLines, analysisOf, finishedAnalyses } from "./analyze.js";
+import { coverageLine, coverageState, establishedOf } from "./covered.js";
 import { excerptKey } from "./cluster.js";
 import { summaryBytes, headlineOf } from "./summary.js";
 import { asRecorded, firstDifference, loadAll, loadClustered, loadExtracted, loadScan, loadTask, recordedSummary } from "./run-data.js";
@@ -72,7 +73,7 @@ export const clustersRecordedValidator: Validator = {
 
 /** The evidence holds a GitHub executor that is not one of the three reads: the graph writes nothing, and a write is a defect. */
 function foreignExecutor(evidence: readonly EvidenceRecord[]): string | undefined {
-  const reads = new Set<string>([...READ_EXECUTORS.map((e) => e.id), PUBLISH_REPORT.id]);
+  const reads = new Set<string>([...READ_EXECUTORS.map((e) => e.id), ...COVERED_READS.map((e) => e.id), PUBLISH_REPORT.id]);
   for (const record of evidence) {
     const producer = isObject(record.payload) ? record.payload["producer"] : undefined;
     const id = isObject(producer) ? producer["executorId"] : undefined;
@@ -130,6 +131,30 @@ export const rootCauseEvidencedValidator: Validator = {
   },
 };
 
+/**
+ * `coverage-recorded`: every cluster whose cause was established has exactly one verdict, recomputed from the pull request reads
+ * in the evidence: the verdicts are a function of the listings and files read, so the validator holds the graph to them, and no
+ * GitHub write ran.
+ */
+export const coverageRecordedValidator: Validator = {
+  evaluate(input: ValidationInput): ValidationResult {
+    const loaded = loadAll(input.config, input.request, input.evidence);
+    if (!loaded.ok) return { status: loaded.status, reason: loaded.reason };
+    const foreign = foreignExecutor(input.evidence);
+    if (foreign !== undefined) return { status: "failed", reason: `${foreign} ran: this graph only reads GitHub`, evidenceRefs: refer(input) };
+    const view = analysisOf(loaded.value, input.evidence, () => false);
+    const done = finishedAnalyses(view);
+    if (done === undefined) return { status: "inconclusive", reason: "the analysis is not finished" };
+    const est = establishedOf(loaded.value.clusters, done);
+    if (est.length === 0) return { status: "failed", reason: "no cause was established, yet Already covered? ran", evidenceRefs: refer(input) };
+    const state = coverageState(loaded.value.profile, loaded.value.window, est, input.evidence, () => false);
+    if (state.kind === "reads") return { status: "inconclusive", reason: `the coverage check still needs ${state.reads.length} read(s): ${state.reads[0]!.label}` };
+    const seen = new Set(state.verdicts.map((v) => v.fingerprint));
+    if (seen.size !== est.length || state.verdicts.length !== est.length) return { status: "failed", reason: "a cluster has no verdict or more than one", evidenceRefs: refer(input) };
+    return { status: "passed", reason: state.verdicts.map(coverageLine).join(" | ").slice(0, 400), evidenceRefs: refer(input) };
+  },
+};
+
 export function validatorById(id: string): Validator | undefined {
   switch (id) {
     case "window-listed":
@@ -142,6 +167,8 @@ export function validatorById(id: string): Validator | undefined {
       return summaryRecordedValidator;
     case "root-cause-evidenced":
       return rootCauseEvidencedValidator;
+    case "coverage-recorded":
+      return coverageRecordedValidator;
     default:
       return undefined;
   }

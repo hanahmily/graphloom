@@ -267,6 +267,8 @@ export interface Analysis {
   proposedChange?: string;
   merges?: string[];
   claims?: number;
+  /** The repository paths its citations name (checked to exist): what Already covered? matches pull requests against. */
+  targets?: string[];
 }
 
 export type CandidateState =
@@ -364,7 +366,7 @@ export function candidateStates(
     out.push({
       kind: "done",
       candidate,
-      analysis: { fingerprint: fp, status: "analyzed", verdict: judged.verdict, problems: judged.problems, rootCause: clipText(parsed.rootCause, 400), proposedChange: clipText(parsed.proposedChange, 400), merges: parsed.merges.map((m) => m.fingerprint), claims: parsed.claims.length },
+      analysis: { fingerprint: fp, status: "analyzed", verdict: judged.verdict, problems: judged.problems, rootCause: clipText(parsed.rootCause, 400), proposedChange: clipText(parsed.proposedChange, 400), merges: parsed.merges.map((m) => m.fingerprint), claims: parsed.claims.length, targets: [...new Set(parsed.claims.flatMap((c) => c.citations.filter((x) => x.source === "repo" && validRepoCitation(x)).map((x) => x.path)))].slice(0, 8) },
     });
   }
   return out;
