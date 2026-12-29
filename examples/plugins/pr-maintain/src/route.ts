@@ -30,7 +30,7 @@ import type { NextJob, Stale } from "./contributor.js";
 import { agentRuns } from "./kit/evidence.js";
 import { CLASSIFY_CONTRACT, parseClassification } from "./classify.js";
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
-import type { Profile } from "./profile.js";
+import { KEPT_REASON, keptFromPipeline, type Profile } from "./profile.js";
 
 const never: Stale = () => false;
 const lower = (s: string): string => s.toLowerCase();
@@ -113,6 +113,8 @@ export function routing(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
   const read = (executorId: string, input: Record<string, unknown>, summary: string): Routing => ({ kind: "job", job: { stageId: ROUTE_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return" } });
   const waiting = (reason: string): Routing => ({ kind: "done", outcome: "route-waiting", reason, refs });
   if (config === undefined) return waiting("the profile's pr-maintain section has no route configuration");
+
+  if (keptFromPipeline(profile.maintain, p.author)) return waiting(`not routed: ${KEPT_REASON}; nothing was written`);
 
   // (1) The pull request, read again now.
   const pullRead = latest(evidence, GET_PULL.id, stale);

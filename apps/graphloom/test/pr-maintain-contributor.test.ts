@@ -527,6 +527,26 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(stageOf(dry.github)).toEqual([]);
   }, 300_000);
 
+  it("route.includeAuthor false: a run on the maintainer's own pull request ends with no stage label and no comment, green, red or a re-review check (§15.8)", async () => {
+    const own = { maintain: { loop: { author: "maintainer", includeAuthor: true } }, route: { enabled: true, includeAuthor: false, reReview: { enabled: true } } };
+    const mine = { ...greenCi, author: "Maintainer" };
+    // Listed for its missing milestone: Describe sets it, and the run ends in Route.
+    const green = await run("prc-own-green", { ...own, pull: mine });
+    expect(green.report, `${green.report.stopReason}: ${green.report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(green.report.outcome).toMatchObject({ label: "route-waiting" });
+    expect(green.report.blocker).toContain("route.includeAuthor");
+    expect(pr(green.github).milestone).toBe(1);
+    const red = await run("prc-own-red", { ...own, ci: { triage: { enabled: true } }, pull: { ...mine, checkSuites: [{ status: "completed", conclusion: "failure" }] } });
+    expect(red.report, `${red.report.stopReason}: ${red.report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(red.report.outcome).toMatchObject({ label: "route-waiting" });
+    const asked = await run("prc-own-rereview", { ...own, reReviewCheck: true, pull: mine });
+    expect(asked.report.outcome).toMatchObject({ label: "re-review-waiting" });
+    for (const { github } of [green, red, asked]) {
+      expect(stageOf(github)).toEqual([]);
+      expect(comments(github)).toEqual([]);
+    }
+  }, 360_000);
+
   it("route.intakeFirst routes a fix to gl:intake-review too (docs/design-pr-maintain.md §17.1)", async () => {
     const { report, github } = await run("prc-route-intake-first", { route: { enabled: true, intakeFirst: true }, pull: greenCi });
     expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });

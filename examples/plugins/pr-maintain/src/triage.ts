@@ -30,7 +30,7 @@ import {
 } from "./constants.js";
 import type { NextJob, Stale } from "./contributor.js";
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
-import type { Profile } from "./profile.js";
+import { KEPT_REASON, keptFromPipeline, type Profile } from "./profile.js";
 import { ciState } from "./route.js";
 import { classify, failedTestsOf, type BaseFailure, type ChangedFile, type Classification, type FailedJob, type JobStep, type PullFiles } from "./triage-classify.js";
 
@@ -122,6 +122,7 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   const read = (executorId: string, input: Record<string, unknown>, summary: string): Triaging => ({ kind: "job", job: { stageId: TRIAGE_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return" } });
   const route = (reason: string): Triaging => ({ kind: "route", reason, refs });
   if (config === undefined || !config.enabled) return route("ci.triage is not enabled");
+  if (keptFromPipeline(profile.maintain, p.author)) return route(`CI triage skipped: ${KEPT_REASON}`);
 
   // (1) The pull request, read again: open, at the head, no stage label (only a prepared pull request is triaged).
   const pullRead = latestOf(evidence, GET_PULL.id, stale);

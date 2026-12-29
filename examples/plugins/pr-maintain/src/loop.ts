@@ -20,7 +20,7 @@ import { LIST_PULL_COMMITS, LIST_PULL_REVIEWS, LIST_PULL_STATES } from "./consta
 import { approvalInForce, headApproved, maintainerApprovalInForce } from "./contributor.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./constants.js";
-import { kindLabels, parseMaintainProfile, pendingReviewLabel, ProfileError, type Profile } from "./profile.js";
+import { KEPT_REASON, keptFromPipeline, kindLabels, parseMaintainProfile, pendingReviewLabel, ProfileError, type Profile } from "./profile.js";
 import { authorResponse, graphloomReviews, NECESSITY_ITEM, pullCommits, reviewerOf } from "./rereview.js";
 import { REAPPROVAL_SUFFIX, REREVIEW_SUFFIX } from "./request.js";
 
@@ -310,7 +310,9 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // A documents-only one with branch work due (behind, under `update.scope: "all"`) is not routed: the route key never names the
     // base, so one routing run would stand for every later update; it is listed under the branch-work key instead.
     const stages = labels.filter((l) => (STAGE_LABELS as readonly string[]).includes(l));
-    const routeWork = m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (p.mergeState !== "behind" && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind || (m.route.unknownKind ?? "wait") !== "wait");
+    // route.includeAuthor false (§15.8): no routing, advance, re-review or CI triage subject for the maintainer's own.
+    const kept = keptFromPipeline(m, p.author);
+    const routeWork = !kept && m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (p.mergeState !== "behind" && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind || (m.route.unknownKind ?? "wait") !== "wait");
     const routeCi = documentsOnly ? "docs" : p.ciState === "success" ? "ok" : p.ciState === "failure" || p.ciState === "error" ? "red" : undefined;
     let routeReady = routeWork && routeCi !== undefined;
     // Re-review (§16): a pull request GraphLoom's reviewer commented on at an older head, with nothing else to do but its labels;
@@ -320,7 +322,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const advanceOn = m.route?.advance?.enabled === true;
     // A review of this very head is looked at only for Advance, and only with no stage label: the review graphs set `gl:awaiting-author` on open items, so a pull request waiting on its author is not read every tick.
     const atHead = reviewerComment !== undefined && reviewerComment.commit === p.headSha;
-    const reReviewShape = reviewerComment !== undefined && (reviewerComment.commit !== p.headSha || (advanceOn && stages.length === 0)) && !conflicting && !branchWork && !mergeReady && !p.awaitingApproval && !documentsOnly && !approved && pending === undefined && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR));
+    const reReviewShape = !kept && reviewerComment !== undefined && (reviewerComment.commit !== p.headSha || (advanceOn && stages.length === 0)) && !conflicting && !branchWork && !mergeReady && !p.awaitingApproval && !documentsOnly && !approved && pending === undefined && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR));
     const reReviewReady = reReviewShape && p.ciState === "success";
     if (reReviewReady) plausible.push(p.number);
     if (rr !== undefined && reReviewReady && rr.reads !== undefined) {
@@ -347,6 +349,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
       continue;
     }
     if (reasons.length === 0 && pendingSkip !== undefined) { skip(head, pendingSkip); continue; }
+    if (reasons.length === 0 && kept) { skip(head, `nothing else is due: ${KEPT_REASON}`); continue; }
     if (reasons.length === 0) { skip(head, documentsOnly ? "documents-only and described" : "nothing to prepare: labelled, with a milestone, no branch work due and no run awaiting approval"); continue; }
     // Merge work is its own subject: the head's earlier run (Describe, Approve) must not stand for it.
     // A dry run's success (`-merge`) must not stand for the real merge once `merge.dryRun` is off: the real one is `-merge-live`.
