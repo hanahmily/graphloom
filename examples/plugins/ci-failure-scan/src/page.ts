@@ -77,6 +77,7 @@ export type PageStatus = { state: "none" } | { state: "published"; url: string |
 
 /** What the evidence says of publishing this window's page: the newest publication that settled, or the failed attempts. */
 export function pageStatus(evidence: readonly EvidenceRecord[], w: Window): PageStatus {
+  const attempted = new Set<string>();
   let attempts = 0;
   let reason = "";
   for (const e of evidence) {
@@ -89,7 +90,10 @@ export function pageStatus(evidence: readonly EvidenceRecord[], w: Window): Page
       const urls = isObject(github["urls"]) ? Object.values(github["urls"]).filter((u): u is string => typeof u === "string") : [];
       return { state: "published", url: urls[0] ?? null };
     }
-    attempts += 1;
+    // A failed publication is recorded twice (the executor's answer and the controller's failure): one attempt per operation.
+    const operation = typeof producer["operationId"] === "string" ? producer["operationId"] : undefined;
+    if (operation === undefined || !attempted.has(operation)) attempts += 1;
+    if (operation !== undefined) attempted.add(operation);
     reason = isObject(failure) ? String(failure["summary"]) : isObject(github) ? `the executor answered ${String(github["outcome"])}` : "no answer";
   }
   void w;

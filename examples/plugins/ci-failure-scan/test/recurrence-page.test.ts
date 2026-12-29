@@ -9,9 +9,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ledgerReadCommand, ledgerWriteCommand, parseProfile, readLedger, simulate } from "../src/index.js";
 import { GET_JOB_LOG, LIST_JOBS, LIST_WORKFLOW_RUNS, PUBLISH_REPORT } from "../src/constants.js";
-import { pagePath, planPage, renderPage } from "../src/page.js";
+import { pagePath, pageStatus, planPage, renderPage } from "../src/page.js";
 import { ONE_CLUSTER_WORLD, PR_CAUSED_WORLD, WINDOW, commandEvidence, sampleConfig, type World } from "../src/samples.js";
-import { histEntries } from "../src/run-data.js";
 import { windowAt } from "../src/window.js";
 
 const withReport = (over: Record<string, unknown> = {}): Record<string, unknown> => sampleConfig({ report: { publish: true, repo: "acme/pages", ...over } });
@@ -69,6 +68,12 @@ describe("the day's page", () => {
     expect(planPage(parseProfile(sampleConfig()), WINDOW, summary, new Map())).toMatchObject({ state: "skip" });
   });
 
+  it("counts a failed publication once although the executor's answer and the controller's failure are two records", () => {
+    const record = (ref: string, payload: Record<string, unknown>) => ({ ref, kind: "other", generation: 1, payload: { ...payload, producer: { stageId: "summarize", executorId: PUBLISH_REPORT.id, operationId: "op-1" } } }) as never;
+    const status = pageStatus([record("e1", { github: { outcome: "rate-limited" } }), record("e2", { executorFailure: { summary: "rate limited" } })], WINDOW);
+    expect(status).toMatchObject({ state: "failed", attempts: 1 });
+  });
+
   it("makes the validator accept the page executor and no other write", () => {
     const r = simulate({ config: withReport(), world: ONE_CLUSTER_WORLD, executors: granted });
     expect(r.receipts.map((x) => x.stageId)).toContain("summarize");
@@ -84,24 +89,34 @@ describe("recurrence", () => {
   afterEach(() => rmSync(repo, { recursive: true, force: true }));
   const sh = (argv: string[]) => spawnSync(argv[0]!, argv.slice(1), { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
 
-  it("sums a cluster's failures over the windows before this one, and a rescan adds to its window", () => {
+  it("counts a cluster's failed jobs and distinct runs over the windows before this one, and a rescan unions", () => {
     const w13 = windowAt(Date.parse("2026-12-28T13:00:00Z"));
     const w14 = windowAt(Date.parse("2026-12-28T14:00:00Z"));
     const w15 = windowAt(Date.parse("2026-12-28T15:00:00Z"));
-    sh(ledgerWriteCommand(w13, [], ["aaaaaaaaaaaa-2-1", "bbbbbbbbbbbb-1-1"], "h13", 14).argv);
-    sh(ledgerWriteCommand(w14, [], ["aaaaaaaaaaaa-3-2"], "h14", 14).argv);
-    sh(ledgerWriteCommand(w14, [], ["aaaaaaaaaaaa-1-1"], "h14", 14).argv);
-    const read = sh(ledgerReadCommand(w15, 12, 14).argv);
-    const l = readLedger([commandEvidence("e1", "ledger-read", { exitCode: 0, stdout: read.stdout })]);
-    expect(l.ok && l.value.history.get("aaaaaaaaaaaa")).toMatchObject({ failures: 6, runs: 3 });
-    expect(l.ok && l.value.history.get("aaaaaaaaaaaa")!.windows.sort()).toEqual(["2026-12-28T13Z", "2026-12-28T14Z"]);
-    expect(l.ok && l.value.history.get("bbbbbbbbbbbb")).toMatchObject({ failures: 1 });
+    const A = "aaaaaaaaaaaa";
+    sh(ledgerWriteCommand(w13, [], [`${A}-1-1-10`, `${A}-1-1-11`, "bbbbbbbbbbbb-2-1-12"], "h13", 14).argv);
+    sh(ledgerWriteCommand(w14, [], [`${A}-3-1-30`], "h14", 14).argv);
+    // The rescan finds the same job again and a new run: the job is not counted twice, the run is.
+    sh(ledgerWriteCommand(w14, [], [`${A}-3-1-30`, `${A}-4-1-40`], "h14", 14).argv);
+    const read = (win: typeof w15) => readLedger([commandEvidence("e1", "ledger-read", { exitCode: 0, stdout: sh(ledgerReadCommand(win, 12, 14).argv).stdout })]);
+    const l = read(w15);
+    expect(l.ok && l.value.history.get(A)).toEqual({ failures: 4, runs: 3, windows: 2, first: "2026-12-28T13Z" });
+    expect(l.ok && l.value.history.get("bbbbbbbbbbbb")).toMatchObject({ failures: 1, runs: 1, windows: 1 });
     expect(l.ok && [...l.value.headlines.keys()].sort()).toEqual(["2026-12-28T13Z", "2026-12-28T14Z"]);
     // The scanned window's own history is not its past; a window beyond retention is gone.
-    const own = readLedger([commandEvidence("e1", "ledger-read", { exitCode: 0, stdout: sh(ledgerReadCommand(w14, 12, 14).argv).stdout })]);
-    expect(own.ok && [...own.value.history.keys()]).toEqual(["aaaaaaaaaaaa", "bbbbbbbbbbbb"].slice(0, 2));
-    const later = readLedger([commandEvidence("e1", "ledger-read", { exitCode: 0, stdout: sh(ledgerReadCommand(windowAt(Date.parse("2027-01-20T00:00:00Z")), 12, 14).argv).stdout })]);
+    const own = read(w14);
+    expect(own.ok && own.value.history.get(A)).toMatchObject({ failures: 2, windows: 1 });
+    const later = read(windowAt(Date.parse("2027-01-20T00:00:00Z")));
     expect(later.ok && later.value.history.size).toBe(0);
+  });
+
+  it("keeps the read within the report's capacity however long the history is: one line per cluster, capped", () => {
+    const w15 = windowAt(Date.parse("2026-12-28T15:00:00Z"));
+    const entries = Array.from({ length: 600 }, (_, i) => `${i.toString(16).padStart(12, "0")}-${i}-1-${i}`);
+    for (const win of ["2026-12-28T12:00:00Z", "2026-12-28T13:00:00Z", "2026-12-28T14:00:00Z"]) sh(ledgerWriteCommand(windowAt(Date.parse(win)), [], entries, "h", 14).argv);
+    const out = sh(ledgerReadCommand(w15, 12, 14).argv).stdout;
+    expect(out.split("\n").filter((l) => l.startsWith("hist ")).length).toBe(400);
+    expect(Buffer.byteLength(out)).toBeLessThan(40_000);
   });
 
   it("marks a cluster new or recurring in the summary and its headline", () => {
@@ -109,7 +124,7 @@ describe("recurrence", () => {
     const fp = (first.summary as { clusters: Array<{ fingerprint: string; recurrence: unknown }> }).clusters[0]!;
     expect(fp.recurrence).toBeNull();
     expect((first.summary as { headline: string }).headline).toContain("1 new, 0 recurring");
-    const ledger = `ledger ${"b".repeat(40)}\nhist 2026-12-28T11Z ${(fp as { fingerprint: string }).fingerprint}-4-2\nhist 2026-12-28T12Z ${(fp as { fingerprint: string }).fingerprint}-1-1\nwindow 2026-12-28T12Z\nend\n`;
+    const ledger = `ledger ${"b".repeat(40)}\nhist ${(fp as { fingerprint: string }).fingerprint} 5 3 2 2026-12-28T11Z\nwindow 2026-12-28T12Z\nend\n`;
     const again = simulate({ config: sampleConfig(), world: { ...ONE_CLUSTER_WORLD, ledger } as World });
     const s = again.summary as { headline: string; counts: { recurringClusters: number }; clusters: Array<{ recurrence: unknown }> };
     expect(s.clusters[0]!.recurrence).toEqual({ priorWindows: 2, priorFailures: 5, priorRuns: 3, firstWindow: "2026-12-28T11Z" });
@@ -117,10 +132,12 @@ describe("recurrence", () => {
     expect(s.headline).toContain("0 new, 1 recurring");
   });
 
-  it("writes one history entry per cluster: fingerprint, failures, runs", () => {
+  it("writes one history entry per failed job: fingerprint, run, attempt, job", () => {
     const r = simulate({ config: sampleConfig(), world: PR_CAUSED_WORLD });
-    const entries = histEntries((r.summary as { clusters: never[] }).clusters);
-    expect(entries).toHaveLength(2);
-    expect(entries.every((e) => /^[0-9a-f]{12}-\d+-\d+$/.test(e))).toBe(true);
+    const write = r.jobs.find((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === "ledger-write")!;
+    const argv = (write.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
+    const hist = argv.slice(11 + Number(argv[9])).join("\n").split("\n").filter((x) => /^[0-9a-f]{12}-/.test(x));
+    expect(hist.length).toBeGreaterThan(0);
+    expect(hist.every((e) => /^[0-9a-f]{12}-\d+-\d+-\d+$/.test(e))).toBe(true);
   });
 });

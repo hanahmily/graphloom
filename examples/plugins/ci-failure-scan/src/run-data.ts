@@ -8,7 +8,7 @@
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { isDeepStrictEqual } from "node:util";
-import { clusterFailures, type Cluster } from "./cluster.js";
+import { clusterFailures, groupFailures, type Cluster } from "./cluster.js";
 import { COMMAND } from "./constants.js";
 import { commandRuns, isObject } from "./evidence.js";
 import type { Excerpt } from "./extract.js";
@@ -109,8 +109,9 @@ export function firstDifference(expected: unknown, actual: unknown): string {
   return "none";
 }
 
-/** The cluster entries a scan writes to the ledger's history: `<fingerprint>-<failures>-<runs>`. */
-export const histEntries = (clusters: readonly Cluster[]): string[] => clusters.map((c) => `${c.fingerprint}-${c.failures}-${c.runs}`).sort();
+/** The entries a scan writes to the ledger's history: one per failed job, `<fingerprint>-<runId>-<attempt>-<jobId>`, so a rescan unions and the read counts distinct runs. */
+export const histEntries = (scan: Scan, excerpts: ReadonlyMap<string, Excerpt>): string[] =>
+  [...new Set([...groupFailures(scan, excerpts)].flatMap(([fp, g]) => g.failures.map((f) => `${fp}-${f.runId}-${f.attempt}-${f.jobId}`)))].sort();
 
 /** The ledger entries a scan writes: one per failed job it read (`<runId>-<attempt>-<jobId>`). */
 export const ledgerEntries = (scan: Scan): string[] => [...new Set(scan.failures.map((f) => `${f.runId}-${f.attempt}-${f.jobId}`))].sort();

@@ -261,9 +261,9 @@ describe("a window is never scanned twice", () => {
     const argv = (write.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
     // sh -c <script> <id> <ref> <message> <window> <cutoff> <headline> <chunks> <chunk>...: the entries are one chunk, a line each.
     expect(argv.slice(9, 11)).toEqual(["1", "300-1-3001\n301-1-3002\n302-1-3003"]);
-    // then the history chunks: one per cluster entry set, `<fingerprint>-<failures>-<runs>` a line each.
+    // then the history chunks: one line per failed job, `<fingerprint>-<run>-<attempt>-<job>`.
     expect(argv[11]).toBe("1");
-    expect(argv[12]!.split("\n").every((l) => /^[0-9a-f]{12}-\d+-\d+$/.test(l))).toBe(true);
+    expect(argv[12]!.split("\n").every((l) => /^[0-9a-f]{12}-\d+-\d+-\d+$/.test(l))).toBe(true);
   });
 });
 

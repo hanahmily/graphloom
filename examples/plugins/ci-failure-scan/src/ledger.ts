@@ -39,7 +39,7 @@ if [ "$n" -gt "$max" ]; then echo "limit $n"; elif [ "$n" -gt 0 ]; then printf '
 fi
 if t=$(g rev-parse --verify --quiet "$cur:windows"); then g ls-tree --name-only "$t" | awk -v s="$since" '$0 >= s' | head -n 48 | sed 's/^/window /'; fi
 if h=$(g rev-parse --verify --quiet "$cur:hist"); then
-for d in $(g ls-tree --name-only "$h" | awk -v a="$histSince" -v b="$win" '$0 >= a && $0 < b'); do g ls-tree --name-only "$h:$d" | sed "s/^/hist $d /"; done | head -n 4000
+for d in $(g ls-tree --name-only "$h" | awk -v a="$histSince" -v b="$win" '$0 >= a && $0 < b'); do g ls-tree --name-only "$h:$d" | sed "s/^/$d /"; done | awk '{ split($2,a,"-"); fp=a[1]; f[fp]++; if (!((fp,a[2]) in r)) { r[fp,a[2]]=1; nr[fp]++ } if (!((fp,$1) in w)) { w[fp,$1]=1; nw[fp]++ } if (!(fp in first) || $1 < first[fp]) first[fp]=$1 } END { for (k in f) print "hist " k " " f[k] " " nr[k] " " nw[k] " " first[k] }' | sort -k3,3nr -k2,2 | head -n 400
 fi
 if t=$(g rev-parse --verify --quiet "$cur:windows"); then
 for d in $(g ls-tree --name-only "$t" | awk -v a="$dayStart" -v b="$win" '$0 >= a && $0 < b'); do printf 'headline %s %s\n' "$d" "$(g cat-file -p "$t:$d" | head -n 1 | tr -d '\r' | cut -c1-400)"; done
@@ -69,7 +69,7 @@ old=""; if [ -n "$seen" ]; then old=$(g rev-parse --verify --quiet "$seen:$win" 
 mine=$({ if [ -n "$old" ]; then g ls-tree "$old"; fi; g ls-tree "$wt"; } | sort -u | g mktree)
 keep=$({ if [ -n "$seen" ]; then g ls-tree "$seen" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '040000 tree %s\t%s\n' "$mine" "$win"; } | g mktree)
 oldh=""; if [ -n "$hist" ]; then oldh=$(g rev-parse --verify --quiet "$hist:$win" || true); fi
-hmine=$({ if [ -n "$oldh" ]; then g ls-tree --name-only "$oldh"; fi; g ls-tree --name-only "$ht"; } | awk '{ split($0,a,"-"); f[a[1]]+=a[2]; if (a[3]+0 > r[a[1]]+0) r[a[1]]=a[3] } END { for (k in f) print k "-" f[k] "-" r[k] }' | while IFS= read -r e; do printf '100644 blob %s\t%s\n' "$empty" "$e"; done | g mktree)
+hmine=$({ if [ -n "$oldh" ]; then g ls-tree "$oldh"; fi; g ls-tree "$ht"; } | sort -u | g mktree)
 hkeep=$({ if [ -n "$hist" ]; then g ls-tree "$hist" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '040000 tree %s\t%s\n' "$hmine" "$win"; } | g mktree)
 wk=$({ if [ -n "$wins" ]; then g ls-tree "$wins" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '100644 blob %s\t%s\n' "$hl" "$win"; } | g mktree)
 tree=$(printf '040000 tree %s\thist\n040000 tree %s\tseen\n040000 tree %s\twindows\n' "$hkeep" "$keep" "$wk" | g mktree)
@@ -134,7 +134,9 @@ export function recordCommand(id: string, text: string): EnvironmentCommand {
 }
 
 export interface ClusterHistory {
-  windows: string[];
+  /** Windows before this one that held the cluster, its earliest, and the failed jobs and distinct runs over them. */
+  windows: number;
+  first: string;
   failures: number;
   runs: number;
 }
@@ -168,13 +170,9 @@ export function readLedger(evidence: readonly EvidenceRecord[]): Ledger {
   const history = new Map<string, ClusterHistory>();
   const headlines = new Map<string, string>();
   for (const line of lines.slice(1, -1)) {
-    const hist = /^hist ([0-9A-Za-z._-]{1,64}) ([0-9a-f]{12})-(\d{1,9})-(\d{1,9})$/.exec(line);
+    const hist = /^hist ([0-9a-f]{12}) (\d{1,9}) (\d{1,9}) (\d{1,9}) ([0-9A-Za-z._-]{1,64})$/.exec(line);
     if (hist !== null) {
-      const h = history.get(hist[2]!) ?? { windows: [], failures: 0, runs: 0 };
-      h.windows.push(hist[1]!);
-      h.failures += Number(hist[3]);
-      h.runs += Number(hist[4]);
-      history.set(hist[2]!, h);
+      history.set(hist[1]!, { failures: Number(hist[2]), runs: Number(hist[3]), windows: Number(hist[4]), first: hist[5]! });
       continue;
     }
     const headline = /^headline ([0-9A-Za-z._-]{1,64}) (.*)$/.exec(line);

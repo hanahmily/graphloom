@@ -75,8 +75,8 @@ export function unscannedWindows(w: Window, known: ReadonlySet<string>, ledgerPr
 
 export const recurrenceOf = (history: ReadonlyMap<string, ClusterHistory>, fingerprint: string): Recurrence | null => {
   const h = history.get(fingerprint);
-  if (h === undefined || h.windows.length === 0) return null;
-  return { priorWindows: h.windows.length, priorFailures: h.failures, priorRuns: h.runs, firstWindow: [...h.windows].sort()[0]! };
+  if (h === undefined || h.windows === 0) return null;
+  return { priorWindows: h.windows, priorFailures: h.failures, priorRuns: h.runs, firstWindow: h.first };
 };
 
 export function headlineOf(w: Window, scan: Scan, clusters: readonly Cluster[], history: ReadonlyMap<string, ClusterHistory> = new Map()): string {

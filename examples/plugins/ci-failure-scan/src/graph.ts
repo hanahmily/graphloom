@@ -232,7 +232,7 @@ function advanceSummarize(view: RunView): GraphDecision {
   const ledger = commandRuns(view.evidence, COMMAND.ledgerWrite).at(-1);
   if (recorded.ok && (ledger === undefined || (!ledger.ok && staleCommand(view, COMMAND.ledgerWrite)))) {
     const entries = ledgerEntries(clustered.scan);
-    return commandJob(view, SUMMARIZE_STAGE, `Advance the ledger with ${entries.length} failed job(s) of ${task.value.window.name}`, ledgerWriteCommand(task.value.window, entries, histEntries(clustered.clusters), clustered.summary.headline, task.value.profile.ledger.retainDays));
+    return commandJob(view, SUMMARIZE_STAGE, `Advance the ledger with ${entries.length} failed job(s) of ${task.value.window.name}`, ledgerWriteCommand(task.value.window, entries, histEntries(clustered.scan, clustered.excerpts), clustered.summary.headline, task.value.profile.ledger.retainDays));
   }
   return settle(view, SUMMARIZE_STAGE, REQUIREMENT_SUMMARY);
 }
