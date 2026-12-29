@@ -73,6 +73,21 @@ const INFRA: { name: string; pattern: RegExp }[] = [
   { name: "checkout", pattern: /fatal: unable to access 'https:\/\/github\.com|RPC failed; curl|early EOF.*fetch-pack/i },
 ];
 
+const LOCATION_ONLY = /^[\w./-]+\.go:\d+(?::\d+)?:?$/;
+const METADATA = /^(?:Error Trace|Test|Messages?):/;
+
+/**
+ * The assertion message of a block of output lines: the first line that is not a bare source location or trace metadata (testify
+ * prints `store_test.go:123:` then `Error Trace:`, `Error:`, `Test:`), and when that line only names the kind of failure
+ * (`Not equal:`), the lines that follow it (the expected and actual values).
+ */
+function assertionOf(lines: readonly string[]): string | null {
+  const kept = lines.map((t) => t.trim()).filter((t) => t !== "" && !LOCATION_ONLY.test(t) && !METADATA.test(t));
+  if (kept.length === 0) return null;
+  const first = kept[0]!.replace(/^Error:\s*/, "");
+  return first === "" || first.endsWith(":") ? [first, ...kept.slice(1, 3)].filter((t) => t !== "").join(" ") : first;
+}
+
 const TEST_NAME = /--- FAIL: ([A-Za-z0-9_\/.#-]+)/;
 
 export function signalsOf(view: LogView): Signals {
@@ -88,19 +103,21 @@ export function signalsOf(view: LogView): Signals {
   const marker = failAt >= 0 ? failAt : ginkgoAt >= 0 ? ginkgoAt : panicAt;
   let assertion: string | null = null;
   if (marker >= 0) {
-    for (let i = marker + 1; i < Math.min(texts.length, marker + 12); i += 1) {
+    const from = marker === ginkgoAt && find(/\[FAILED\]/) >= 0 ? find(/\[FAILED\]/) : marker;
+    // The lines after the marker, until a line that belongs to what comes next (another test, the summary).
+    const after: string[] = [];
+    for (let i = from + 1; i < Math.min(texts.length, from + 12); i += 1) {
       const t = texts[i]!.trim();
-      if (t === "" || /^---|^===|^\[(?:FAIL|PASS)\]|^FAIL\b|^PASS\b|^ok\b/.test(t)) continue;
-      assertion = t;
-      break;
+      if (/^---|^===|^\[(?:FAIL|PASS)\]|^FAIL\b|^PASS\b|^ok\b|^Ran \d+ of|^panic:/.test(t)) break;
+      after.push(texts[i]!);
     }
+    assertion = assertionOf(after);
     // `go test -v` prints a test's diagnostics between its `=== RUN` line and its `--- FAIL:` line: the indented lines just before the
     // marker, when none follow it (a following line may belong to the next test).
     if (marker === failAt && (assertion === null || !/^\s/.test(texts[marker + 1] ?? ""))) {
-      let start = marker;
-      while (start > 0 && /^\s+\S/.test(texts[start - 1]!)) start -= 1;
-      const before = texts.slice(start, marker).map((t) => t.trim()).filter((t) => t !== "");
-      if (before.length > 0) assertion = before.find((t) => !/^Error Trace:/.test(t)) ?? before[0]!;
+      let begin = marker;
+      while (begin > 0 && /^\s+\S/.test(texts[begin - 1]!)) begin -= 1;
+      assertion = assertionOf(texts.slice(begin, marker)) ?? assertion;
     }
     if (assertion === null && marker === panicAt) assertion = texts[marker]!.trim();
   }

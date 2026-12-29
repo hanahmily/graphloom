@@ -132,6 +132,28 @@ describe("a window with failures", () => {
     expect(byKind).toEqual({ lint: "author", build: "repo" });
   });
 
+  it("takes a job that failed while its run went on from the window the run ended in, once", () => {
+    // Lint failed at 14:50 in the 14:00 window; the run (another job still going) ended at 15:20, in the 15:00 window: only then is it listed.
+    const world: World = {
+      runs: [{ id: 930, workflow: WORKFLOWS.base, conclusion: "failure", event: "push", actor: "a", createdAt: "2026-12-28T14:30:00Z", updatedAt: "2026-12-28T15:20:00Z", headBranch: "main", headRepository: "acme/app" }],
+      jobs: [
+        { id: 9301, runId: 930, name: "lint", conclusion: "failure", completedAt: "2026-12-28T14:50:00Z", failedStep: "Run lint" },
+        { id: 9302, runId: 930, name: "e2e", conclusion: "success", completedAt: "2026-12-28T15:20:00Z" },
+      ],
+      logs: { 9301: LOGS.lint() },
+    };
+    const window15 = "Scan CI failures for window:2026-12-28T15Z.";
+    const taken = simulate({ config, world, request: window15 });
+    expect(summaryOf(taken).counts).toMatchObject({ failedJobs: 1 });
+    // The 14:00 window, scanned before the run ended, did not list it; scanned after, it takes it, and the 15:00 scan then finds it held.
+    const seen = `ledger ${"b".repeat(40)}\nseen 930-1-9301\nwindow 2026-12-28T14Z\nend\n`;
+    const held = simulate({ config, world: { ...world, ledger: seen }, request: window15 });
+    expect(stopOf(held).stop).toMatchObject({ outcome: "quiet" });
+    // Not a later window's: the job completed more than the margin before it.
+    const far = simulate({ config, world, request: "Scan CI failures for window:2026-12-28T16Z." });
+    expect(stopOf(far).stop).toMatchObject({ outcome: "quiet" });
+  });
+
   it("calls a failure consistent only when every other attempt of the job failed too: an attempt that passed it is not consistency", () => {
     const failed = (id: number, attempt: number, conclusion: string) => ({ id, runId: 920, attempt, name: "unit", conclusion, completedAt: attempt === 3 ? "2026-12-28T14:20:00Z" : "2026-12-28T13:30:00Z", failedStep: "Run tests" });
     const world = (conclusions: string[]): World => ({

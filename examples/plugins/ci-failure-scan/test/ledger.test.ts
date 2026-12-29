@@ -43,10 +43,15 @@ describe("the ledger ref", () => {
     const l = ledgerOf(win);
     expect(l.ok && [...l.value.seen].sort()).toEqual(["100-1-1001", "101-2-1002"]);
     expect(l.ok && [...l.value.windows]).toEqual(["2026-12-28T14Z"]);
-    // Another window's read sees no jobs of this one, only that it was scanned.
+    // The next window's read sees them too (a job that failed while its run went on is taken by the window the run ended in, unless
+    // the earlier scan already read it), and that the window was scanned; a window beyond the horizon sees neither.
     const next = ledgerOf(w("2026-12-28T15:00:00Z"));
-    expect(next.ok && next.value.seen.size).toBe(0);
+    expect(next.ok && next.value.seen.size).toBe(2);
     expect(next.ok && next.value.windows.has("2026-12-28T14Z")).toBe(true);
+    const far = ledgerOf(w("2026-12-29T03:00:00Z"));
+    expect(far.ok && far.value.seen.size).toBe(0);
+    const before = ledgerOf(w("2026-12-28T13:00:00Z"));
+    expect(before.ok && before.value.seen.size).toBe(0);
   });
 
   it("adds to a window's entries when it is scanned again: a rescan's new failures join the ones already held", () => {

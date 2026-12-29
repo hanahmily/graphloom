@@ -8,7 +8,7 @@ command in the run's clone (the ledger and the summary record).
 
 | Node | What it does |
 |---|---|
-| Scan | The ledger read, then the window's listings (each profile workflow, each failing conclusion), then the jobs of the failing runs still active in the window. A failure belongs to the window its failing job completed in. A window with none ends the run `quiet` here, at zero model cost |
+| Scan | The ledger read, then the window's listings (each profile workflow, each failing conclusion), then the jobs of the failing runs still active in the window. A failure belongs to the window its failing job completed in; a job that failed while its run went on belongs to the window the run ended in (unless the ledger already holds it). A window with none ends the run `quiet` here, at zero model cost |
 | Extract | One bounded, scrubbed excerpt per failed job (around the first error and the last lines) within `extract.maxBytesPerJob` |
 | Cluster | Fingerprints (`kind|unit|signature`, 12 hex), a class (`infra`, `flaky`, `consistent`, `unknown`) and an owner (`repo`, or the pull request's `author`) per cluster |
 | Summarize | The summary recorded as the result (at most 11,500 bytes), then the ledger advanced. Outcome `scanned` |

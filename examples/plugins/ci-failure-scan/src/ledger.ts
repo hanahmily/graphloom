@@ -12,7 +12,8 @@ import { nameOf, type Window } from "./window.js";
  *   seen/<window>/<runId>-<attempt>-<jobId>   one empty file per failed job a scan of that window read
  *   windows/<window>                          the scan's headline, for the digest and the gap check
  *
- * A scan of a window that was scanned before finds its jobs in `seen/<window>` and drops them before Extract. A write adds its
+ * A scan finds its failed jobs among the entries of its own window and of the hours before it (a job that failed while its run was
+ * still going belongs to the window its run ended in, and the earlier scan may have read it) and drops them before Extract. A write adds its
  * window and drops windows older than `ledger.retainDays`, by compare-and-swap: it reloads the ref and merges on top of whatever
  * is there, so two runs of different windows never lose each other's entries, and at most three lost races are retried.
  */
@@ -31,9 +32,10 @@ ${GIT}
 body() {
 if ! cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then echo "ledger absent"; echo end; return 0; fi
 echo "ledger $cur"
-if t=$(g rev-parse --verify --quiet "$cur:seen/$win"); then
-n=$(g ls-tree --name-only "$t" | wc -l)
-if [ "$n" -gt "$max" ]; then echo "limit $n"; else g ls-tree --name-only "$t" | sed 's/^/seen /'; fi
+if s=$(g rev-parse --verify --quiet "$cur:seen"); then
+all=$(for d in $(g ls-tree --name-only "$s" | awk -v a="$since" -v b="$win" '$0 >= a && $0 <= b'); do g ls-tree --name-only "$s:$d"; done)
+n=$(printf '%s' "$all" | grep -c . || true)
+if [ "$n" -gt "$max" ]; then echo "limit $n"; elif [ "$n" -gt 0 ]; then printf '%s\n' "$all" | sed 's/^/seen /'; fi
 fi
 if t=$(g rev-parse --verify --quiet "$cur:windows"); then g ls-tree --name-only "$t" | awk -v s="$since" '$0 >= s' | head -n 48 | sed 's/^/window /'; fi
 echo end
@@ -132,7 +134,7 @@ export function readLedger(evidence: readonly EvidenceRecord[]): Ledger {
   const windows = new Set<string>();
   for (const line of lines.slice(1, -1)) {
     const limit = /^limit (\d+)$/.exec(line);
-    if (limit !== null) return { ok: false, reason: `the ledger holds ${limit[1]} failed jobs of this window, more than the ${MAX_SEEN} a read prints: the seen-set cannot be read whole`, failed: true };
+    if (limit !== null) return { ok: false, reason: `the ledger holds ${limit[1]} failed jobs of the last hours, more than the ${MAX_SEEN} a read prints: the seen-set cannot be read whole`, failed: true };
     const m = /^(seen|window) ([0-9A-Za-z._-]{1,64})$/.exec(line);
     if (m === null) return { ok: false, reason: `the ledger read printed an unexpected line: ${line.slice(0, 80)}`, failed: true };
     (m[1] === "seen" ? seen : windows).add(m[2]!);

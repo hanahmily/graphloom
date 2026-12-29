@@ -47,6 +47,15 @@ describe("fingerprints", () => {
     expect(fp(LOGS.goTestVerbose("TestMergeSeries", "expected 3 series, got 4"))).toBe(a);
   });
 
+  it("takes the message of a testify assertion, not its location line, and the expected and actual values of a comparison", () => {
+    const testify = (expected: string, actual: string): string =>
+      ["=== RUN   TestStore", "    store_test.go:123: ", "        \tError Trace:\tstore_test.go:123", "        \tError:      \tNot equal: ", `        \t            \texpected: ${expected}`, `        \t            \tactual  : ${actual}`, "        \tTest:       \tTestStore", "--- FAIL: TestStore (0.00s)", "FAIL", "##[error]Process completed with exit code 1."].join("\n");
+    const a = fp(testify("3", "4"));
+    expect(a).not.toBe(fp(testify("3", "5")));
+    expect(classify(failure(), buildExcerpt(1, viewOf(testify("3", "4")), 6000)).signature).toContain("Not equal:");
+    expect(fp(testify("3", "4"))).toBe(a);
+  });
+
   it("classify a Ginkgo spec, a timeout and the platform's own failures", () => {
     expect(classify(failure(), buildExcerpt(1, viewOf(LOGS.ginkgo()), 6000)).kind).toBe("test");
     expect(classify(failure({ conclusion: "timed_out" }), buildExcerpt(1, viewOf(LOGS.timeout()), 6000)).kind).toBe("timeout");
