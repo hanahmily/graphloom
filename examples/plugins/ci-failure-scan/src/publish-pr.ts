@@ -27,14 +27,24 @@ export interface WriteResult {
 /** The results of one write executor, oldest first: its own report, or the controller's failure record of the job. */
 export function writeResults(evidence: readonly EvidenceRecord[], pin: ExecutorPin, operation: string): WriteResult[] {
   const out: WriteResult[] = [];
+  // The controller records a failed job twice, the executor's own report and its failure record, under one operation id: one result.
+  const reported = new Map<string, WriteResult>();
   for (const record of evidence) {
     const payload = record.payload;
     if (!isObject(payload) || !isObject(payload["producer"]) || payload["producer"]["executorId"] !== pin.id) continue;
+    const operationId = String(payload["producer"]["operationId"] ?? record.ref);
     const github = payload["github"];
     const failure = payload["executorFailure"];
     const summary = typeof payload["summary"] === "string" ? payload["summary"] : isObject(failure) && typeof failure["summary"] === "string" ? failure["summary"] : "";
-    if (isObject(github) && github["operation"] === operation) out.push({ record, outcome: String(github["outcome"] ?? "failed"), summary, github });
-    else if (failure !== undefined) out.push({ record, outcome: "failed", summary, github: {} });
+    if (isObject(github) && github["operation"] === operation) {
+      const result: WriteResult = { record, outcome: String(github["outcome"] ?? "failed"), summary: summary !== "" ? summary : String(github["gitError"] ?? ""), github };
+      reported.set(operationId, result);
+      out.push(result);
+    } else if (failure !== undefined) {
+      const own = reported.get(operationId);
+      if (own === undefined) out.push({ record, outcome: "failed", summary, github: {} });
+      else if (own.summary === "") own.summary = summary;
+    }
   }
   return out;
 }

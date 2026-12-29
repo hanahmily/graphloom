@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CODING_AGENT, CREATE_PULL, PUBLISH_BRANCH, COVERED_READS, FIX_CONTRACT, GET_JOB_LOG, LIST_JOBS, LIST_WORKFLOW_RUNS, REVIEW_CONTRACT, ROOT_CAUSE_CONTRACT } from "../src/constants.js";
 import { BASE_SCRIPT, CHECK_SCRIPT, DELIVER_SCRIPT, DIFF_SCRIPT, STATUS_SCRIPT, changedFiles, fixTargets, isProtectedPath, isTestPath } from "../src/fix.js";
 import { parseProfile, simulate, validatorById } from "../src/index.js";
+import { publishState } from "../src/publish-pr.js";
 import { CONSISTENT_WORLD, WINDOW, sampleConfig, type FakePull, type World } from "../src/samples.js";
 
 const FP = "fdf026ad633b";
@@ -256,6 +257,13 @@ describe("deliver.mode draft-pr", () => {
   it("ends proposed, naming why, when the push is refused or an open pull request is not the run's", () => {
     const refused = go({ override: (job: { executor?: { id: string } }) => (job.executor?.id === PUBLISH_BRANCH.id ? { github: { operation: "publish-branch", outcome: "refused", repository: "me/app", branch: `graphloom/ci-fix/${FP}`, commit: "f".repeat(40) }, fail: undefined } : undefined) });
     expect(stopOf(refused).stop.blocker).toContain("was refused");
+    // The controller records a failed job twice under one operation id (the report and the failure): one refused attempt, still refused.
+    const plan = { pushRepo: "me/app", project: "acme/app", baseBranch: "main", branch: `graphloom/ci-fix/${FP}`, commit: "f".repeat(40), fingerprint: FP, title: "t", body: "b" };
+    const producer = { stageId: "deliver", purpose: "diagnostic", executorId: PUBLISH_BRANCH.id, operationId: "op-x" };
+    const report = { ref: "w1", kind: "other", generation: 1, payload: { github: { operation: "publish-branch", outcome: "refused", repository: "me/app", branch: plan.branch, commit: plan.commit }, producer } };
+    const failure = { ref: "w2", kind: "other", generation: 1, payload: { executorFailure: { operationId: "op-x", stageId: "deliver", attempt: 1, status: "failed", summary: "push refused: nope" }, producer } };
+    expect(publishState(plan, [report, failure] as never, () => false)).toMatchObject({ kind: "ended", reason: expect.stringContaining("was refused: push refused: nope") });
+    expect(publishState(plan, [failure] as never, () => false)).toMatchObject({ kind: "push" });
     expect(refused.calls).not.toContain(CREATE_PULL.id);
     const conflict = go({ override: (job: { executor?: { id: string } }) => (job.executor?.id === CREATE_PULL.id ? { github: { operation: "create-pull", outcome: "conflict", pull: { number: 7, url: "u", draft: false } } } : undefined) });
     expect(stopOf(conflict).stop.blocker).toContain("already exists");
