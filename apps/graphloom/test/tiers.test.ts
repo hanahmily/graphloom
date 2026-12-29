@@ -69,7 +69,7 @@ describe("CLI test tiers", () => {
     }
     // A change touching every plugin, the review kit and the rehearsal sources picks only the triggered groups.
     const everything = [
-      ...["hello", "release", "issue-fix", "pr-intake-review", "pr-review", "hub-janitor", "pr-maintain"].flatMap((p) => [`examples/plugins/${p}/src/graph.ts`, `examples/plugins/${p}/src/rehearsal.ts`]),
+      ...["hello", "release", "issue-fix", "pr-intake-review", "pr-review", "hub-janitor", "pr-maintain", "ci-failure-scan"].flatMap((p) => [`examples/plugins/${p}/src/graph.ts`, `examples/plugins/${p}/src/rehearsal.ts`]),
       "examples/plugins/review-kit/src/ledger.ts",
       "executors/github/src/rehearsal/stand-in.ts",
       "apps/graphloom/src/hub-rehearsal.ts",

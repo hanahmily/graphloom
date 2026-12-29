@@ -1,0 +1,11 @@
+{
+  "name": "banyandb-ci-failures",
+  "every": "1h",
+  "graph": "ci-failure-scan",
+  "profile": "banyandb",
+  "sink": "hub",
+  "limits": { "maxStartsPerTick": 1, "maxLiveRuns": 3 },
+  "hold": "subject",
+  "retick": { "on": ["quiet", "scanned"], "after": "1m" },
+  "task": { "request": "Scan CI failures for {key}." }
+}

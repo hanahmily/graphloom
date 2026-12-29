@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { describe, expect, it } from "vitest";
+import { rehearsal, rehearsalFor } from "../src/rehearsal.js";
+import { sampleConfig } from "../src/samples.js";
+
+describe("the rehearsal scenarios", () => {
+  const scenarios = rehearsalFor(sampleConfig()).scenarios;
+
+  it("cover a quiet window, each owner and class, the mixed failures and a window already scanned", () => {
+    expect(Object.keys(scenarios).sort()).toEqual(["flaky", "happy", "mixed", "no-run-twice", "pr-caused", "quiet", "repo-wide"]);
+  });
+
+  it("replay reads in the order the graph asks, with the call counts they expect", () => {
+    for (const [name, s] of Object.entries(scenarios)) {
+      const counts = Object.fromEntries(Object.entries(s.reads ?? {}).map(([id, list]) => [id, list.length]));
+      expect(s.expect.executorCalls, name).toEqual(counts);
+      expect(s.expect.status).toBe("succeeded");
+    }
+  });
+
+  it("a quiet scenario stubs only the ledger read; a scanned one also the summary and the ledger write", () => {
+    expect(Object.keys(scenarios["quiet"]!.commands!)).toEqual(["ledger-read"]);
+    expect(Object.keys(scenarios["happy"]!.commands!).sort()).toEqual(["ledger-read", "ledger-write", "summary-record"]);
+    expect(scenarios["quiet"]!.expect.receipts).toEqual(["scan"]);
+    expect(scenarios["no-run-twice"]!.reads!["graphloom.github/get-job-log"]).toBeUndefined();
+  });
+
+  it("has no agent reply: the graph has no model", () => {
+    for (const s of Object.values(scenarios)) expect(s.results).toEqual({});
+  });
+
+  it("is declined for a profile the plugin refuses", () => {
+    expect(rehearsal({ project: "x" })).toBeUndefined();
+    expect(rehearsal(sampleConfig())).toBeDefined();
+  });
+});

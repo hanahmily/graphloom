@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+/**
+ * A small stand-in for the controller that runs the graph's `advance` to its end against a sample world: each read executor
+ * answers from the world (`answer`), each command from a stub, a `validate` decision mints the stage's receipts, a stop ends it.
+ * The rehearsal scenarios record what it saw (the reads, in call order, and the command outputs), and the tests drive the graph
+ * through it.
+ */
+import type { EvidenceRecord, GraphDecision, JobSpec, Receipt, RunView } from "@graphloom/sdk";
+import { COMMAND } from "./constants.js";
+import { advanceScanGraph, createGraph } from "./graph.js";
+import { loadAll } from "./run-data.js";
+import { answer, commandEvidence, readEvidence, REQUEST, type World } from "./samples.js";
+
+export interface Simulated {
+  decisions: GraphDecision[];
+  jobs: JobSpec[];
+  evidence: EvidenceRecord[];
+  receipts: Receipt[];
+  last: GraphDecision;
+  /** The `github` payloads by executor id, in call order: a rehearsal scenario's `reads`. */
+  reads: Record<string, unknown[]>;
+  /** The jobs dispatched, command ids included, in order. */
+  calls: string[];
+  /** The summary the graph recorded, when it got that far. */
+  summary?: unknown;
+}
+
+export interface SimulateOptions {
+  config: unknown;
+  world: World;
+  request?: string;
+  /** A job's result in place of the world's: called with the job and its index. */
+  override?: (job: JobSpec, index: number) => { exitCode?: number; stdout?: string; github?: Record<string, unknown>; fail?: string } | undefined;
+  evidence?: EvidenceRecord[];
+  receipts?: Receipt[];
+  executors?: RunView["executors"];
+  jobs?: number;
+  maxSteps?: number;
+  capture?: RunView[];
+}
+
+export function viewOf(over: Partial<RunView>): RunView {
+  return {
+    runId: "run-ci-scan",
+    task: { request: REQUEST },
+    current: { stageId: "scan", attempt: 1 },
+    receipts: [],
+    evidence: [],
+    outstanding: [],
+    budgets: { agentInvocations: 2, jobs: 400, decisions: 512, corrections: 8 },
+    validatorBindings: createGraph().describe(over.config).defaultValidators,
+    generation: 1,
+    stateRevision: 1,
+    activeVersion: "ci-failure-scan@0.1.0",
+    ...over,
+  };
+}
+
+export function simulate(options: SimulateOptions): Simulated {
+  const evidence = [...(options.evidence ?? [])];
+  const receipts = [...(options.receipts ?? [])];
+  const jobs: JobSpec[] = [];
+  const decisions: GraphDecision[] = [];
+  const calls: string[] = [];
+  const reads: Record<string, unknown[]> = {};
+  const request = options.request ?? REQUEST;
+  const graph = createGraph();
+  let jobsLeft = options.jobs ?? 400;
+  let last: GraphDecision | undefined;
+  let summary: unknown;
+
+  const run = (job: JobSpec): void => {
+    const index = jobs.length;
+    jobs.push(job);
+    jobsLeft -= 1;
+    const given = options.override?.(job, index);
+    const ref = `e${evidence.length + 1}`;
+    if (job.executor !== undefined) {
+      const id = job.executor.id;
+      calls.push(id);
+      if (given?.fail !== undefined) {
+        evidence.push({ ref, kind: "other", generation: 1, payload: { executorFailure: { operationId: `op-${index}`, stageId: job.stageId, attempt: 1, status: "failed", summary: given.fail }, producer: { stageId: job.stageId, purpose: job.purpose, executorId: id } } });
+        return;
+      }
+      const github = given?.github ?? answer(options.world, id, job.input as Record<string, unknown>);
+      (reads[id] ??= []).push(github);
+      evidence.push(readEvidence(ref, job.stageId, id, github));
+      return;
+    }
+    const command = (job.input as { commands: Array<{ id: string; argv: string[] }> }).commands[0]!;
+    calls.push(command.id);
+    if (given?.exitCode !== undefined || given?.stdout !== undefined) {
+      evidence.push(commandEvidence(ref, command.id, { exitCode: given.exitCode ?? 0, ...(given.stdout !== undefined ? { stdout: given.stdout } : {}), argv: command.argv }));
+      return;
+    }
+    if (command.id === COMMAND.ledgerRead) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: options.world.ledger ?? "ledger absent\nend\n", argv: command.argv }));
+    else if (command.id === COMMAND.summaryRecord) {
+      const loaded = loadAll(options.config, request, evidence);
+      if (!loaded.ok) throw new Error(`the summary was asked for before the evidence allows it: ${loaded.reason}`);
+      summary = JSON.parse(JSON.stringify(loaded.value.summary)) as unknown;
+      evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: JSON.stringify(summary), report: JSON.stringify(summary), argv: command.argv }));
+    } else evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `advanced ${"c".repeat(40)}\ncur absent\n`, argv: command.argv }));
+  };
+
+  for (let step = 0; step < (options.maxSteps ?? 200); step += 1) {
+    const view = viewOf({ config: options.config, task: { request }, evidence, receipts, budgets: { agentInvocations: 2, jobs: jobsLeft, decisions: 512, corrections: 8 }, ...(options.executors !== undefined ? { executors: options.executors } : {}) });
+    options.capture?.push(structuredClone(view));
+    const decision = advanceScanGraph(view);
+    decisions.push(decision);
+    last = decision;
+    const action = decision.action;
+    if (action.type === "dispatch") {
+      run(action.job);
+      continue;
+    }
+    if (action.type === "dispatch_batch") {
+      for (const job of action.jobs) run(job);
+      continue;
+    }
+    if (action.type === "validate") {
+      const stage = graph.describe(options.config).stages.find((s) => s.id === action.validate.stageId)!;
+      for (const requirementId of stage.requirementIds) {
+        receipts.push({ id: `r-${receipts.length}`, stageId: stage.id, requirementId, validatorBinding: { requirementId, validatorId: requirementId, version: "1" }, candidateFingerprint: "fp", evidenceRefs: evidence.map((e) => e.ref), valid: true });
+      }
+      continue;
+    }
+    break;
+  }
+  return { decisions, jobs, evidence, receipts, last: last!, reads, calls, ...(summary !== undefined ? { summary } : {}) };
+}

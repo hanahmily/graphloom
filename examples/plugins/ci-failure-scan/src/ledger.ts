@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
+import { COMMAND, DAY_MS, HOUR_MS, LEDGER_MOVED, LEDGER_REF } from "./constants.js";
+import { commandRuns } from "./evidence.js";
+import { nameOf, type Window } from "./window.js";
+
+/**
+ * The ledger (docs/design-ci-failure-graph.md §2.4, phase 1: the seen-set): a Git ref in the run's repository whose tree holds
+ *
+ *   seen/<window>/<runId>-<attempt>-<jobId>   one empty file per failed job a scan of that window read
+ *   windows/<window>                          the scan's headline, for the digest and the gap check
+ *
+ * A scan of a window that was scanned before finds its jobs in `seen/<window>` and drops them before Extract. A write adds its
+ * window and drops windows older than `ledger.retainDays`, by compare-and-swap: it reloads the ref and merges on top of whatever
+ * is there, so two runs of different windows never lose each other's entries, and at most three lost races are retried.
+ */
+
+const GIT = 'g() { git -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"; }';
+const IDENTITY = "export GIT_AUTHOR_NAME=graphloom GIT_AUTHOR_EMAIL=graphloom@localhost GIT_COMMITTER_NAME=graphloom GIT_COMMITTER_EMAIL=graphloom@localhost";
+
+const READ = String.raw`set -eu; ref="$1"; win="$2"; since="$3"
+${GIT}
+if ! cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then echo "ledger absent"; echo end; exit 0; fi
+echo "ledger $cur"
+if t=$(g rev-parse --verify --quiet "$cur:seen/$win"); then g ls-tree --name-only "$t" | head -n 200 | sed 's/^/seen /'; fi
+if t=$(g rev-parse --verify --quiet "$cur:windows"); then g ls-tree --name-only "$t" | awk -v s="$since" '$0 >= s' | head -n 48 | sed 's/^/window /'; fi
+echo end`;
+
+const WRITE = String.raw`set -eu; ref="$1"; msg="$2"; win="$3"; cutoff="$4"; headline="$5"; shift 5
+${IDENTITY}
+${GIT}
+tab=$(printf '\t'); try=0
+empty=$(printf '' | g hash-object -w --stdin)
+hl=$(printf '%s\n' "$headline" | g hash-object -w --stdin)
+wt=$(for e in "$@"; do printf '100644 blob %s\t%s\n' "$empty" "$e"; done | g mktree)
+zero=$(g hash-object --stdin </dev/null | tr '0-9a-f' '0')
+while :; do
+if cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then seen=$(g rev-parse --verify --quiet "$cur:seen" || true); wins=$(g rev-parse --verify --quiet "$cur:windows" || true); else cur=absent; seen=""; wins=""; fi
+keep=$({ if [ -n "$seen" ]; then g ls-tree "$seen" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '040000 tree %s\t%s\n' "$wt" "$win"; } | g mktree)
+wk=$({ if [ -n "$wins" ]; then g ls-tree "$wins" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '100644 blob %s\t%s\n' "$hl" "$win"; } | g mktree)
+tree=$(printf '040000 tree %s\tseen\n040000 tree %s\twindows\n' "$keep" "$wk" | g mktree)
+if [ "$cur" = absent ]; then expect="$zero"; new=$(g commit-tree "$tree" -m "$msg"); else expect="$cur"; new=$(g commit-tree "$tree" -p "$cur" -m "$msg"); fi
+if g update-ref "$ref" "$new" "$expect" 2>/dev/null; then echo "advanced $new"; echo "cur $cur"; exit 0; fi
+try=$((try + 1)); if [ "$try" -gt 3 ]; then echo "ledger moved: the compare-and-swap lost $try races" >&2; exit ${LEDGER_MOVED}; fi
+done`;
+
+const RECORD = String.raw`set -eu; n="$1"; shift; s=""; while [ "$n" -gt 0 ]; do s="$s$1"; shift; n=$((n - 1)); done
+printf '%s' "$s" > "$GRAPHLOOM_REPORT_FILE"; echo recorded`;
+
+/** Windows named in the ledger that far before the scanned one are looked at to find a gap in the scans. */
+export const GAP_HOURS = 12;
+
+export function ledgerReadCommand(w: Window): EnvironmentCommand {
+  const since = nameOf(w.startMs - GAP_HOURS * HOUR_MS);
+  return { id: COMMAND.ledgerRead, argv: ["sh", "-c", READ, COMMAND.ledgerRead, LEDGER_REF, w.name, since], timeoutMs: 60_000 };
+}
+
+export function ledgerWriteCommand(w: Window, entries: readonly string[], headline: string, retainDays: number): EnvironmentCommand {
+  const cutoff = nameOf(Math.floor((w.startMs - retainDays * DAY_MS) / HOUR_MS) * HOUR_MS);
+  return {
+    id: COMMAND.ledgerWrite,
+    argv: ["sh", "-c", WRITE, COMMAND.ledgerWrite, LEDGER_REF, `ci-failure-scan ${w.name}: ${entries.length} failed job(s)`, w.name, cutoff, headline.replace(/[\r\n\0]+/g, " ").slice(0, 500), ...entries],
+    timeoutMs: 60_000,
+  };
+}
+
+/** Writes `text` to the command's report file (the evidence keeps the whole of it, up to 64 KiB): the summary record. */
+export function recordCommand(id: string, text: string): EnvironmentCommand {
+  const chunks: string[] = [];
+  for (let i = 0; i < text.length; ) {
+    let end = Math.min(i + 3_500, text.length);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
+    chunks.push(text.slice(i, end));
+    i = end;
+  }
+  return { id, argv: ["sh", "-c", RECORD, id, String(chunks.length), ...chunks], timeoutMs: 60_000 };
+}
+
+export interface LedgerState {
+  /** The ref's commit, or `absent`. */
+  baseline: string;
+  /** `<runId>-<attempt>-<jobId>` of the window's failed jobs a scan already read. */
+  seen: ReadonlySet<string>;
+  /** Windows the ledger names within `GAP_HOURS` before the scanned one. */
+  windows: ReadonlySet<string>;
+}
+
+export type Ledger = { ok: true; value: LedgerState; record: EvidenceRecord } | { ok: false; reason: string; failed: boolean };
+
+/** The ledger as the latest `ledger-read` command saw it. */
+export function readLedger(evidence: readonly EvidenceRecord[]): Ledger {
+  const run = commandRuns(evidence, COMMAND.ledgerRead).at(-1);
+  if (run === undefined) return { ok: false, reason: "the ledger has not been read", failed: false };
+  if (!run.ok) return { ok: false, reason: `the ledger read exited ${run.exitCode ?? "abnormally"}: ${run.text.trim().slice(-200)}`, failed: true };
+  const lines = run.text.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+  if (lines.at(-1) !== "end") return { ok: false, reason: "the ledger read did not finish: no `end` line", failed: true };
+  const head = /^ledger (absent|[0-9a-f]{40,64})$/.exec(lines[0] ?? "");
+  if (head === null) return { ok: false, reason: `the ledger read printed no ledger line: ${lines[0] ?? ""}`, failed: true };
+  const seen = new Set<string>();
+  const windows = new Set<string>();
+  for (const line of lines.slice(1, -1)) {
+    const m = /^(seen|window) ([0-9A-Za-z._-]{1,64})$/.exec(line);
+    if (m === null) return { ok: false, reason: `the ledger read printed an unexpected line: ${line.slice(0, 80)}`, failed: true };
+    (m[1] === "seen" ? seen : windows).add(m[2]!);
+  }
+  return { ok: true, value: { baseline: head[1]!, seen, windows }, record: run.record };
+}

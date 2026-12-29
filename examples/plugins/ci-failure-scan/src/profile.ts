@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { RUNS_PER_PAGE } from "./constants.js";
+
+export const SECTION = "ci-failure-scan";
+export type WorkflowKind = "pull_request" | "base" | "scheduled" | "flaky";
+export const WORKFLOW_KINDS: readonly WorkflowKind[] = ["pull_request", "base", "scheduled", "flaky"];
+
+export interface Workflow {
+  /** `.github/workflows/<file>.yml`. */
+  path: string;
+  kind: WorkflowKind;
+  /** Base-branch runs only: the branches whose runs are read (one listing each). */
+  branches: string[];
+}
+
+/**
+ * The plugin's part of a profile set (`graphs["ci-failure-scan"]`, design §8), checked and with its defaults applied. The
+ * sections a later phase builds (analyze, covered, fix, deliver, a published report) are accepted in their off state and
+ * refused when they ask for what this version does not have: a profile that enables them fails `graphloom check`, not a run.
+ */
+export interface Profile {
+  /** The set's `name`, or the project. */
+  name: string;
+  project: string;
+  owner: string;
+  repo: string;
+  scan: {
+    workflows: Workflow[];
+    /** Run conclusions that count as a failure; `startup_failure` is read as an infra failure with no job. */
+    conclusions: string[];
+    window: { maxWindows: number; settleMinutes: number };
+    createdMarginHours: number;
+    maxRuns: number;
+    maxJobs: number;
+  };
+  refresh: { maxRuns: number; maxAgeHours: number };
+  extract: { maxBytesPerJob: number };
+  cluster: { crossPullThreshold: number; similarity: number };
+  ledger: { retainDays: number };
+}
+
+export class ProfileError extends Error {
+  constructor(message: string) {
+    super(`ci-failure-scan profile: ${message}`);
+    this.name = "ProfileError";
+  }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+function need(ok: boolean, message: string): asserts ok {
+  if (!ok) throw new ProfileError(message);
+}
+
+/** Unknown keys are refused: a misspelled setting must not silently leave a default in force. */
+function section(parent: Record<string, unknown>, where: string, name: string, allowed: readonly string[]): Record<string, unknown> {
+  const value = parent[name];
+  if (value === undefined) return {};
+  need(isObject(value), `${where}${name} must be an object`);
+  for (const key of Object.keys(value)) need(allowed.includes(key), `${where}${name}.${key} is not a setting (settings: ${allowed.join(", ")})`);
+  return value;
+}
+
+function integer(where: string, value: unknown, fallback: number, min: number, max: number): number {
+  if (value === undefined) return fallback;
+  need(typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max, `${where} must be a whole number from ${min} to ${max}`);
+  return value;
+}
+
+const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]{1,100}\.ya?ml$/;
+const BRANCH = /^[A-Za-z0-9_.\/-]{1,100}$/;
+const CONCLUSION = /^[a-z_]{1,40}$/;
+const PROJECT = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/;
+
+/** The sections of the design's profile shape that phases 2 to 6 build, with the keys each may carry. */
+const LATER: Record<string, readonly string[]> = {
+  report: ["publish", "pagesBaseUrl"],
+  analyze: ["enabled", "minFailures", "minRuns", "horizonDays", "maxPerRun", "maxPerDay", "flaky"],
+  covered: ["maxPulls", "maxPullReads", "maxAgentJobs", "maxDiffBytes", "maxCommentBytes", "staleDays", "reproduce"],
+  fix: ["enabled", "maxPerDay", "maxInFlight", "maxOpenPulls", "cooldownDays", "flakyReproRuns"],
+  deliver: ["mode", "pushRepo", "branchPrefix", "allowReady"],
+};
+const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", ...Object.keys(LATER)];
+
+/**
+ * The profile the task's config holds, checked, or a ProfileError naming the first problem. The config is a profile set:
+ * the project's `project` (`owner/repo`) and, under `graphs["ci-failure-scan"]`, this graph's section. Other top-level keys
+ * and other graphs' sections belong to their graphs and are not read. Deterministic.
+ */
+export function parseProfile(config: unknown): Profile {
+  if (config === undefined) throw new ProfileError("the task names no profile: set config: to a profile JSON file in the task file");
+  need(isObject(config), "the config must be a JSON object");
+  need(typeof config.project === "string" && PROJECT.test(config.project), "project must be the repository as owner/name");
+  const [, owner, repo] = PROJECT.exec(config.project)!;
+  need(isObject(config.graphs) && isObject(config.graphs[SECTION]), `the profile has no graphs["${SECTION}"] section: add one (a profile set holds each graph's section)`);
+  const graph = config.graphs[SECTION];
+  for (const key of Object.keys(graph)) need(SECTION_KEYS.includes(key), `graphs["${SECTION}"].${key} is not a setting (settings: ${SECTION_KEYS.join(", ")})`);
+  const where = `graphs["${SECTION}"].`;
+
+  if (graph.loop !== undefined) {
+    need(isObject(graph.loop) && Object.keys(graph.loop).length === 0, `${where}loop must be empty: the schedule is the loop file's`);
+  }
+  for (const [name, keys] of Object.entries(LATER)) {
+    const later = section(graph, where, name, keys);
+    if (name === "analyze" || name === "fix") need(later.enabled === undefined || later.enabled === false, `${where}${name}.enabled is not available in this version (0.1.0 has Scan, Extract, Cluster and Summarize only)`);
+    if (name === "report") need(later.publish === undefined || later.publish === false, `${where}report.publish is not available in this version (the summary is the run's result)`);
+    if (name === "deliver") need(later.mode === undefined || later.mode === "branch", `${where}deliver.mode "${String(later.mode)}" is not available in this version`);
+  }
+
+  const ci = section(graph, where, "ci", ["scan", "refresh"]);
+  const ciWhere = `${where}ci.`;
+  const scan = section(ci, ciWhere, "scan", ["workflows", "conclusions", "window", "createdMarginHours", "maxRuns", "maxJobs"]);
+  const refresh = section(ci, ciWhere, "refresh", ["maxRuns", "maxAgeHours"]);
+  const scanWhere = `${ciWhere}scan.`;
+  const window = section(scan, scanWhere, "window", ["maxWindows", "settleMinutes"]);
+
+  need(Array.isArray(scan.workflows) && scan.workflows.length >= 1 && scan.workflows.length <= 12, `${scanWhere}workflows must list 1 to 12 workflows (profile data: read the repository's .github/workflows once)`);
+  const workflows: Workflow[] = [];
+  for (const [i, raw] of (scan.workflows as unknown[]).entries()) {
+    const at = `${scanWhere}workflows[${i}]`;
+    need(isObject(raw), `${at} must be an object { path, kind }`);
+    for (const key of Object.keys(raw)) need(["path", "kind", "branches"].includes(key), `${at}.${key} is not a setting (settings: path, kind, branches)`);
+    need(typeof raw.path === "string" && WORKFLOW_PATH.test(raw.path), `${at}.path must be .github/workflows/<file>.yml`);
+    need(WORKFLOW_KINDS.includes(raw.kind as WorkflowKind), `${at}.kind must be one of ${WORKFLOW_KINDS.join(", ")}`);
+    need(!workflows.some((w) => w.path === raw.path), `${at}.path ${raw.path} is listed twice`);
+    if (raw.branches !== undefined) {
+      need(raw.kind === "base", `${at}.branches belongs to a base workflow only`);
+      need(Array.isArray(raw.branches) && raw.branches.length >= 1 && raw.branches.length <= 4 && raw.branches.every((b) => typeof b === "string" && BRANCH.test(b)), `${at}.branches must list 1 to 4 branch names`);
+    }
+    workflows.push({ path: raw.path, kind: raw.kind as WorkflowKind, branches: raw.kind === "base" ? [...new Set((raw.branches as string[] | undefined) ?? ["main"])] : [] });
+  }
+  if (scan.conclusions !== undefined) {
+    need(Array.isArray(scan.conclusions) && scan.conclusions.length >= 1 && scan.conclusions.length <= 4 && scan.conclusions.every((c) => typeof c === "string" && CONCLUSION.test(c)), `${scanWhere}conclusions must list 1 to 4 conclusions such as failure, timed_out`);
+    need(scan.conclusions.every((c) => ["failure", "timed_out", "startup_failure"].includes(c as string)), `${scanWhere}conclusions may name failure, timed_out and startup_failure: a cancelled, skipped or neutral run is not a failure`);
+  }
+  const conclusions = [...new Set((scan.conclusions as string[] | undefined) ?? ["failure", "timed_out", "startup_failure"])];
+
+  const cluster = section(graph, where, "cluster", ["crossPullThreshold", "similarity"]);
+  need(cluster.similarity === undefined || (typeof cluster.similarity === "number" && cluster.similarity > 0 && cluster.similarity <= 1), `${where}cluster.similarity must be a number above 0 and at most 1`);
+  const extract = section(graph, where, "extract", ["maxBytesPerJob"]);
+  const ledger = section(graph, where, "ledger", ["retainDays"]);
+
+  const maxRuns = integer(`${scanWhere}maxRuns`, scan.maxRuns, 300, 1, RUNS_PER_PAGE * 10);
+  return {
+    name: typeof config.name === "string" && config.name.trim() !== "" ? config.name.trim() : config.project,
+    project: config.project,
+    owner: owner!,
+    repo: repo!,
+    scan: {
+      workflows,
+      conclusions,
+      window: { maxWindows: integer(`${scanWhere}window.maxWindows`, window.maxWindows, 3, 1, 24), settleMinutes: integer(`${scanWhere}window.settleMinutes`, window.settleMinutes, 5, 0, 59) },
+      createdMarginHours: integer(`${scanWhere}createdMarginHours`, scan.createdMarginHours, 12, 1, 72),
+      maxRuns,
+      maxJobs: integer(`${scanWhere}maxJobs`, scan.maxJobs, 60, 1, 200),
+    },
+    refresh: { maxRuns: integer(`${ciWhere}refresh.maxRuns`, refresh.maxRuns, 20, 0, 100), maxAgeHours: integer(`${ciWhere}refresh.maxAgeHours`, refresh.maxAgeHours, 24, 1, 168) },
+    extract: { maxBytesPerJob: integer(`${where}extract.maxBytesPerJob`, extract.maxBytesPerJob, 6000, 500, 12_000) },
+    cluster: { crossPullThreshold: integer(`${where}cluster.crossPullThreshold`, cluster.crossPullThreshold, 3, 2, 50), similarity: (cluster.similarity as number | undefined) ?? 0.85 },
+    ledger: { retainDays: integer(`${where}ledger.retainDays`, ledger.retainDays, 14, 1, 90) },
+  };
+}
+
+/** Whether the config marks the profile as loopable: an (empty) `loop` in the graph's section. */
+export function isLoopable(config: unknown): boolean {
+  return isObject(config) && isObject(config.graphs) && isObject(config.graphs[SECTION]) && config.graphs[SECTION].loop !== undefined;
+}

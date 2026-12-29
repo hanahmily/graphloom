@@ -58,7 +58,7 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
   },
   "hub-rehearsal": {
     // One file per shipped graph (the shards split by file); `hub-rehearsal-shipped.ts` checks the list covers them all.
-    files: ["hello", "release", "issue-fix", "pr-intake-review", "pr-review", "hub-janitor", "pr-maintain"].map((graph) => `test/hub-rehearsal-shipped.full.${graph}.test.ts`),
+    files: ["hello", "release", "issue-fix", "pr-intake-review", "pr-review", "hub-janitor", "pr-maintain", "ci-failure-scan"].map((graph) => `test/hub-rehearsal-shipped.full.${graph}.test.ts`),
   },
   "pr-review-coverage": {
     // pr-review's coverage sandbox, in the Docker job (about 80 s there, off the CLI shards).

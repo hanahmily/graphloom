@@ -147,6 +147,17 @@ shipped-graph hub-rehearsal suite; the hub's loop scheduler
 `loop enable --dry-run` and `loop enable`; it replaces the operator's systemd timer, see the
 design's section 9).
 
+The `ci-failure-scan` graph (`examples/plugins/ci-failure-scan`,
+[design](docs/design-ci-failure-graph.md), phase 1) scans one UTC hour of a repository's CI
+failures per run, with no model, no GitHub write and no fix: Scan lists failed runs and jobs
+(`executors/github`'s `list-workflow-runs`, `list-jobs`, `get-job-log`, read-only), Extract keeps a
+bounded scrubbed excerpt per failed job, Cluster fingerprints them, Summarize records the summary as
+the run's result (outcomes `quiet`, which ends at Scan, and `scanned`). The seen-set ledger is a Git
+ref in the loop clone. It needs the runner config's `github.tokenEnv` (a token that reads Actions),
+a profile set whose `graphs["ci-failure-scan"].ci.scan.workflows` names the workflows, and runs from
+the shipped loop `examples/plugins/ci-failure-scan/loops/banyandb-ci-scan.json` (`graphloom loop
+add`, `loop enable --dry-run`, `loop enable`); it ships disabled.
+
 Installable releases (tarball, install layout, upgrade, local release
 procedure) follow the [release design](docs/design-release.md).
 `scripts/release.sh build <version>` builds the release assets locally into

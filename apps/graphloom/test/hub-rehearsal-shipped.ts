@@ -82,7 +82,7 @@ export function shippedHubSuite(select: (graph: ShippedGraph, scenarios: string[
   describe("shipped graphs' rehearsal scenarios through the hub, offline", () => {
     for (const graph of graphs) {
       // The Go graphs' tasks are Go modules; their environment checks need the toolchain.
-      const needsGo = graph !== "hello" && graph !== "release" && graph !== "hub-janitor";
+      const needsGo = graph !== "hello" && graph !== "release" && graph !== "hub-janitor" && graph !== "ci-failure-scan";
       it.skipIf(needsGo && GO === undefined)(`${graph}: every scenario is ready, and a hub rehearsal submission records the direct verdict`, { timeout: timeoutMs }, async () => {
         scope = createScope();
         const task = await shippedTask(scope, graph);

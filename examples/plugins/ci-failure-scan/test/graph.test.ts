@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { describe, expect, it } from "vitest";
+import { COMMAND, READ_EXECUTORS, createGraph, simulate, validatorById } from "../src/index.js";
+import { FLAKY_WORLD, MIXED_WORLD, ONE_CLUSTER_WORLD, PR_CAUSED_WORLD, QUIET_WORLD, REPO_WIDE_WORLD, WINDOW, WORKFLOWS, sampleConfig, type World } from "../src/samples.js";
+
+const config = sampleConfig();
+const stopOf = (r: ReturnType<typeof simulate>) => (r.last.action as { type: string; stop?: Record<string, unknown> });
+const summaryOf = (r: ReturnType<typeof simulate>) => r.summary as { clusters: Array<Record<string, unknown>>; counts: Record<string, unknown>; headline: string; complete: boolean };
+
+describe("a quiet window", () => {
+  it("ends at Scan with outcome quiet, with only reads and the ledger read: no model, no record, no ledger write", () => {
+    const r = simulate({ config, world: QUIET_WORLD });
+    expect(stopOf(r).stop).toMatchObject({ reason: "complete", outcome: "quiet", nothingToDeliver: true });
+    expect(r.jobs.every((j) => j.kind === "command" && j.readOnly === true)).toBe(true);
+    expect(r.jobs.some((j) => j.kind === "agent" || (j.kind as string) === "work")).toBe(false);
+    expect(r.calls).not.toContain(COMMAND.summaryRecord);
+    expect(r.calls).not.toContain(COMMAND.ledgerWrite);
+    expect(r.calls).not.toContain("graphloom.github/get-job-log");
+    expect(r.receipts.map((x) => x.stageId)).toEqual(["scan"]);
+  });
+
+  it("lists every workflow's failing conclusions, and reads the jobs only of runs still active in the window", () => {
+    const r = simulate({ config, world: QUIET_WORLD });
+    // 4 workflows; base has 1 branch; 3 conclusions each: 12 listings. The run last updated before the window is not read for jobs.
+    expect(r.reads["graphloom.github/list-workflow-runs"]).toHaveLength(12);
+    expect(r.reads["graphloom.github/list-jobs"] ?? []).toHaveLength(0);
+  });
+});
+
+describe("a window with failures", () => {
+  it("runs Scan, Extract, Cluster and Summarize and stops scanned with the headline", () => {
+    const r = simulate({ config, world: ONE_CLUSTER_WORLD });
+    expect(stopOf(r).stop).toMatchObject({ reason: "complete", outcome: "scanned", nothingToDeliver: true });
+    expect(r.receipts.map((x) => x.stageId)).toEqual(["scan", "extract", "cluster", "summarize"]);
+    expect(r.calls.filter((c) => c === COMMAND.summaryRecord)).toHaveLength(1);
+    expect(r.calls.at(-1)).toBe(COMMAND.ledgerWrite);
+    expect(summaryOf(r).counts).toMatchObject({ failedJobs: 1, clusters: 1 });
+  });
+
+  it("only reads GitHub: no job of the run is a write, and every executor is one of the three reads", () => {
+    for (const world of [ONE_CLUSTER_WORLD, FLAKY_WORLD, PR_CAUSED_WORLD, REPO_WIDE_WORLD, MIXED_WORLD]) {
+      const r = simulate({ config, world });
+      const allowed = new Set(READ_EXECUTORS.map((e) => e.id));
+      for (const job of r.jobs) {
+        if (job.executor !== undefined) expect(allowed.has(job.executor.id)).toBe(true);
+        expect(job.effect === undefined || job.effect === "read").toBe(true);
+        expect(job.purpose).toBe("diagnostic");
+      }
+    }
+  });
+
+  it("separates a pull request's own failure from the repository's", () => {
+    const clusters = summaryOf(simulate({ config, world: PR_CAUSED_WORLD })).clusters;
+    const byUnit = Object.fromEntries(clusters.map((c) => [String(c["kind"]), c["owner"]]));
+    // The lint failure is on one pull request only; the build failure is also on a base run.
+    expect(byUnit["lint"]).toBe("author");
+    expect(byUnit["build"]).toBe("repo");
+  });
+
+  it("calls one test failing on three authors' pull requests the repository's, one cluster across matrix cells", () => {
+    const clusters = summaryOf(simulate({ config, world: REPO_WIDE_WORLD })).clusters;
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0]).toMatchObject({ owner: "repo", failures: 3, runs: 3, kind: "test" });
+  });
+
+  it("marks a job that passed in a later attempt flaky, and the platform's failures infra", () => {
+    const flaky = summaryOf(simulate({ config, world: FLAKY_WORLD })).clusters;
+    expect(flaky.find((c) => c["kind"] === "test")).toMatchObject({ class: "flaky" });
+    const mixed = summaryOf(simulate({ config, world: MIXED_WORLD }));
+    expect(mixed.clusters.filter((c) => c["class"] === "infra").length).toBe(3);
+    // An expired log is a result, not a stop.
+    expect(mixed.counts["failedJobs"]).toBe(5);
+  });
+
+  it("reads each log once, within the batch limit, and never more than the profile's maxJobs", () => {
+    const r = simulate({ config, world: MIXED_WORLD });
+    expect(r.reads["graphloom.github/get-job-log"]).toHaveLength(4);
+  });
+});
+
+describe("a window is never scanned twice", () => {
+  const seen = (jobs: string[]): string => `ledger ${"b".repeat(40)}\n${jobs.map((j) => `seen ${j}`).join("\n")}\nwindow ${WINDOW.name}\nend\n`;
+
+  it("drops the failed jobs the ledger holds before Extract: the second scan reads no log and ends quiet", () => {
+    const first = simulate({ config, world: ONE_CLUSTER_WORLD });
+    expect(first.calls).toContain("graphloom.github/get-job-log");
+    const world: World = { ...ONE_CLUSTER_WORLD, ledger: seen(["100-1-1001"]) };
+    const second = simulate({ config, world });
+    expect(second.calls).not.toContain("graphloom.github/get-job-log");
+    expect(stopOf(second).stop).toMatchObject({ outcome: "quiet" });
+  });
+
+  it("reads only the jobs the ledger does not hold", () => {
+    const world: World = { ...PR_CAUSED_WORLD, ledger: seen(["300-1-3001"]) };
+    const r = simulate({ config, world });
+    expect(r.reads["graphloom.github/get-job-log"]).toHaveLength(2);
+    expect(summaryOf(r).counts).toMatchObject({ failedJobs: 2 });
+  });
+
+  it("holds each failed job it read in the ledger write, one entry per run, attempt and job", () => {
+    const r = simulate({ config, world: PR_CAUSED_WORLD });
+    const write = r.jobs.find((j) => (j.input as { commands?: Array<{ id: string; argv: string[] }> }).commands?.[0]?.id === COMMAND.ledgerWrite)!;
+    const argv = (write.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
+    expect(argv.slice(-3)).toEqual(["300-1-3001", "301-1-3002", "302-1-3003"]);
+  });
+});
+
+describe("failures", () => {
+  it("stops before any job when the runner serves no GitHub read, naming the config key", () => {
+    const r = simulate({ config, world: ONE_CLUSTER_WORLD, executors: READ_EXECUTORS.map((e) => ({ id: e.id, version: e.version, effectGranted: false })) as never });
+    expect(stopOf(r).stop).toMatchObject({ needs: "authority", retryable: false });
+    expect(String(stopOf(r).stop!["blocker"])).toContain("github.tokenEnv");
+    expect(r.jobs).toHaveLength(0);
+  });
+
+  it("hands a failed read to the supervisor instead of looping", () => {
+    const r = simulate({ config, world: ONE_CLUSTER_WORLD, override: (job) => (job.executor !== undefined ? { fail: "GitHub answered 502" } : undefined) });
+    expect(r.last.action.type).toBe("supervise");
+    expect(r.jobs.length).toBeLessThan(40);
+  });
+
+  it("retries a read that failed in a batch whose other reads succeeded, once, and goes on", () => {
+    const r = simulate({ config, world: ONE_CLUSTER_WORLD, override: (job, i) => (job.executor !== undefined && i === 3 ? { fail: "GitHub answered 502" } : undefined) });
+    expect(stopOf(r).stop).toMatchObject({ outcome: "scanned" });
+    expect(r.calls.filter((c) => c === "graphloom.github/list-workflow-runs")).toHaveLength(13);
+  });
+
+  it("stops on a budget it cannot meet, never exceeding it", () => {
+    const r = simulate({ config, world: ONE_CLUSTER_WORLD, jobs: 3 });
+    expect(stopOf(r).type).toBe("stop");
+    expect(r.jobs.length).toBeLessThanOrEqual(3);
+  });
+
+  it("refuses a task with no window in its request", () => {
+    const r = simulate({ config, world: ONE_CLUSTER_WORLD, request: "Scan CI failures" });
+    expect(stopOf(r).stop).toMatchObject({ reason: "incompatible task" });
+  });
+
+  it("hands a ledger that cannot be read to the supervisor", () => {
+    const r = simulate({ config, world: ONE_CLUSTER_WORLD, override: (job) => ((job.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === COMMAND.ledgerRead ? { exitCode: 128, stdout: "fatal: not a git repository" } : undefined) });
+    expect(r.last.action.type).toBe("supervise");
+  });
+});
+
+describe("validators", () => {
+  it("are the four the graph binds, by id", () => {
+    const bound = createGraph().describe(config).defaultValidators.map((b) => b.validatorId);
+    expect(bound).toEqual(["window-listed", "excerpts-recorded", "clusters-recorded", "summary-recorded"]);
+    for (const id of bound) expect(validatorById(id)).toBeDefined();
+    expect(validatorById("other")).toBeUndefined();
+  });
+
+  it("window arithmetic: a failure belongs to the window its failing job completed in", () => {
+    // Run 502 (timed out) has a job completing at 14:20; one that completed at exactly 15:00 is the next window's.
+    const edge: World = {
+      runs: [{ id: 700, workflow: WORKFLOWS.base, conclusion: "failure", createdAt: "2026-12-28T14:30:00Z", updatedAt: "2026-12-28T15:00:00Z", actor: "a", event: "push", headBranch: "main", headRepository: "acme/app" }],
+      jobs: [{ id: 7001, runId: 700, name: "unit", conclusion: "failure", completedAt: "2026-12-28T15:00:00Z" }, { id: 7002, runId: 700, name: "lint", conclusion: "failure", completedAt: "2026-12-28T14:59:59Z" }],
+      logs: { 7002: "x" },
+    };
+    const r = simulate({ config, world: edge });
+    expect(summaryOf(r).counts).toMatchObject({ failedJobs: 1 });
+    expect(r.reads["graphloom.github/get-job-log"]).toHaveLength(1);
+  });
+
+  it("a run created before the window but failing inside it is found: the listing reaches back", () => {
+    const early: World = {
+      runs: [{ id: 800, workflow: WORKFLOWS.base, conclusion: "failure", createdAt: "2026-12-28T09:00:00Z", updatedAt: "2026-12-28T14:30:00Z", actor: "a", event: "push", headBranch: "main", headRepository: "acme/app" }],
+      jobs: [{ id: 8001, runId: 800, name: "e2e", conclusion: "failure", completedAt: "2026-12-28T14:30:00Z" }],
+      logs: { 8001: "x" },
+    };
+    expect(summaryOf(simulate({ config, world: early })).counts).toMatchObject({ failedJobs: 1 });
+  });
+});
