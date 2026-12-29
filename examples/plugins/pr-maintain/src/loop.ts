@@ -59,6 +59,10 @@ interface PullState {
   reviews: { user: string; state: string | null; commit: string | null; association: string | null }[];
 }
 
+/** The listing's read id in round 0, and in round 1's re-read: the evaluator forbids a read id repeated within a tick. */
+const LISTING_ID = "pulls";
+const LISTING_AGAIN_ID = "pulls-again";
+
 /** The exclusivity group of real merges: at most one starts per tick. */
 const MERGE_GROUP = "merge-live";
 const clean = (text: string): string => text.replace(/[\r\n\0]+/g, " ").slice(0, 300);
@@ -74,7 +78,7 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
   const loop = profile.maintain.loop;
   if (loop === undefined) return { refused: `profile ${clean(profile.fix.name)} has no graphs["pr-maintain"].loop: name the author the pull requests are opened as, { "author": "<login>" }` };
   if (input.round === 0) {
-    return { reads: [{ id: "pulls", executor: LIST_PULL_STATES, input: { owner: profile.owner, repo: profile.repo, perPage: PER_PAGE, maxPages: MAX_PAGES, ...(loop.base !== undefined ? { base: loop.base } : {}) } }] };
+    return { reads: [{ id: LISTING_ID, executor: LIST_PULL_STATES, input: { owner: profile.owner, repo: profile.repo, perPage: PER_PAGE, maxPages: MAX_PAGES, ...(loop.base !== undefined ? { base: loop.base } : {}) } }] };
   }
   const listed = listing(input.results);
   if (!listed.complete) return { refused: `more than ${PER_PAGE * MAX_PAGES} open pull requests in ${profile.owner}/${profile.repo}; graphs["pr-maintain"].loop.base narrows the listing` };
@@ -87,7 +91,7 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
     const chosen = rotate(first.plausible, input.now, MAX_REREVIEW_PULLS);
     return {
       reads: [
-        { id: "pulls", executor: LIST_PULL_STATES, input: { owner: profile.owner, repo: profile.repo, perPage: PER_PAGE, maxPages: MAX_PAGES, ...(loop.base !== undefined ? { base: loop.base } : {}) } },
+        { id: LISTING_AGAIN_ID, executor: LIST_PULL_STATES, input: { owner: profile.owner, repo: profile.repo, perPage: PER_PAGE, maxPages: MAX_PAGES, ...(loop.base !== undefined ? { base: loop.base } : {}) } },
         ...chosen.flatMap((n) => [
           { id: `rr-reviews-${n}`, executor: LIST_PULL_REVIEWS.id, input: { owner: profile.owner, repo: profile.repo, number: n, perPage: 100, maxPages: 3 } },
           { id: `rr-commits-${n}`, executor: LIST_PULL_COMMITS.id, input: { owner: profile.owner, repo: profile.repo, number: n, perPage: 100, maxPages: 3 } },
@@ -135,8 +139,9 @@ function readItems(r: LoopReadResult | undefined): { items: unknown[]; complete:
 }
 
 function listing(results: LoopReadResult[]): { items: PullState[]; complete: boolean } {
-  const result = results.find((r) => r.id === "pulls");
-  const others = results.filter((r) => r.id !== "pulls" && !/^rr-(reviews|commits)-\d+$/.test(r.id));
+  // The listing of the newest round: the re-read of round 1 when there is one, else round 0's.
+  const result = results.find((r) => r.id === LISTING_AGAIN_ID) ?? results.find((r) => r.id === LISTING_ID);
+  const others = results.filter((r) => r.id !== LISTING_ID && r.id !== LISTING_AGAIN_ID && !/^rr-(reviews|commits)-\d+$/.test(r.id));
   if (result === undefined || others.length > 0) throw new Error(`expected the one pull request listing, got ${results.length} result(s)`);
   if (!result.ok) throw new Error(`listing pull requests failed: ${(result.error ?? "no reason given").slice(0, 300)}`);
   const payload = result.output as { github?: unknown } | undefined;
