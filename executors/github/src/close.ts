@@ -34,6 +34,8 @@ export type CloseJobOutput = {
   summary: string;
   evidence?: { kind: "other"; payload: { github: Record<string, unknown> } }[];
   retryAfterMs?: number;
+  /** A failure that wrote nothing, so the graph may try again without recovery. */
+  effects?: "none";
 };
 
 const NAME = "^[A-Za-z0-9_.-]{1,100}$";
@@ -79,10 +81,10 @@ export const closePull = defineExecutor<ClosePullInput, CloseJobOutput>({
       evidence: [{ kind: "other", payload: { github: { operation: "close-pull", executor: packageIdentity, outcome, ...target, ...extra } } }],
     });
     const token = await ctx.credentials?.get(GITHUB_CLOSE_CREDENTIAL);
-    if (!token) return { status: "failed", summary: `closing a pull request requires the ${GITHUB_CLOSE_CREDENTIAL} credential: set the runner config's github.closeTokenEnv` };
+    if (!token) return { status: "failed", summary: `closing a pull request requires the ${GITHUB_CLOSE_CREDENTIAL} credential: set the runner config's github.closeTokenEnv`, effects: "none" };
     const client: GitHubClientOptions = { baseUrl: process.env[GITHUB_API_URL_ENV] ?? DEFAULT_GITHUB_API_URL, token, ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}) };
     const pullPath = `/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}/pulls/${input.number}`;
-    const rateLimited = (err: GitHubRateLimitError): CloseJobOutput => ({ ...out("failed", `${err.message}; nothing was written`, "rate-limited"), ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) });
+    const rateLimited = (err: GitHubRateLimitError): CloseJobOutput => ({ ...out("failed", `${err.message}; nothing was written`, "rate-limited"), effects: "none", ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) });
     const read = async (): Promise<RawPull> => (await githubRequest<RawPull>(client, "GET", pullPath)).data;
     const seen = (p: RawPull): Record<string, unknown> => ({ state: p.state ?? null, url: p.html_url ?? null, head: p.head?.sha ?? null });
 
@@ -93,7 +95,7 @@ export const closePull = defineExecutor<ClosePullInput, CloseJobOutput>({
       } catch (err) {
         if (err instanceof GitHubRateLimitError) return rateLimited(err);
         if (err instanceof GitHubHttpError && (err.status === 403 || err.status === 404)) return out("ok", `closing refused: reading pull request #${input.number}: ${clip(message(err))}; nothing was written`, "refused", { error: clip(message(err)), status: err.status });
-        return { status: "failed", summary: `reading pull request #${input.number} before closing it failed: ${clip(message(err))}; nothing was written` };
+        return { status: "failed", summary: `reading pull request #${input.number} before closing it failed: ${clip(message(err))}; nothing was written`, effects: "none" };
       }
       if (pull.merged_at !== undefined && pull.merged_at !== null) return out("ok", `closing refused: pull request #${input.number} is merged; nothing was written`, "refused", { error: "the pull request is merged", ...seen(pull) });
       if (pull.state === "closed") return out("ok", `pull request #${input.number} is already closed; nothing was written`, "reconciled", seen(pull));

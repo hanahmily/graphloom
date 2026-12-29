@@ -107,6 +107,15 @@ describe("close-pull", () => {
     expect(server.pulls[0]!.state).toBe("open");
   });
 
+  it("a failed read before any write is effect-free, so the graph may retry it", async () => {
+    const server = await fake();
+    server.refuseNext("GET", "/repos/acme/demo/pulls/7", 502, "bad gateway", 1);
+    const r = (await run(server)) as Output & { effects?: string };
+    expect(r.status).toBe("failed");
+    expect(r.effects).toBe("none");
+    expect(patches(server)).toEqual([]);
+  });
+
   it("fails without writing when the close credential is missing", async () => {
     const server = await fake();
     const r = await run(server, {}, null);

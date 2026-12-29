@@ -8,7 +8,8 @@ import { defaultNecessity } from "../src/rehearsal-qa.js";
 import { supportedFindings } from "../src/necessity.js";
 import { parseStageLabels, TRANSITION_STAGE_LABEL } from "../src/kit/stagelabels.js";
 import { CLOSE_PULL, CLOSING_NOT_ENABLED, INVALID_CLOSED_OUTCOME, VALIDITY_APPROVAL, VALIDITY_STOP_REASON } from "../src/validity.js";
-import { BANYANDB, qaOf, SHIPPED, simulate, type Simulation } from "./support.js";
+import { validatorById } from "../src/validators.js";
+import { BANYANDB, candidateEvidence, qaOf, SHIPPED, simulate, type Simulation } from "./support.js";
 
 const CONFIG = { ...BANYANDB, stageLabels: { transition: true } };
 const end = (scenarioName: string, over: Parameters<typeof simulate>[0] = {}): Simulation => simulate({ scenarioName, maxSteps: 900, through: "end", config: CONFIG, ...over });
@@ -75,6 +76,13 @@ describe("a supported finding stops the run for the maintainer (design §5.6.2)"
       expect(stop?.blocker).toContain("github.closeTokenEnv");
     });
   }
+
+  it("the Publish validator does not accept an invalid pull request that was never closed (a recovery cannot pass over the close)", () => {
+    const digest = (s: Simulation): string => s.evidence.flatMap((e) => (e.candidateDigest !== undefined ? [e.candidateDigest] : [])).at(-1) ?? "d0";
+    const check = (s: Simulation) => validatorById("review-published")!.evaluate({ requirementId: "review-published", statement: "", evidence: candidateEvidence(s.evidence, digest(s)), candidateDigest: digest(s), config: CONFIG, history: [] } as never);
+    expect(check(end(FINDINGS[0], { seed: INVALID, executors: NO_CLOSE })).status).not.toBe("passed");
+    expect(check(end(FINDINGS[0], { seed: INVALID, executors: GRANTED })).status).toBe("passed");
+  });
 
   it("an invalid verdict closes even when the head moved after the review started", () => {
     const sim = end(FINDINGS[0], { seed: INVALID, executors: GRANTED, live: { heads: ["f".repeat(40)] } });
