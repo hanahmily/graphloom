@@ -168,8 +168,9 @@ describe("the scripts, in a real repository", () => {
 
   it("lists the staged change without .graphloom, runs a check at the base with only the tests applied, and the same check with the change", () => {
     expect(changedFiles(sh(STATUS_SCRIPT).stdout)).toEqual([["M", "a.txt"], ["A", "t_test.go"]]);
-    const check = ["sh", "-c", "grep -q fixed a.txt && test -f t_test.go"];
+    const check = ["sh", "-c", "grep -q fixed a.txt || ! test -f t_test.go"];
     expect(sh(BASE_SCRIPT, "unit", "1", "t_test.go", ...check).stdout).toContain("base unit 1");
+    expect(sh(BASE_SCRIPT, "unit", "1", "t_test.go", "sh", "-c", "exit 3").stdout).toContain("base unit control-failed");
     expect(sh(CHECK_SCRIPT, "unit", ...check).stdout).toContain("check unit 0");
     expect(execFileSync("git", ["worktree", "list"], { cwd: repo, encoding: "utf8" }).trim().split("\n")).toHaveLength(1);
   });
@@ -185,6 +186,8 @@ describe("the scripts, in a real repository", () => {
     expect(files[0]).toBe("fix(ci): x");
     expect(files.slice(1).filter((f) => f !== "")).toEqual(["a.txt", "t_test.go"]);
     expect(sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "m", "b").stdout).toMatch(/^branch graphloom\/ci-fix\/abc [0-9a-f]{40}\n$/);
+    writeFileSync(path.join(repo, "a.txt"), "other\n");
+    expect(sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "m", "b").status).not.toBe(0);
     expect(execFileSync("git", ["rev-list", "--count", "HEAD"], { cwd: repo, encoding: "utf8" }).trim()).toBe("2");
   });
 });

@@ -171,7 +171,7 @@ function definitionFor(profile: Profile): GraphDefinition {
       { from: REVIEW_STAGE, to: DELIVER_STAGE },
     ],
     start: SCAN_STAGE,
-    terminal: [SCAN_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE, COVERED_STAGE, FIX_STAGE, DELIVER_STAGE],
+    terminal: [SCAN_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE, COVERED_STAGE, FIX_STAGE, REVIEW_STAGE, DELIVER_STAGE],
     requirements: REQUIREMENTS.map((r) => ({ ...r })),
     defaultValidators: [
       { requirementId: REQUIREMENT_WINDOW, validatorId: "window-listed", version: "1" },

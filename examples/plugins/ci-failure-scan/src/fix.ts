@@ -96,10 +96,14 @@ ${GIT}
 g add -A -- . ':!.graphloom' >/dev/null 2>&1
 d=$(g diff --cached --no-renames --unified=3)
 n=$(printf '%s' "$d" | wc -c)
-if [ "$n" -gt "$1" ]; then printf 'diff cut %s of %s\n' "$1" "$n"; else printf 'diff whole %s\n' "$n"; fi
-printf '%s\n' "$d" | head -c "$1"`;
+if [ "$n" -gt "$1" ]; then h=$(printf 'diff cut %s of %s' "$1" "$n"); else h=$(printf 'diff whole %s' "$n"); fi
+{ printf '%s\n' "$h"; printf '%s\n' "$d" | head -c "$1"; } > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
+printf '%s\n' "$h"`;
 
-/** Runs a check with only the new test files applied to a clean checkout of the base head: the check must fail there. */
+/**
+ * Runs a check on a clean checkout of the base head twice: first as it is (the control: it must pass, or the check's environment
+ * is not rebuilt there and a failure proves nothing), then with only the new test files applied (it must fail).
+ */
 export const BASE_SCRIPT = String.raw`set -u
 ${GIT}
 id="$1"; n="$2"; shift 2
@@ -107,10 +111,16 @@ files=""; while [ "$n" -gt 0 ]; do files="$files$1
 "; shift; n=$((n - 1)); done
 root=$(g rev-parse --show-toplevel); tmp=$(mktemp -d)
 if ! g worktree add --detach -q "$tmp/w" HEAD >/dev/null 2>&1; then echo "base $id error"; rm -rf "$tmp"; exit 0; fi
+( cd "$tmp/w" && "$@" ) >"$tmp/control" 2>&1; control=$?
+code=control-failed
+if [ "$control" -eq 0 ]; then
 printf '%s' "$files" | while IFS= read -r f; do if [ -n "$f" ] && [ -f "$root/$f" ]; then mkdir -p "$tmp/w/$(dirname "$f")"; cp "$root/$f" "$tmp/w/$f"; fi; done
 ( cd "$tmp/w" && "$@" ) >"$tmp/out" 2>&1; code=$?
-g worktree remove --force "$tmp/w" >/dev/null 2>&1; g worktree prune >/dev/null 2>&1
-tail -n 8 "$tmp/out" | sed 's/^/  /'; rm -rf "$tmp"
+tail -n 8 "$tmp/out" | sed 's/^/  /'
+else
+tail -n 8 "$tmp/control" | sed 's/^/  /'
+fi
+g worktree remove --force "$tmp/w" >/dev/null 2>&1; g worktree prune >/dev/null 2>&1; rm -rf "$tmp"
 printf 'base %s %s\n' "$id" "$code"`;
 
 /** Runs a check in the worktree; its exit code is the result, the last lines are kept. */
@@ -121,12 +131,22 @@ out=$(mktemp)
 tail -n 8 "$out" | sed 's/^/  /'; rm -f "$out"
 printf 'check %s %s\n' "$id" "$code"`;
 
-/** Commits the staged change on the branch (hooks off, `.graphloom/` left out); the report file holds the branch line and the pull request text. */
+/**
+ * Commits the staged change on the branch (hooks off, `.graphloom/` left out); the report file holds the branch line and the pull
+ * request text. A branch that exists is reused only when its tree is the change's: an interrupted or foreign branch is refused.
+ */
 export const DELIVER_SCRIPT = String.raw`set -eu
 ${IDENTITY}
 ${GIT}
 branch="$1"; msg="$2"; body="$3"
-if g show-ref --verify --quiet "refs/heads/$branch"; then g checkout -q "$branch"; else g checkout -q -b "$branch"; g add -A -- . ':!.graphloom'; g commit -q -m "$msg"; fi
+g add -A -- . ':!.graphloom'
+tree=$(g write-tree)
+if g show-ref --verify --quiet "refs/heads/$branch"; then
+if [ "$(g rev-parse "$branch^{tree}")" != "$tree" ]; then echo "the branch $branch exists with a different change" >&2; exit 3; fi
+g checkout -q "$branch"
+else
+g checkout -q -b "$branch"; g commit -q -m "$msg"
+fi
 sha=$(g rev-parse HEAD)
 { printf 'branch %s %s\n' "$branch" "$sha"; printf '%s\n' "$body"; } > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
 printf 'branch %s %s\n' "$branch" "$sha"`;
@@ -301,8 +321,9 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
     const r = ran(evidence, baseCheckId(check.id), stale);
     if (r === undefined) return { kind: "next", step: { kind: "base", check, files: tests } };
     if (isProblem(r)) return { kind: "problem", problem: r.problem };
-    const m = new RegExp(`^base ${check.id} (\\d+|error)$`, "m").exec(r.text);
+    const m = new RegExp(`^base ${check.id} (\\d+|error|control-failed)$`, "m").exec(r.text);
     if (m === null || m[1] === "error") return { kind: "problem", problem: `the base check ${check.id} could not run: ${r.text.trim().slice(-200)}` };
+    if (m[1] === "control-failed") return { kind: "unfixed", at: "fix", reason: `the check ${check.id} fails on a clean checkout of the base even without the new tests: its environment cannot be rebuilt there, so a failure with the tests proves nothing` };
     if (m[1] !== "0") failedAtBase += 1;
   }
   const passed: string[] = [];
@@ -321,6 +342,7 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (diffRun === undefined) return { kind: "next", step: { kind: "diff" } };
   if (isProblem(diffRun)) return { kind: "problem", problem: diffRun.problem };
   const [head, ...rest] = diffRun.text.split("\n");
+  if (!/^diff (cut \d+ of \d+|whole \d+)$/.test(head ?? "")) return { kind: "problem", problem: `the diff command printed no header: ${diffRun.text.slice(0, 120)}` };
   const diff = { text: rest.join("\n"), cut: /^diff cut /.test(head ?? "") };
   const reviewAnswer = agentOutput(evidence, reviewJobId(fp), REVIEW_CONTRACT, stale);
   if (reviewAnswer === undefined) return { kind: "next", step: { kind: "review-agent", fix, diff, passed } };
