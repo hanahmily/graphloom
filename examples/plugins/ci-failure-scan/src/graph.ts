@@ -172,7 +172,10 @@ export function advanceScanGraph(view: RunView): GraphDecision {
       return commandJob(view, SCAN_STAGE, `Record ${task.value.window.name} as scanned: nothing failed in it`, ledgerWriteCommand(task.value.window, [], quiet.headline, task.value.profile.ledger.retainDays));
     }
     if (!ledger.ok || !/^advanced [0-9a-f]{40,64}$/m.test(ledger.text)) return supervise({ reason: `the ledger write did not advance the ref (exit ${ledger.exitCode ?? "none"}): ${ledger.text.trim().slice(-200)}`, evidenceRefs: [ledger.record.ref] }, "escalate a ledger write that failed");
-    return stop({ reason: "complete", blocker: quiet.headline, outcome: QUIET_OUTCOME, nothingToDeliver: true }, quiet.headline);
+    // A gap the ledger shows (a downtime longer than the lookback) is part of the result even when nothing failed.
+    const gap = quiet.unscanned.length > 0 ? `. ${quiet.unscanned.length} earlier window(s) have no scan in the ledger (${quiet.unscanned.slice(0, 3).join(", ")}${quiet.unscanned.length > 3 ? ", ..." : ""}): scan one by hand with a task whose request names window:<name>` : "";
+    const text = `${quiet.headline}${gap}`.slice(0, 1_000);
+    return stop({ reason: "complete", blocker: text, outcome: QUIET_OUTCOME, nothingToDeliver: true }, text);
   }
   if (!accepted(view, EXTRACT_STAGE)) return advanceExtract(view, scanned.value);
   if (!accepted(view, CLUSTER_STAGE)) return settle(view, CLUSTER_STAGE, REQUIREMENT_CLUSTERS);

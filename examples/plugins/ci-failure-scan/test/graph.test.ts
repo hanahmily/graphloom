@@ -36,6 +36,24 @@ describe("a quiet window", () => {
     expect(r.last.action.type).toBe("supervise");
   });
 
+  it("names the gap in its result when the ledger shows windows it holds no scan of", () => {
+    const ledger = `ledger ${"b".repeat(40)}\nwindow 2026-12-28T05Z\nend\n`;
+    const r = simulate({ config, world: { ...QUIET_WORLD, ledger } });
+    const blocker = String((r.last.action as { stop: { blocker: string } }).stop.blocker);
+    expect(stopOf(r).stop).toMatchObject({ outcome: "quiet" });
+    expect(blocker).toContain("earlier window(s) have no scan in the ledger");
+  });
+
+  it("is not complete when a run has attempts older than the ones read", () => {
+    const world: World = {
+      runs: [{ id: 950, workflow: WORKFLOWS.base, conclusion: "failure", event: "push", attempt: 6, actor: "a", createdAt: "2026-12-28T13:40:00Z", updatedAt: "2026-12-28T14:20:00Z", headBranch: "main", headRepository: "acme/app" }],
+      jobs: [],
+      logs: {},
+    };
+    const r = simulate({ config, world });
+    expect(stopOf(r).stop!["blocker"]).toContain("incomplete");
+  });
+
   it("lists every workflow's failing conclusions, and reads the jobs only of runs still active in the window", () => {
     const r = simulate({ config, world: QUIET_WORLD });
     // 4 workflows; base has 1 branch; 3 conclusions each: 12 listings. The run last updated before the window is not read for jobs.

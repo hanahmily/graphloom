@@ -60,6 +60,10 @@ describe("fingerprints", () => {
     expect(normalizeSignature("dial tcp 10.0.0.12:8080: connect: refused")).toBe("dial tcp <addr>: connect: refused");
     expect(normalizeSignature("open /tmp/go-build123/x: no such file")).toBe("open <tmp>: no such file");
     expect(normalizeSignature("x".repeat(500))).toHaveLength(200);
+    // A source line number of four or five digits is a line, not a port: the same diagnostic at line 999 and at line 12000 is one failure.
+    expect(normalizeSignature("banyand/thing.go:999:2: undefined: X")).toBe("banyand/thing.go:<n>: undefined: X");
+    expect(normalizeSignature("banyand/thing.go:12000:2: undefined: X")).toBe("banyand/thing.go:<n>: undefined: X");
+    expect(normalizeSignature("dial tcp localhost:12345: refused")).toBe("dial tcp localhost:<port>: refused");
   });
 });
 

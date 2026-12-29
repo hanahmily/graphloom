@@ -200,6 +200,8 @@ export function scanState(profile: Profile, w: Window, evidence: readonly Eviden
   let cutRuns = 0;
   for (const run of active) {
     const attempts = run.conclusion === "startup_failure" ? [] : attemptsToRead(run.attempt);
+    // Attempts before the ones read may hold failed jobs of the window: the scan says so rather than pass as complete.
+    if (attempts.length > 0 && attempts.at(-1)! > 1) incomplete = true;
     if (reads + attempts.length > profile.scan.maxRuns) { cutRuns += 1; continue; }
     reads += attempts.length;
     considered.push(run);

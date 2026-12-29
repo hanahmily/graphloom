@@ -18,6 +18,8 @@ export function normalizeSignature(line: string): string {
   s = s.replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/g, "<time>");
   s = s.replace(/\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b/g, "<time>");
   s = s.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<uuid>");
+  // Source locations first: a four- or five-digit line number is not a port.
+  s = s.replace(/\b(\w+\.(?:go|proto|ya?ml|sh|ts|js|py|java|cc?|h)):\d+(?::\d+)?/g, "$1:<n>");
   s = s.replace(/\b0x[0-9a-fA-F]+\b/g, "<hex>");
   s = s.replace(/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{8,}\b/g, "<hex>");
   s = s.replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{2,5})?\b/g, "<addr>");
@@ -25,7 +27,6 @@ export function normalizeSignature(line: string): string {
   s = s.replace(/:(\d{4,5})\b(?!\.\d)/g, ":<port>");
   s = s.replace(/(?:\/tmp|\/var\/folders|\/private\/var|\/home\/runner\/work\/_temp)[^\s"'`):,]*/g, "<tmp>");
   s = s.replace(/\/home\/runner\/work\/[^/\s]+\/[^/\s]+\//g, "");
-  s = s.replace(/\b(\w+\.go):\d+(?::\d+)?/g, "$1:<n>");
   s = s.replace(/\bgoroutine \d+\b/g, "goroutine <n>");
   s = s.replace(/#\d+/g, "#<n>");
   s = s.replace(/\b\d+(?:\.\d+)?\s?(?:ns|µs|us|ms|s)\b/g, "<dur>");
