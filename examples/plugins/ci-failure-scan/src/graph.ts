@@ -196,7 +196,7 @@ function advanceScan(view: RunView, task: Task): GraphDecision {
     case "problem":
       return supervise({ reason: `the scan evidence does not fit the node: ${state.problem}`, evidenceRefs: refs(view) }, "escalate unexpected scan evidence");
     case "ledger":
-      return commandJob(view, SCAN_STAGE, "Read the ledger: the failed jobs of this window a scan already read", ledgerReadCommand(task.window));
+      return commandJob(view, SCAN_STAGE, "Read the ledger: the failed jobs of this window a scan already read", ledgerReadCommand(task.window, task.profile.scan.createdMarginHours));
     case "reads":
       return sendReads(view, SCAN_STAGE, state.reads);
     default:

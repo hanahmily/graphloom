@@ -110,6 +110,21 @@ describe("the ledger ref", () => {
   });
 });
 
+describe("the seen-set's reach", () => {
+  it("follows the profile's margin: a failure deferred by up to the margin is found by a scan of the window it completed in", () => {
+    // Held under 14:00 (the window its run ended in), completed a day earlier: a scan of that earlier window reads it only with the margin.
+    write(w("2026-12-28T14:00:00Z"), ["5-1-5"]);
+    const early = w("2026-12-27T14:00:00Z");
+    const seenBy = (margin?: number) => {
+      const r = run(ledgerReadCommand(early, margin).argv);
+      const l = readLedger([commandEvidence("e1", "ledger-read", { exitCode: r.status ?? 1, stdout: r.stdout })]);
+      return l.ok ? [...l.value.seen] : [];
+    };
+    expect(seenBy()).toEqual([]);
+    expect(seenBy(24)).toEqual(["5-1-5"]);
+  });
+});
+
 describe("the write command's arguments", () => {
   it("stay within the command executor's 64 arguments of 4,096 characters for the most a scan may read, and write every entry", () => {
     const win = w("2026-12-28T14:00:00Z");

@@ -182,6 +182,19 @@ describe("a window with failures", () => {
     expect(stopOf(far).stop).toMatchObject({ outcome: "quiet" });
   });
 
+  it("takes the deferred failure of an earlier attempt too, when a rerun ended in the window", () => {
+    const world: World = {
+      runs: [{ id: 940, workflow: WORKFLOWS.base, conclusion: "failure", event: "push", attempt: 2, actor: "a", createdAt: "2026-12-28T13:00:00Z", updatedAt: "2026-12-28T14:20:00Z", headBranch: "main", headRepository: "acme/app" }],
+      jobs: [
+        { id: 9401, runId: 940, attempt: 1, name: "lint", conclusion: "failure", completedAt: "2026-12-28T13:30:00Z", failedStep: "Run lint" },
+        { id: 9402, runId: 940, attempt: 2, name: "lint", conclusion: "success", completedAt: "2026-12-28T14:20:00Z" },
+        { id: 9403, runId: 940, attempt: 2, name: "e2e", conclusion: "failure", completedAt: "2026-12-28T14:19:00Z", failedStep: "Run e2e" },
+      ],
+      logs: { 9401: LOGS.lint(), 9403: LOGS.goTest() },
+    };
+    expect(summaryOf(simulate({ config, world })).counts).toMatchObject({ failedJobs: 2 });
+  });
+
   it("calls a failure consistent only when every other attempt of the job failed too: an attempt that passed it is not consistency", () => {
     const failed = (id: number, attempt: number, conclusion: string) => ({ id, runId: 920, attempt, name: "unit", conclusion, completedAt: attempt === 3 ? "2026-12-28T14:20:00Z" : "2026-12-28T13:30:00Z", failedStep: "Run tests" });
     const world = (conclusions: string[]): World => ({

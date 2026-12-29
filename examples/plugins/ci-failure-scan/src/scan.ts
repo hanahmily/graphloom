@@ -267,7 +267,7 @@ export function scanState(profile: Profile, w: Window, evidence: readonly Eviden
         // A failed job belongs to the window it completed in. A job that failed while its run went on (another job still running) in an
         // earlier window is not listed there, since a run has no failing conclusion until it ends: the window the run ended in takes it,
         // unless the ledger holds it (a scan of the earlier window that ran after the run ended already read it).
-        const whileRunning = doneMs < w.startMs && doneMs >= w.startMs - profile.scan.createdMarginHours * HOUR_MS && attempt === run.attempt && run.updatedMs !== undefined && inWindow(w, run.updatedMs);
+        const whileRunning = doneMs < w.startMs && doneMs >= w.startMs - profile.scan.createdMarginHours * HOUR_MS && run.updatedMs !== undefined && inWindow(w, run.updatedMs);
         if (!inWindow(w, doneMs) && !whileRunning) continue;
         const same = (b: number): Job[] => (jobsOf.get(`${run.id}:${b}`) ?? []).filter((j) => j.name === job.name);
         const laterPassed = attempts.some((b) => b > attempt && same(b).some((j) => j.conclusion === "success"));
