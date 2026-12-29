@@ -407,7 +407,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
       return agent(job, `review the fix of cluster ${fp}`);
     }
     if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
-    const proposal = proposalOf(profile, w, target, s.fix, s.review, s.changed, s.passed);
+    const proposal = proposalOf(profile, w, target, s.fix, s.review, s.changed, s.passed, s.base);
     return command(DELIVER_STAGE, `Commit the verified change on the local branch ${branchOf(fp)} (nothing is pushed)`, { id: DELIVER_ID, argv: ["sh", "-c", DELIVER_SCRIPT, DELIVER_ID, branchOf(fp), proposal.message, proposal.body, s.tree, s.base], timeoutMs: 120_000 }, true);
   }
   if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
@@ -418,7 +418,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
   }
   if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
   if (!accepted(view, DELIVER_STAGE)) return settle(view, DELIVER_STAGE, REQUIREMENT_DELIVERY);
-  const proposal = proposalOf(profile, w, target, p.fix, p.review, p.changed, p.passed);
+  const proposal = proposalOf(profile, w, target, p.fix, p.review, p.changed, p.passed, p.base);
   let where = "(nothing pushed)";
   if (profile.deliver.mode === "draft-pr") {
     const published = draftPullRequest(view, profile, fp, p.branch!, proposal);

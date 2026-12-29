@@ -410,7 +410,7 @@ declares it a write that fails. `create-pull` (main package, `github` credential
 `github.writeTokenEnv`) already finds a pull request it opened, by its operation marker, and
 returns it (`reconciled`) before creating one, and reports an open pull request from the same
 head that lacks its marker as `conflict`. Since 0.20.0 each definite no-effect result declares
-`effects: "none"` (`publish-branch`s `refused` and `rejected`, `create-pull`s `conflict`, and a write GitHub refused with a 4xx), so a
+`effects: "none"` (`publish-branch`'s `refused`, `rejected` and every failure before its push (a rate limit, an unreadable repository or remote), `create-pull`'s `conflict`, and a write GitHub refused with a 4xx), so a
 graph that dispatches them with `onFailure: "return"` (ci-failure-scan's `draft-pr` delivery) reads
 them as results instead of starting recovery.
 

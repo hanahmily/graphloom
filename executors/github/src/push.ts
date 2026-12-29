@@ -221,10 +221,10 @@ export const publishBranch = defineExecutor<PublishInput, JobOutput>({
     } catch (err) {
       if (err instanceof GitHubRateLimitError) {
         // A limit is transient, not a refusal: the graph retries it.
-        return { ...result("failed", err.message, "ambiguous"), ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) };
+        return { ...result("failed", err.message, "ambiguous"), effects: "none" as const, ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) };
       }
       if (err instanceof GitHubHttpError && err.status === 404) return refuse(`reading ${repository}: ${err.message}`);
-      return { status: "failed", summary: `reading ${repository} before the push failed: ${message(err)}; nothing was pushed` };
+      return { status: "failed", summary: `reading ${repository} before the push failed: ${message(err)}; nothing was pushed`, effects: "none" };
     }
 
     const timeoutMs = Math.min(GIT_TIMEOUT_MS, ctx.timeoutMs !== undefined ? Math.floor((ctx.timeoutMs * 3) / 4) : GIT_TIMEOUT_MS);
@@ -235,7 +235,7 @@ export const publishBranch = defineExecutor<PublishInput, JobOutput>({
     const url = `${gitUrl()}/${repository}.git`;
     const before = await remoteHead(git, url, input.branch);
     // An unreadable remote is no refusal (a reset or a timeout is transient): nothing was pushed, and a retry reads it again.
-    if ("error" in before) return result("failed", `reading ${repository}:${input.branch} before the push failed: ${before.error}; nothing was pushed`, "ambiguous", { gitError: before.error });
+    if ("error" in before) return { ...result("failed", `reading ${repository}:${input.branch} before the push failed: ${before.error}; nothing was pushed`, "ambiguous", { gitError: before.error }), effects: "none" };
     if (before.sha === input.commit) return result("ok", `${repository}:${input.branch} is already at ${short(input.commit)}`, "reconciled", { remoteHead: before.sha });
     // The lease: absent for a new branch, or the commit the run left there. Anything else is someone else's branch.
     const lease = before.sha === undefined ? "" : before.sha === input.replaces ? before.sha : undefined;

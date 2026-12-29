@@ -280,7 +280,7 @@ export type FixProgress =
   | { kind: "problem"; problem: string }
   | { kind: "refused"; reason: string }
   | { kind: "unfixed"; at: "fix" | "review"; reason: string; findings?: string[] }
-  | { kind: "ready"; fix: FixResult; review: ReviewResult; changed: string[]; passed: string[]; branch: { name: string; sha: string; body: string } | undefined };
+  | { kind: "ready"; fix: FixResult; review: ReviewResult; changed: string[]; passed: string[]; base: string; branch: { name: string; sha: string; body: string } | undefined };
 
 const claimedText = /^claimed [0-9a-f]{40,64}$/m;
 
@@ -388,11 +388,11 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (isProblem(deliver)) return { kind: "problem", problem: deliver.problem };
   const m = new RegExp(`^branch (${branchOf(fp).replace(/[/.]/g, "\\$&")}) ([0-9a-f]{40,64})$`, "m").exec(deliver.text);
   if (m === null) return { kind: "problem", problem: `the delivery printed no branch line: ${deliver.text.trim().slice(-200)}` };
-  return { kind: "ready", fix, review, changed: paths, passed, branch: { name: m[1]!, sha: m[2]!, body: deliver.text.split("\n").slice(1).join("\n").trim() } };
+  return { kind: "ready", fix, review, changed: paths, passed, base: baseHead, branch: { name: m[1]!, sha: m[2]!, body: deliver.text.split("\n").slice(1).join("\n").trim() } };
 }
 
 /** The commit message and the pull request text of a verified, reviewed fix (the body carries the marker and the dossier). */
-export function proposalOf(profile: Profile, w: Window, t: Target, fix: FixResult, review: ReviewResult, changed: readonly string[], passed: readonly string[]): { title: string; message: string; body: string } {
+export function proposalOf(profile: Profile, w: Window, t: Target, fix: FixResult, review: ReviewResult, changed: readonly string[], passed: readonly string[], base: string): { title: string; message: string; body: string } {
   const c = t.cluster;
   const title = clipText(`fix(ci): ${oneLine(fix.summary)}`, 72);
   const body = clipText(
@@ -407,6 +407,7 @@ export function proposalOf(profile: Profile, w: Window, t: Target, fix: FixResul
       `Changed files: ${changed.join(", ")}`,
       `Checks passed: ${passed.join(", ")}; the new test fails at the base with only the test applied.`,
       `Review: ${review.verdict}${review.findings.length > 0 ? `; ${review.findings.map((f) => `${f.severity}: ${f.text}`).join("; ")}` : ""}`,
+      `Proved against the base commit ${base.slice(0, 12)}.`,
       `Failure: ${oneLine(c.signature)}`,
     ].join("\n"),
     3_500,
