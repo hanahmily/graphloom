@@ -180,7 +180,7 @@ describe("what the report says of the run files", () => {
 
   it("gives the size and the runs not purged", () => {
     expect(reportOf({ ...w, runFiles: { ok: true, bytes: 53 * GIB, runs: 950, measured: 950, complete: true } })["runFiles"]).toEqual({
-      text: "53.0 GiB in 950 run directories; 45 archived run(s) not purged; the hub had refused to purge 2 before this run (2: its worktree has uncommitted changes)",
+      text: "53.0 GiB in 950 run directories; the runs' worktrees, which come on top, were not measured; 45 archived run(s) not purged; the hub had refused to purge 2 before this run (2: its worktree has uncommitted changes)",
       bytes: 53 * GIB, runs: 950, measured: 950, complete: true, notPurged: 45, refusedBefore: 2, refusedReasons: [{ reason: "its worktree has uncommitted changes", count: 2 }],
     });
   });

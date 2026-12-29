@@ -418,7 +418,7 @@ purge only marks it. When the limit is reached with candidates left and fewer th
 "N purge candidates were not previewed; if blocked entries persist, review them with
 `graphloom hub purge <id> --dry-run` and purge them deliberately with --force".
 Time: previews cost about 3.5 s per 60 worktrees of 21 MB (measured), so 200 are
-about 12 s and 1,000 about a minute; worktrees of 90 MB would take some four times that (reckoned, not measured).
+about 12 s and 1,000 about a minute; worktrees of 90 MiB took 0.8 s each, so 1,000 are about 13 minutes.
 
 **Asking the refused ones last (0.4.0).** Paging past the refused runs is enough while there are dozens.
 But the hub refuses every run whose worktree holds uncommitted changes, and a review run's always
@@ -438,38 +438,52 @@ runs a day, an archive age `A` and a purge age `P` in days:
 
 - **The cap must be above `r`.** Below it the backlog grows by the difference every day, however short the ages are. The shipped
   500 is one day of the busiest hub measured (235) and as much again to catch up. At the old 20 a hub with 235 a day kept 215 more every day.
-- **Disk: `r x (A + P)` runs are on the disk**, each with its run directory and its worktree. The
-  worktree is a checkout of the task's repository and is often the larger part. The hub refuses some purges, and those runs stay for good on top.
+- **Disk: about `r x (A + P + 1)` runs are on the disk**, each with its run directory and its **worktree** (the added day is what
+  a run waits, on average, for the two daily janitor runs). The worktree is a checkout of the task's repository, lies there and not under the hub, and
+  usually takes the larger part. The hub refuses some purges, and those runs stay on top.
 - **Index: `r x P` archived runs wait for their purge**, against an index of 5,000 entries. Beyond that the hub
   drops the entry of a run whose files are still there. That is allowed, and the run is still purged on time (below), but its graph, state and
   request can no longer be searched: `r x P` under 5,000 keeps every waiting run in the list.
 
-Worked example: a hub that takes 160 to 235 runs a day, with 15 MB of run directory a run (without a Go build cache, which a
-succeeded run no longer keeps) and a repository whose checkout is 90 MB, so about 105 MB a run.
+Worked example: a hub that takes 160 to 235 runs a day. A run directory takes 15 MiB (without a Go build cache, which a succeeded run no
+longer keeps). A worktree took 90 MiB for a pull request's upkeep, 181 MiB for a review and 400 to 450 MiB for an issue's fix (averages of a few sampled
+runs of each kind), 110 MiB over all of them. That is 125 MiB a run, 20 to 29 GiB more every day, of which the worktrees are 17 to 25.
 
 | Ages (succeeded + purge) | Runs on the disk | Disk | Waiting in the index | |
 |---|---|---|---|---|
-| 14 + 90 days, the shipped ages | 16,600 to 24,400 | 1.7 to 2.6 TB | 14,400 to 21,200 | Neither the disk nor the index holds it |
-| 7 + 14 days | 3,400 to 4,900 | 350 to 520 GB | 2,200 to 3,300 | The index holds it; a large disk is needed |
-| 2 + 5 days | 1,100 to 1,600 | 120 to 170 GB | 800 to 1,200 | Fits some 200 GB |
+| 14 + 90 days, the shipped ages | 16,800 to 24,700 | 2.0 to 2.9 TiB | 14,400 to 21,200 | Neither the disk nor the index holds it |
+| 7 + 14 days | 3,500 to 5,200 | 430 to 630 GiB | 2,200 to 3,300 | The index holds it; a large disk is needed |
+| 2 + 5 days | 1,300 to 1,900 | 160 to 230 GiB | 800 to 1,200 | Fits 200 GiB at 160 a day, not at 235 |
+| 2 + 3 days | 960 to 1,400 | 120 to 170 GiB | 480 to 700 | Fits 200 GiB |
 
-So on such a hub the ages, not the cap, are what the disk limits, and the profile for 200 GB is:
+So on such a hub the disk decides the ages, not the cap, and the profile for a volume with about 200 GiB free is:
 
 ```json
 "history": {
-  "archiveSucceededAfterDays": 2, "archiveCanceledAfterDays": 2, "archiveFailedAfterDays": 4,
+  "archiveSucceededAfterDays": 2, "archiveCanceledAfterDays": 2, "archiveFailedAfterDays": 2,
   "archiveRehearsalsAfterDays": 1, "archiveJanitorRunsAfterDays": 2,
-  "purgeAfterDays": 5,
+  "purgeAfterDays": 3,
   "maxArchivesPerRun": 500, "highWaterSubmissions": 2000,
   "maxPurgesPerRun": 500, "purgePreviewLimit": 1000
 }
 ```
 
-The refused runs come on top and are not freed by any age or cap: if a fifth of the runs are reviews, that is 3 to 5 GB a day until the operator purges them
+A failed run's evidence is then gone after five or six days, like any other's (`purgeAfterDays` must be above every archive age). At 160 a day
+`purgeAfterDays: 5` with `archiveFailedAfterDays: 4` fits too.
+
+**The refused runs come on top, and no age or cap frees them.** If a fifth of the runs are reviews of some 200 MiB each, that is 6 to 9 GiB a day,
+so the room left at 235 a day lasts days, not months: on such a hub the operator purges the finished reviews about once a week
 (section 9, "Upgrading to 0.4.0").
 
-With more disk, take the largest `A + P` that fits: `disk / (r x size of a run)`, less room for the refused ones. The
+With more disk, take the largest `A + P + 1` that fits `disk / (r x size of a run)`, less room for the refused ones. The
 sizes to put in are in the report (`runFiles`). The shipped ages suit a hub of some 10 runs a day and are not changed: how long evidence is kept is the operator's decision.
+
+**How long a large purge takes.** Measured with the real hub and executors in a temporary repository with 720 worktrees, 20 runs with a 90 MiB
+worktree of 4,000 files and a 15 MiB run directory each: a call of 20 previews took 16 s and a call of 20 purges 14 s, so about 1.5 s a run. 300 purges take about 7 to 8 minutes and
+500 about 13, in one hub slot. That was with the files in the disk cache; a cold disk is slower and was not measured. With `timeoutMs`
+120000 a call of 20 may take 90 s, on average 4.5 s a purge. A purge the hub answers too late is `timedOut` (it may still have gone through) and ends the
+call, the rest of which is `notAttempted`; the next day's run takes up both. At the default 30 seconds only some 22 s
+are left for a call, too close, so set `timeoutMs`. 500 purges take about 75 jobs of the budget of 240.
 
 **A run the index has dropped is still purged.** The index is history and bounded; the tombstone is what reserves the key,
 and it stays. So the hub keeps the time of the archive in the tombstone too (some 40 bytes), and an archived run
@@ -484,7 +498,7 @@ directories measured in time, about 15.6 GiB in all; about 81.0 GiB in 890 workt
 purged; the hub had refused to purge 12 before this run (12: its worktree has uncommitted changes)`, with the figures beside it. Reading every file of a thousand runs takes
 over a minute, so `du` runs for at most 15 seconds over the run directories and 10 over up to 100 worktrees, picked by run id (random, so no age or
 repository is favoured), and what it finished is scaled up and called "about". The worktrees lie in the tasks' repositories, at `<repository>/graphloom/<run id>`,
-and are counted for the runs the hub still lists; when they cannot be counted in time the line leaves them out. The daemon measures nothing itself.
+and are counted for the runs the hub still lists; when they cannot be counted in time the line says that they were not measured and come on top. The daemon measures nothing itself.
 
 **Containers and purged runs.** The plan used to find a container's run in the
 two inventories (live and archived), which drop purged runs and cut their lists

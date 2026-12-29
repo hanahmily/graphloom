@@ -82,6 +82,8 @@ export function runFilesOf(obs: Observations, archived: number, purged: number):
         : `about ${gib(trees)} in ${worktrees.count} worktrees (${worktrees.measured} measured)`);
       figures["worktrees"] = { ...worktrees, ...(trees !== undefined ? { aboutBytes: trees } : {}) };
     }
+    // They often take more than the run directories, so a figure without them says so.
+    if (worktrees === undefined) texts.push("the runs' worktrees, which come on top, were not measured");
   }
   if (purged > 0 && texts.length > 0) texts.push("measured before this run's purges");
   if (unpurged !== undefined) {

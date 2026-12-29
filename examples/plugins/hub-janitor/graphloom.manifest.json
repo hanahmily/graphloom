@@ -21,7 +21,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "4ef9cecb4016ee58f6c4e5cb099406740fe703a06968bd82d1c638397f2bc29f",
+    "sourceTree": "cf6e765e27f4f0631483d503a194791b6fc2a32b5ed24fb2bb7146f990ab2719",
     "packageLock": "3dcacb20e0d9540bdfe0bcf437ba19f6c4bff091969577cd63bac23ebd3d3236",
     "files": {
       "package.json": "d0e0f7e2ad3d1539cc6f8bd3594bb41434b5d2212489fbcfcbdb50e9cd0bcb0e",
@@ -37,7 +37,7 @@
       "src/profile.ts": "9bdf88760a230b9c405450f65429315f1c336866c03d9123ee196481bfb62c45",
       "src/qualification.ts": "9097060d257ba15e6e8f5c23d68d2c4153bf0fd5b6ec1cb879cc98fd0af56c7f",
       "src/rehearsal.ts": "d741ca4b654df8b9de6d8029751bf6ddde9d09678f2af1e18bef64190ad6421b",
-      "src/report.ts": "c1031b7a36850d069f25bbbf991b563b347ca02ffef4696dc31c830a60777be9",
+      "src/report.ts": "a934341b268730e1654a74a38a4067757342182cbb865b95c72364e188bfe429",
       "src/run-data.ts": "43da9185034acf01c86a0f5b055b1d17fc057d657704610ef2787d302e931361",
       "src/samples.ts": "113a3536fe3acaddb312dca050e710585f55c5f57734c7d54405d0cbd2e0cbd7",
       "src/validators.ts": "edfce5204b250f7f4183d173105c1464040969344e1a2f174332f4608cc63037",
@@ -47,9 +47,9 @@
       "test/graph.test.ts": "8a3592fa6e3ffb60d51ec80fe7260b7507cf08b1919b3285333f705dc32be3d5",
       "test/loop.test.ts": "9a438a9015a5d320b0b33a0f9822675b720204aaf1b2b16044b2aeaf4bf32ffa",
       "test/plan.fuzz.test.ts": "64112fa8ede883593b35cb35669886fe22836ccdb18568782a9f32d3e75353ff",
-      "test/plan.test.ts": "b275c6fa138d7ba7449e2c7315951c87a0a5aa03b721e6f5c095ec6aa841c00d",
+      "test/plan.test.ts": "dd04ec13e1cf493d8ff1f3f597e379e54444043446599236e9c6daf4126b26fd",
       "test/profile.test.ts": "8d493a53c5dab3dc20ea8417558f59178857665385f1867a6bef3de2c899f216",
-      "test/purge-backlog.test.ts": "cc331f697bb6cc8e69cb1bf13a56d3571f441690ff22968124c70b1d7f8852dc",
+      "test/purge-backlog.test.ts": "8fe397a9c7dca4ec40983b850e1f52cc099932fb725c27623627d9708e9a09e6",
       "test/rehearsal.test.ts": "35f1ca49104c96cc644e4800639d9f9872e5e56d9ebed0fff307d5c44317ff9e",
       "test/report.test.ts": "c1dbba23c239a8558011511e0177c653ed7a7f14002a01d3d60bd9dcc3058a0c",
       "test/supervisor-evidence.test.ts": "5d8a1a6b1d7912d0c9804fec25e19fdb988be246c85250a7d37344e8b89664ab",
