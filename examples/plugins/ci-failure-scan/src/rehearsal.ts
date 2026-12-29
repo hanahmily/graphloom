@@ -72,7 +72,7 @@ export const FIX_REHEARSAL_HEAD_FILES: Record<string, string> = {
   "scripts/check.sh": "# the regression check: the merge must not count one series too many, and its test must exist\nif grep -q 'len(b) + 1' series/merge.go; then echo '  FAIL TestMergeSeries'; exit 1; fi\ntest -f series/merge_test.go\n",
 };
 
-const FIX_FINGERPRINT = "fdf026ad633b";
+export const FIX_FINGERPRINT = "fdf026ad633b";
 const FIXED_SOURCE = "package series\n\nfunc Merge(a, b []int) int {\n\treturn len(a) + len(b)\n}\n";
 const GRANTED = [LIST_WORKFLOW_RUNS, LIST_JOBS, GET_JOB_LOG, CODING_AGENT, ...COVERED_READS].map((e) => ({ id: e.id, version: e.version, effectGranted: true }));
 
@@ -97,7 +97,11 @@ export function fixScenarioOf(config: unknown): RehearsalScenario {
     world: CONSISTENT_WORLD,
     executors: GRANTED as never,
     repo: { "series/merge.go": FIX_REHEARSAL_HEAD_FILES["series/merge.go"]!.split("\n") },
-    agent: ((job: { resultSchema?: string }) => ({ output: job.resultSchema === ROOT_CAUSE_CONTRACT ? rootCause : job.resultSchema === FIX_CONTRACT ? fixed : approved })) as never,
+    agent: ((job: { resultSchema?: string }) => {
+      const output = job.resultSchema === ROOT_CAUSE_CONTRACT ? rootCause : job.resultSchema === FIX_CONTRACT ? fixed : job.resultSchema === REVIEW_CONTRACT ? approved : undefined;
+      if (output === undefined) throw new Error(`the fix scenario has no reply for the agent job with contract ${String(job.resultSchema)}`);
+      return { output };
+    }) as never,
   });
   if (ran.last.action.type !== "stop") throw new Error(`the fix sample world did not reach a stop: ${ran.last.action.type}`);
   const executorCalls: Record<string, number> = {};
@@ -114,14 +118,23 @@ export function fixScenarioOf(config: unknown): RehearsalScenario {
   };
 }
 
+const parseProfileOfFixSample = () => {
+  try {
+    return parseProfile(fixRehearsalConfig());
+  } catch (err) {
+    if (err instanceof ProfileError) throw new Error(`the fix rehearsal sample profile is refused: ${err.message}`);
+    throw err;
+  }
+};
+
 export const rehearsal = (config: unknown): GraphRehearsal | undefined => {
   try {
     // The sample worlds answer the sample profile's workflows and bounds: a rehearsal of another profile would replay recordings whose
     // queries it does not ask, so the plugin offers none (the shipped example profile rehearses).
     const parsed = parseProfile(config);
-    if (isDeepStrictEqual(parsed, parseProfile(fixRehearsalConfig()))) return { scenarios: { "fix-branch": fixScenarioOf(fixRehearsalConfig()) } };
-    if (!isDeepStrictEqual(parsed, parseProfile(sampleConfig()))) return undefined;
-    return rehearsalFor(sampleConfig());
+    if (isDeepStrictEqual(parsed, parseProfile(sampleConfig()))) return rehearsalFor(sampleConfig());
+    // Parsed on its own: a fix sample the parser refuses is a defect of the plugin, not "no rehearsal for this profile".
+    return isDeepStrictEqual(parsed, parseProfileOfFixSample()) ? { scenarios: { "fix-branch": fixScenarioOf(fixRehearsalConfig()) } } : undefined;
   } catch (err) {
     if (err instanceof ProfileError) return undefined;
     throw err;

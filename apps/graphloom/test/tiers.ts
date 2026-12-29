@@ -81,7 +81,7 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
   "ci-failure-scan": {
     // The fix path through the real controller (about 30 s): Fix, Review and Deliver in branch mode, commands run for real.
     files: ["test/ci-failure-scan-fix-rehearsal.test.ts"],
-    paths: ["examples/plugins/ci-failure-scan/"],
+    paths: ["examples/plugins/ci-failure-scan/", "apps/graphloom/test/ci-failure-scan-fix-rehearsal.test.ts", "apps/graphloom/test/fixtures/fake-coding-agents.ts", "apps/graphloom/test/shipped-rehearsals.ts"],
   },
   session: {
     files: ["test/session.test.ts"],

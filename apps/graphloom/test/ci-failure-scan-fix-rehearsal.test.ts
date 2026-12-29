@@ -14,12 +14,11 @@ import { createScope, createTaskWorkspace, exampleBundle, type TestScope } from 
 import { fakeRunnerConfig, writeFakeCodingAgents } from "./fixtures/fake-coding-agents.js";
 import { rehearsalEnvironment, rehearseDirect, type ShippedTask } from "./shipped-rehearsals.js";
 
-const FINGERPRINT = "fdf026ad633b";
-
 interface Plugin {
   REHEARSAL_REQUEST: string;
   fixRehearsalConfig(): unknown;
   FIX_REHEARSAL_HEAD_FILES: Record<string, string>;
+  FIX_FINGERPRINT: string;
 }
 
 let scope: TestScope | undefined;
@@ -33,6 +32,7 @@ describe("ci-failure-scan: the fix path through the real controller", () => {
     scope = createScope();
     const bundle = exampleBundle("ci-failure-scan");
     const plugin = (await import(pathToFileURL(path.join(bundle, "dist", "rehearsal.js")).href)) as Plugin;
+    const FINGERPRINT = plugin.FIX_FINGERPRINT;
     const config = plugin.fixRehearsalConfig();
     const workspace = await createTaskWorkspace(scope, { graph: "ci-failure-scan", repoName: "app", files: plugin.FIX_REHEARSAL_HEAD_FILES, config: { name: "profile.json", value: config }, request: plugin.REHEARSAL_REQUEST });
     const agents = await writeFakeCodingAgents(workspace.dir);
