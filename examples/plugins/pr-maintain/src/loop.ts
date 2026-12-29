@@ -53,6 +53,8 @@ interface PullState {
   awaitingApproval: boolean;
   /** Whether the head has check suites and every one completed passing (success, neutral or skipped). */
   suitesPassed: boolean;
+  /** When the head's check suites last changed (the newest `updatedAt` among them), in whole seconds (base 36): a rerun of a job, a suite that finishes, changes it. Null when the listing did not say. */
+  suiteStamp: string | null;
   /** GitHub's rollup of the head's checks and commit statuses: success, failure, error, pending or expected; null when it has none. */
   ciState: string | null;
   /** Each reviewer's latest review: who, its state (lower-case) and the commit it was given on. */
@@ -138,6 +140,16 @@ function readItems(r: LoopReadResult | undefined): { items: unknown[]; complete:
   return { items: out.items, complete: out.page?.complete === true };
 }
 
+/** The newest `updatedAt` among the head's check suites, as base-36 seconds; null when none says. */
+function suiteStampOf(suites: unknown): string | null {
+  if (!Array.isArray(suites)) return null;
+  const times = suites.flatMap((c) => {
+    const t = c !== null && typeof c === "object" && typeof (c as { updatedAt?: unknown }).updatedAt === "string" ? Date.parse((c as { updatedAt: string }).updatedAt) : Number.NaN;
+    return Number.isNaN(t) ? [] : [t];
+  });
+  return times.length === 0 ? null : Math.floor(Math.max(...times) / 1000).toString(36);
+}
+
 function listing(results: LoopReadResult[]): { items: PullState[]; complete: boolean } {
   // The listing of the newest round: the re-read of round 1 when there is one, else round 0's.
   const result = results.find((r) => r.id === LISTING_AGAIN_ID) ?? results.find((r) => r.id === LISTING_ID);
@@ -171,6 +183,7 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       reviews: Array.isArray(raw.reviews) ? raw.reviews.flatMap((r) => (r !== null && typeof r === "object" && typeof (r as { user?: unknown }).user === "string" ? [{ user: (r as { user: string }).user, state: typeof (r as { state?: unknown }).state === "string" ? (r as { state: string }).state : null, commit: typeof (r as { commit?: unknown }).commit === "string" ? (r as { commit: string }).commit : null, association: typeof (r as { association?: unknown }).association === "string" ? (r as { association: string }).association : null }] : [])) : [],
       ciState: typeof raw.ciState === "string" ? raw.ciState.toLowerCase() : null,
       suitesPassed: Array.isArray(raw.checkSuites) && raw.checkSuites.length > 0 && raw.checkSuites.every((c) => c !== null && typeof c === "object" && (c as { status?: unknown }).status === "completed" && ["success", "neutral", "skipped"].includes(String((c as { conclusion?: unknown }).conclusion))),
+      suiteStamp: suiteStampOf(raw.checkSuites),
       awaitingApproval: Array.isArray(raw.checkSuites) && raw.checkSuites.some((c) => c !== null && typeof c === "object" && typeof (c as { conclusion?: unknown }).conclusion === "string" && (c as { conclusion: string }).conclusion.toLowerCase() === "action_required"),
     });
   }
@@ -338,7 +351,11 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // Merge work is its own subject: the head's earlier run (Describe, Approve) must not stand for it.
     // A dry run's success (`-merge`) must not stand for the real merge once `merge.dryRun` is off: the real one is `-merge-live`.
     // Routing's own subject names the CI state it saw and whether it writes, so a CI that settles later lists the head again and a dry run never stands for the real routing.
-    const routeKey = `${head}-route-${routeCi}${m.route?.dryRun === true ? "" : "-live"}`;
+    // With ci.triage on (§18) a red CI's subject also names when the head's check suites last changed, so the same head is listed again once a
+    // rerun settles or a workflow that was still going finishes (either updates a suite), and the second failure takes Route's red path; a dry run's subject never stands for the live one.
+    const triage = m.ci?.triage;
+    const triageSig = routeCi === "red" && triage?.enabled === true && p.suiteStamp !== null ? `-triage-${p.suiteStamp}${triage.dryRun ? "-dry" : ""}` : "";
+    const routeKey = `${head}-route-${routeCi}${triageSig}${m.route?.dryRun === true ? "" : "-live"}`;
     // Branch work paused by a pending review is its own subject: the run ends without the work, and the work is still due once the label is gone.
     const pausedConflict = conflicting && pending !== undefined;
     const key = routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}${pausedConflict ? "-review-pending" : ""}` : head;

@@ -12,6 +12,7 @@ import { checking, inspection, integration, pushedPull, pushHold, pushing } from
 import { routing } from "./route.js";
 import { rereviewing } from "./rereview.js";
 import { reapproving } from "./reapprove.js";
+import { triaging } from "./triage.js";
 import { merging } from "./merge.js";
 import { loadProfile, type Profile } from "./profile.js";
 import { requestedPull, type PullRef } from "./request.js";
@@ -183,6 +184,20 @@ export const reapprovedValidator: Validator = {
   },
 };
 
+export const triagedValidator: Validator = {
+  evaluate(input) {
+    const t = task(input);
+    if (!("all" in t)) return t;
+    const c = contributorPull(t);
+    if (!("pull" in c)) return c;
+    if (t.profile.maintain.ci?.triage?.enabled !== true) return failed("the profile does not enable ci.triage: nothing reruns a failed check");
+    const s = triaging(t.all, c.pull, t.profile);
+    if (s.kind === "done" || s.kind === "route") return passed(s.reason, s.refs);
+    if (s.kind === "job") return inconclusive(`Triage has not finished: it still needs to ${s.job.summary}`);
+    return failed(s.reason, s.refs);
+  },
+};
+
 export const approvedValidator: Validator = {
   evaluate(input) {
     const t = task(input);
@@ -287,6 +302,8 @@ export function validatorById(id: string): Validator | undefined {
       return rereviewedValidator;
     case "pr-reapproved":
       return reapprovedValidator;
+    case "pr-triaged":
+      return triagedValidator;
     case "pr-held":
       return heldValidator;
     default:

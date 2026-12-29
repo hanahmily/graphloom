@@ -2406,6 +2406,98 @@ export const approveWorkflowRun = defineExecutor<ApproveRunInput, JobOutput>({
   },
 });
 
+interface RerunInput extends RepoInput {
+  runId: number;
+  expectedHead: string;
+  /** The attempt the caller judged; a run already past it was rerun (by an earlier attempt of this write or a person). */
+  expectedAttempt: number;
+  idempotencyKey: string;
+}
+
+const RERUN_KEYS = ["owner", "repo", "runId", "expectedHead", "expectedAttempt", "idempotencyKey"];
+/** Conclusions of a completed run whose failed jobs a rerun can repeat. */
+const RERUNNABLE = new Set(["failure", "timed_out", "startup_failure"]);
+
+/**
+ * Rerun the failed jobs of one completed workflow run (`POST /repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs`), bound
+ * to the head and the attempt the caller judged (docs/design-pr-maintain.md section 18.2). It reads the run first: a run
+ * of another head is `superseded`; a run past the judged attempt is `reconciled` (already rerun); a run that is not a
+ * completed failure is `not-failed`; none of these writes. GitHub's refusal is a definite failure (`refused`, effects
+ * none). After an ambiguous failure it re-reads: an attempt past the judged one is `rerun`; otherwise the outcome is
+ * `ambiguous` with no effects declaration, and the caller reads the run again before any retry.
+ */
+export const rerunFailedJobs = defineExecutor<RerunInput, JobOutput>({
+  id: "graphloom.github/rerun-failed-jobs",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "write",
+  capabilities: ["network:github", "github:write"],
+  inputSchema: (v): v is RerunInput =>
+    isRepoInput(v) &&
+    isPositiveInt(field(v, "runId")) &&
+    typeof field(v, "expectedHead") === "string" &&
+    /^[0-9a-f]{40}$/.test(field(v, "expectedHead") as string) &&
+    isPositiveInt(field(v, "expectedAttempt")) &&
+    isIdempotencyKey(field(v, "idempotencyKey")) &&
+    Object.keys(v as object).every((k) => RERUN_KEYS.includes(k)),
+  async execute(input, ctx) {
+    const client = await writeClient(ctx);
+    if (typeof client === "string") return failed(client);
+    const target = { owner: input.owner, repo: input.repo, runId: input.runId, expectedHead: input.expectedHead, expectedAttempt: input.expectedAttempt };
+    const runPath = `/repos/${repoPath(input)}/actions/runs/${input.runId}`;
+    const result = (status: JobOutput["status"], summary: string, outcome: string, run?: RawWorkflowRun, extra: Record<string, unknown> = {}): JobOutput => ({
+      status,
+      summary,
+      evidence: [evidence("write", { outcome, ...(run !== undefined ? { run: workflowRunItem(run) } : {}), ...extra })],
+    });
+    const read = async (): Promise<RawWorkflowRun> => (await githubRequest<RawWorkflowRun>(client, "GET", runPath)).data;
+    const rateLimited = (err: GitHubRateLimitError): JobOutput => ({
+      ...result("failed", `${err.message}; nothing was rerun`, "rate-limited", undefined, { rateLimit: err.rateLimit }),
+      effects: "none",
+      ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}),
+    });
+
+    return runWrite("rerun-failed-jobs", target, input.idempotencyKey, async () => {
+      let run: RawWorkflowRun;
+      try {
+        run = await read();
+      } catch (err) {
+        if (err instanceof GitHubRateLimitError) return rateLimited(err);
+        if (err instanceof GitHubHttpError && !err.ambiguous) return { ...result("failed", `reading workflow run ${input.runId} failed: ${errorText(err)}; nothing was rerun`, "refused", undefined, { error: errorText(err).slice(0, 600) }), effects: "none" as const };
+        return definite(failed(`reading workflow run ${input.runId} before rerunning it failed: ${errorText(err)}; nothing was rerun`));
+      }
+      if (run.head_sha !== input.expectedHead) {
+        return result("ok", `workflow run ${input.runId} is of ${(run.head_sha ?? "no head").slice(0, 12)}, not ${input.expectedHead.slice(0, 12)}; nothing was rerun`, "superseded", run);
+      }
+      if ((run.run_attempt ?? 1) > input.expectedAttempt) {
+        return result("ok", `workflow run ${input.runId} is at attempt ${run.run_attempt}, past the judged attempt ${input.expectedAttempt}: rerun already`, "reconciled", run);
+      }
+      if (run.status !== "completed" || !RERUNNABLE.has(String(run.conclusion))) {
+        return result("ok", `workflow run ${input.runId} is not a completed failure (status ${run.status ?? "unknown"}, conclusion ${run.conclusion ?? "none"}); nothing was rerun`, "not-failed", run);
+      }
+      try {
+        const res = await githubRequest<unknown>(client, "POST", `${runPath}/rerun-failed-jobs`, {});
+        return result("ok", `reran the failed jobs of workflow run ${input.runId} (${run.name ?? run.path ?? "workflow"}) of ${input.expectedHead.slice(0, 12)}, attempt ${input.expectedAttempt}`, "rerun", run, { rateLimit: res.rateLimit });
+      } catch (err) {
+        if (err instanceof GitHubRateLimitError) return rateLimited(err);
+        const text = errorText(err).slice(0, 600);
+        let after: RawWorkflowRun | undefined;
+        try {
+          after = await read();
+        } catch {
+          after = undefined;
+        }
+        if (after !== undefined && after.head_sha === input.expectedHead && (after.run_attempt ?? 1) > input.expectedAttempt) {
+          return result("ok", `rerun of workflow run ${input.runId} confirmed by a re-read after: ${text}`, "rerun", after);
+        }
+        if (err instanceof GitHubHttpError && !err.ambiguous) {
+          return { ...result("failed", `GitHub refused rerunning workflow run ${input.runId}: ${text}; nothing was rerun`, "refused", after ?? run, { error: text }), effects: "none" as const };
+        }
+        return result("failed", `rerun of workflow run ${input.runId} unknown: ${text}; a retry reads the run first`, "ambiguous", after ?? run, { error: text });
+      }
+    });
+  },
+});
+
 // Review threads exist only in GraphQL (resolution and outdated state are not in REST).
 // Their cursors are GraphQL's opaque ones, unlike the page numbers of the REST lists.
 
@@ -2613,7 +2705,7 @@ interface RawPullState {
   maintainerCanModify?: boolean;
   milestone?: { number?: number; title?: string } | null;
   files?: { totalCount?: number; nodes?: ({ path?: string; changeType?: string } | null)[] } | null;
-  commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null } | null)[] } | null; statusCheckRollup?: { state?: string | null } | null } | null } | null)[] } | null;
+  commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null; updatedAt?: string | null } | null)[] } | null; statusCheckRollup?: { state?: string | null } | null } | null } | null)[] } | null;
   latestReviews?: { nodes?: ({ state?: string | null; authorAssociation?: string | null; author?: { login?: string } | null; commit?: { oid?: string } | null } | null)[] } | null;
 }
 
@@ -2634,7 +2726,7 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
         headRefName headRefOid headRepository { nameWithOwner } isCrossRepository baseRefName baseRefOid
         mergeable mergeStateStatus maintainerCanModify
         files(first: 100) { totalCount nodes { path changeType } }
-        commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion } } statusCheckRollup { state } } } }
+        commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion updatedAt } } statusCheckRollup { state } } } }
         latestReviews(first: 20) { nodes { state authorAssociation author { login } commit { oid } } }
       }
       pageInfo { hasNextPage endCursor }
@@ -2674,7 +2766,7 @@ function pullStateItem(p: RawPullState) {
     ),
     // The head commit's check suites; `action_required` is a workflow run waiting for a maintainer's approval.
     checkSuites: (p.commits?.nodes?.at(-1)?.commit?.checkSuites?.nodes ?? []).flatMap((c) =>
-      c === null ? [] : [{ status: typeof c.status === "string" ? c.status.toLowerCase() : null, conclusion: typeof c.conclusion === "string" ? c.conclusion.toLowerCase() : null }],
+      c === null ? [] : [{ status: typeof c.status === "string" ? c.status.toLowerCase() : null, conclusion: typeof c.conclusion === "string" ? c.conclusion.toLowerCase() : null, updatedAt: typeof c.updatedAt === "string" ? c.updatedAt : null }],
     ),
     // GitHub's rollup of the head's checks and commit statuses: `success`, `failure`, `error`, `pending` or `expected`; null when the head has none.
     ciState: typeof p.commits?.nodes?.at(-1)?.commit?.statusCheckRollup?.state === "string" ? p.commits.nodes.at(-1)!.commit!.statusCheckRollup!.state!.toLowerCase() : null,
@@ -2960,6 +3052,7 @@ export const executors = [
   transitionStageLabel,
   updateIssue,
   approveWorkflowRun,
+  rerunFailedJobs,
 ];
 
 // ---------------------------------------------------------------------------

@@ -106,6 +106,8 @@ interface Case {
   reviewComments?: FakeReviewComment[];
   /** Files of the base branch (workflow files). */
   baseFiles?: FakeFile[];
+  /** Whether the runner grants the GitHub write executors (the write token); true when absent. */
+  githubWrites?: boolean;
   /** The GitHub executors' default job timeout (ms): a wait for the updated head's runs lasts three quarters of it. */
   githubTimeoutMs?: number;
 }
@@ -143,7 +145,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
   const runner: Runner = createBuiltinExecutorRunner({
     packages: [
       { manifest: commandExecutorPackage, ...commandBinding({ timeoutMs: 60_000 }) },
-      { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: github.baseUrl, token: "write-token", allowWrites: true }), timeoutMs: c.githubTimeoutMs ?? 20_000 },
+      { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: github.baseUrl, token: "write-token", allowWrites: c.githubWrites !== false }), timeoutMs: c.githubTimeoutMs ?? 20_000 },
       { manifest: githubPushExecutorPackage, ...githubPushBinding({ ...(c.push === false ? {} : { token: "push-token" }), baseUrl: github.baseUrl }) },
       { manifest: githubMergeExecutorPackage, ...githubMergeBinding({ ...(c.mergeToken === true ? { token: "merge-token" } : {}), baseUrl: github.baseUrl }) },
       { manifest: githubApproveExecutorPackage, ...githubApproveBinding({ ...(c.approveToken === true ? { token: "approve-token" } : {}), baseUrl: github.baseUrl }) },
@@ -1118,4 +1120,103 @@ describe("pr-maintain's re-approval of a dismissed approval (docs/design-pr-main
       expect(submitted(github)).toEqual([]);
     }, 180_000);
   });
+});
+
+describe("pr-maintain's CI triage: rerun an unrelated failure once (docs/design-pr-maintain.md §18)", () => {
+  const ROUTE = { enabled: true };
+  const TRIAGE = { triage: { enabled: true } };
+  const TS = "2026-12-29T01:02:03.1234567Z";
+  const NPM_LOG = ["##[group]Run npm install -g markdown-link-check", "npm ERR! code ETIMEDOUT", "npm ERR! network request to https://registry.npmjs.org/get-uri/-/get-uri-8.0.4.tgz failed, reason: connect ETIMEDOUT 104.16.0.1:443", "##[error]Process completed with exit code 1."].map((l) => `${TS} ${l}`).join("\n");
+  const ASSERT_LOG = ["--- FAIL: TestQueuePush (0.01s)", "    queue_test.go:42: expected 3, got 2", "FAIL\tgithub.com/acme/widget/pkg/queue\t0.123s"].map((l) => `${TS} ${l}`).join("\n");
+  const red = { status: "completed", conclusion: "failure", updatedAt: "2026-12-29T01:05:00Z" };
+  const redPull = (): Partial<FakePull> => ({ labels: ["bug"], milestone: 1, checkSuites: [{ ...red }] });
+  const failedRun = (conclusion: string | null = "failure"): FakeWorkflowRun => ({ id: 501, name: "CheckDeadLinks", path: ".github/workflows/dead-links.yml", headSha: HEAD, branch: "fix", conclusion, createdAt: "2026-12-29T01:00:00Z", updatedAt: "2026-12-29T01:05:00Z" });
+  const seed = (log: string, step = "Install link checker") => (g: FakeGitHub): void => {
+    g.jobs.push({ id: 7001, runId: 501, name: "check-links", conclusion: "failure", steps: [{ number: 1, name: "Set up job", conclusion: "success" }, { number: 2, name: step, conclusion: "failure" }] });
+    g.jobLogs.set(7001, log);
+  };
+  const stageOf = (g: FakeGitHub): string[] => (pr(g).labels ?? []).filter((l) => l.startsWith("gl:"));
+  const reruns = (g: FakeGitHub) => g.requests.filter((r) => r.method === "POST" && r.path.endsWith("/rerun-failed-jobs"));
+  const markers = (g: FakeGitHub) => comments(g).filter((c) => c.body.includes("graphloom-ci-rerun"));
+  // Fresh objects every time: the fake GitHub keeps the seed's run and pull objects and a test moves them along.
+  const base = (): Case => ({ route: ROUTE, ci: { ...TRIAGE }, pull: redPull(), workflowRuns: [failedRun()], setup: seed(NPM_LOG), files: ["lib/a.go"] });
+
+  it("a failed install step that could not fetch a dependency: the failed jobs are rerun once, one marker comment, no stage label; the next tick, green, routes it", async () => {
+    const first = await run("prc-triage-rerun", base());
+    expect(first.report, `${first.report.stopReason}: ${first.report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(first.report.outcome).toMatchObject({ label: "ci-rerun" });
+    expect(reruns(first.github)).toHaveLength(1);
+    expect(reruns(first.github)[0]!.path).toBe("/repos/acme/widget/actions/runs/501/rerun-failed-jobs");
+    expect(first.github.workflowRuns[0]).toMatchObject({ runAttempt: 2 });
+    expect(markers(first.github)).toHaveLength(1);
+    expect(markers(first.github)[0]!.body).toMatch(new RegExp(`graphloom-ci-rerun: ${HEAD.slice(0, 12)} [0-9a-f]{12}`));
+    expect(stageOf(first.github)).toEqual([]);
+    expect(comments(first.github).filter((c) => c.body.includes("graphloom-triage-hold"))).toHaveLength(0);
+    // The rerun went green: the next tick reads the new attempt and routes the pull request as any green one.
+    Object.assign(first.github.workflowRuns[0]!, { status: "completed", conclusion: "success" });
+    pr(first.github).checkSuites = [{ status: "completed", conclusion: "success" }];
+    pr(first.github).commitStatuses = [{ context: "ci/legacy", state: "success" }];
+    const second = await run("prc-triage-green", base(), first.github);
+    expect(second.report.outcome).toMatchObject({ label: "routed" });
+    expect(stageOf(first.github)).toEqual(["gl:code-review"]);
+    expect(reruns(first.github)).toHaveLength(1);
+  }, 240_000);
+
+  it("the rerun fails with the same fingerprint: it is real, the red path of §15 (gl:awaiting-author and one hold comment), and no second rerun", async () => {
+    const first = await run("prc-triage-again-1", base());
+    expect(first.report.outcome).toMatchObject({ label: "ci-rerun" });
+    // Attempt 2 failed the same way: the same log, the suite changed (its update time moved).
+    Object.assign(first.github.workflowRuns[0]!, { status: "completed", conclusion: "failure" });
+    pr(first.github).checkSuites = [{ ...red, updatedAt: "2026-12-29T01:20:00Z" }];
+    const second = await run("prc-triage-again-2", base(), first.github);
+    expect(second.report, `${second.report.stopReason}: ${second.report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(second.report.outcome).toMatchObject({ label: "routed" });
+    expect(second.report.blocker).toContain("failed the same way");
+    expect(stageOf(first.github)).toEqual(["gl:awaiting-author"]);
+    expect(comments(first.github).filter((c) => c.body.includes("graphloom-triage-hold"))).toHaveLength(1);
+    expect(reruns(first.github)).toHaveLength(1);
+    expect(markers(first.github)).toHaveLength(1);
+  }, 240_000);
+
+  it("ci.triage off: the red path as before, nothing is rerun and no job or log is read", async () => {
+    const { report, github } = await run("prc-triage-off", { ...base(), ci: undefined });
+    expect(report.outcome).toMatchObject({ label: "routed" });
+    expect(stageOf(github)).toEqual(["gl:awaiting-author"]);
+    expect(reruns(github)).toHaveLength(0);
+    expect(github.requests.some((r) => r.path.includes("/jobs") || r.path.includes("/logs"))).toBe(false);
+    const disabled = await run("prc-triage-disabled", { ...base(), ci: { triage: { enabled: false } } });
+    expect(disabled.report.outcome).toMatchObject({ label: "routed" });
+    expect(reruns(disabled.github)).toHaveLength(0);
+  }, 240_000);
+
+  it("a failure in the pull request's own work (a test in a package it touches) is related: the red path, nothing rerun", async () => {
+    const { report, github } = await run("prc-triage-related", { ...base(), files: ["pkg/queue/queue.go"], setup: seed(ASSERT_LOG, "Run tests"), workflowRuns: [{ ...failedRun(), name: "CI", path: ".github/workflows/ci.yml" }] });
+    expect(report.outcome).toMatchObject({ label: "routed" });
+    expect(report.blocker).toContain("looks related");
+    expect(stageOf(github)).toEqual(["gl:awaiting-author"]);
+    expect(reruns(github)).toHaveLength(0);
+  }, 240_000);
+
+  it("ci.triage.dryRun classifies and writes nothing: ci-triage-dry-run with the verdict", async () => {
+    const { report, github } = await run("prc-triage-dry", { ...base(), ci: { triage: { enabled: true, dryRun: true } } });
+    expect(report.outcome).toMatchObject({ label: "ci-triage-dry-run" });
+    expect(report.blocker).toContain("would rerun");
+    expect(reruns(github)).toHaveLength(0);
+    expect(markers(github)).toHaveLength(0);
+    expect(stageOf(github)).toEqual([]);
+  }, 240_000);
+
+  it("a runner that grants no write for the rerun stops the run for the operator's authority, naming github.writeTokenEnv", async () => {
+    const { report, github } = await run("prc-triage-nowrite", { ...base(), githubWrites: false });
+    expect(report.status).not.toBe("succeeded");
+    expect(`${report.stopReason} ${report.blocker}`).toMatch(/github\.writeTokenEnv|rerun/);
+    expect(reruns(github)).toHaveLength(0);
+  }, 240_000);
+
+  it("GitHub's refusal of the rerun (the token lacks Actions: write) stops with needs: authority, nothing rerun", async () => {
+    const { report, github } = await run("prc-triage-refused", { ...base(), setup: (g) => { seed(NPM_LOG)(g); g.workflowRuns[0]!.approve = "forbidden"; } });
+    expect(report.status).not.toBe("succeeded");
+    expect(`${report.stopReason} ${report.blocker}`).toMatch(/refused|Actions: write/);
+    expect(markers(github)).toHaveLength(0);
+  }, 240_000);
 });

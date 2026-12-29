@@ -43,6 +43,24 @@ describe("the profile", () => {
     expect(parseMaintainProfile(profileSet({ ci: { autoApprove: true, trustedWorkflows: [".github/workflows/ci.yml", ".github/workflows/lint.yaml", ".github/workflows/ci.yml"] } })).maintain.ci).toEqual({ autoApprove: true, trustedWorkflows: [".github/workflows/ci.yml", ".github/workflows/lint.yaml"] });
   });
 
+  it("reads ci.triage (§18): off unless enabled; a bad value is refused, naming the field", () => {
+    const base = { holds: "label", loop: { author: "m" }, routing: { fix: ["bug"] }, route: { enabled: true } };
+    expect(parseMaintainProfile(profileSet({ ...base })).maintain.ci).toBeUndefined();
+    expect(parseMaintainProfile(profileSet({ ...base, ci: { trustedWorkflows: [".github/workflows/ci.yml"] } })).maintain.ci).not.toHaveProperty("triage");
+    expect(parseMaintainProfile(profileSet({ ...base, ci: { triage: { enabled: true } } })).maintain.ci?.triage).toEqual({ enabled: true, dryRun: false, maxRerunsPerDay: 5 });
+    expect(parseMaintainProfile(profileSet({ ...base, ci: { triage: { enabled: true, dryRun: true, maxRerunsPerDay: 2 } } })).maintain.ci?.triage).toEqual({ enabled: true, dryRun: true, maxRerunsPerDay: 2 });
+    expect(parseMaintainProfile(profileSet({ ...base, ci: { triage: {} } })).maintain.ci?.triage).toEqual({ enabled: false, dryRun: false, maxRerunsPerDay: 5 });
+    expect(() => parseMaintainProfile(profileSet({ ...base, ci: { triage: { enabled: "yes" } } }))).toThrow(/ci.triage.enabled must be true or false/);
+    expect(() => parseMaintainProfile(profileSet({ ...base, ci: { triage: { dryRun: 1 } } }))).toThrow(/ci.triage.dryRun must be true or false/);
+    for (const bad of [0, -1, 51, 2.5, "5"]) expect(() => parseMaintainProfile(profileSet({ ...base, ci: { triage: { maxRerunsPerDay: bad } } })), String(bad)).toThrow(/ci.triage.maxRerunsPerDay must be a whole number from 1 to 50/);
+    expect(() => parseMaintainProfile(profileSet({ ...base, ci: { triage: { auto: true } } }))).toThrow(/ci.triage.auto is not a field/);
+    expect(() => parseMaintainProfile(profileSet({ ...base, ci: { triage: [] } }))).toThrow(/ci.triage must be/);
+    // It needs the contributor loop and Route, where the red path it stands before is.
+    expect(() => parseMaintainProfile(profileSet({ loop: { author: "m" }, ci: { triage: { enabled: true } } }))).toThrow(/ci.triage needs holds "label"/);
+    expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, ci: { triage: { enabled: true } } }))).toThrow(/ci.triage needs graphs\["pr-maintain"\].route enabled/);
+    expect(() => parseMaintainProfile(profileSet({ ...base, route: { enabled: false }, ci: { triage: { enabled: true } } }))).toThrow(/route enabled/);
+  });
+
   it("refuses the contributor loop's settings it cannot use, naming the field", () => {
     expect(() => parseMaintainProfile(profileSet({ holds: "comment" }))).toThrow(/holds must be "stop".*or "label"/);
     expect(() => parseMaintainProfile(profileSet({ holds: "label" }))).toThrow(/holds "label" needs loop.author/);
@@ -106,9 +124,12 @@ describe("the profile", () => {
 
   it("describes the whole cut of 0.2.0 (the same for both loops) over the issue-fix profile's environment without its ocr check", () => {
     const d = createGraph().describe(fixProfile());
-    expect(d.stages.map((s) => s.id)).toEqual(["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "rereview", "reapprove", "hold"]);
-    expect(d.terminal).toEqual(["inspect", "describe", "push", "update", "approve", "merge", "route", "rereview", "reapprove", "hold"]);
-    expect(d.edges).toHaveLength(23);
+    expect(d.stages.map((s) => s.id)).toEqual(["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "rereview", "reapprove", "triage", "hold"]);
+    expect(d.terminal).toEqual(["inspect", "describe", "push", "update", "approve", "merge", "route", "rereview", "reapprove", "triage", "hold"]);
+    expect(d.edges).toHaveLength(26);
+    expect(d.edges).toContainEqual({ from: "describe", to: "triage" });
+    expect(d.edges).toContainEqual({ from: "approve", to: "triage" });
+    expect(d.edges).toContainEqual({ from: "triage", to: "route" });
     // 0.18.0: a re-approval check goes from Describe to Re-approval, the changelog merge's push goes on to it, and it hands over to Approve (§14.6).
     expect(d.edges).toContainEqual({ from: "describe", to: "reapprove" });
     expect(d.edges).toContainEqual({ from: "push", to: "reapprove" });

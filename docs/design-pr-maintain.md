@@ -1073,6 +1073,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.16.0 (built) | `update.skipWhileLabels` defaults to `[]` (§13.4.1): no lock between the loops. A review pins the commit it started on and finishes it ([triage loop §6.2](design-pr-triage-loop.md#62-a-review-pins-the-commit-it-started-on)), so the branch update and the changelog merge no longer wait for a queued review; the option stays for an operator who wants the pause. Carries the review kit change of pr-review 1.7.0 |
 | 0.18.0 (built) | Re-approval (§14.6): `merge.reapproveAfterUpdate` (default off), `graphloom.github/approve-pull` on `github.approveTokenEnv` (executor-github 0.16.0, with `list-review-dismissals` and `compare-commits`), the `reapprove` node, the loop's `(re-approval check)` subject |
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
+| 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
 | 0.17.0 (built) | The review pipeline (§17): `ci.approveBeforeReview` (CI approved before any review, §17.3), `route.intakeFirst` (every kind to `gl:intake-review`), `route.advance` (a clean review of the head advances to `gl:code-review`, then `gl:review-passed`, §17.2), the round cap per stage with `route.reReview.maxIntakeReviews` and a hold comment (§17.4), and Re-review asking again for the stage that raised the items. Everything off by default |
 | 0.16.3 (built) | Carries the review kit change of pr-review 1.8.0 (the review loops' candidates name a group); pr-maintain's own loop sets none: it is a writer and waits for no review ([triage loop §6.3](design-pr-triage-loop.md#63-several-loops-on-one-pull-request)). Nothing in the graph changed |
 | 0.15.0 (built) | Re-review (§16): with `route.reReview.enabled` (default off; `dryRun` first), the contributor loop lists a pull request GraphLoom's review left open items on once the author committed, CI is green and `quietMinutes` passed (`…@<head12>-rereview-<reviewedHead12>[-live]`); the run's Re-review node (edge `describe → rereview`) checks the gates again, asks a read-only judge per item (addressed, answered, not addressed), and with every item answered moves the pull request to `gl:code-review` with one guarded `transition-stage-label`. An open necessity question `N1` waits for the maintainer. Loop reads `list-pull-reviews` and `list-pull-commits`. No kit change |
@@ -1858,52 +1859,116 @@ where the pull request is blocked, one comment:
   follow-up of an open review stays behind its own dry run first; Advance reads only a verdict line and a marker, which code
   checks.
 
-## 18. CI triage: rerun an unrelated failure once (decided 2026-12-28, designed, not built)
+## 18. CI triage: rerun an unrelated failure once (decided 2026-12-28, built in 0.19.0)
 
 A red check today ends in `gl:awaiting-author` and one comment (§15). Many red checks are not the author's: a flaky
-test, a lost runner, a registry timeout. `ci.triage` (off by default, its own `enabled` and `dryRun`) classifies a
-failed check of the head as **related** or **unrelated** to the pull request and, for an unrelated one, reruns the
-failed jobs once. It files no issue and comments on no issue; analysing, clustering and fixing CI failures across
-pull requests is not pr-maintain's (a separate graph will own it).
+test, a lost runner, a registry timeout, a dependency that could not be downloaded. On 2026-12-29 `CheckDeadLinks`
+failed on four pull requests of apache/skywalking-banyandb at once because npm could not fetch `get-uri@8.0.4` while
+installing the link checker; the maintainer reran all four by hand. `ci.triage` (off by default, its own `enabled` and
+`dryRun`) classifies a failed check of the head as **related** or **unrelated** to the pull request and, for an unrelated
+one, reruns the failed jobs once. It files no issue and comments on no issue; analysing, clustering and fixing CI failures
+across pull requests is not pr-maintain's (the separate ci-failure-scan graph owns it).
 
 ### 18.1 Classify (deterministic evidence first)
 
-Reads, all existing or bounded: the head's workflow runs and check runs (`list-workflow-runs`, `list-check-runs`), the
-failed jobs of a failed run (new read `list-run-jobs`), the failing job's log **tail** (new read `get-job-log`, at
-most 16 KB from the end, never the whole log, scrubbed of token-shaped strings), the pull request's files
-(`list-pull-files`) and the base branch's recent runs of the same workflow (`list-workflow-runs` on the base head).
+The new node **Triage** sits in front of Route's red path (edges `describe → triage`, `approve → triage`, `triage → route`;
+terminal). With `ci.triage.enabled`, a code change that Describe or Approve has prepared goes to Triage instead of straight to Route;
+Triage ends the run (`ci-rerun`, `ci-triage-dry-run`, waiting, superseded) or hands over to Route, whose behaviour is unchanged. Triage
+judges only a pull request that is open at the head Describe judged, has no stage label, and whose head's check suites or
+statuses are red; anything else goes to Route untouched. It reads, in order, each read recorded:
 
-| Evidence | Verdict |
-| --- | --- |
-| Infrastructure signature in the failed job's log tail or a step that never started (runner lost, `context deadline exceeded` or a timeout in setup, registry or network error, `docker pull` failure) | unrelated |
-| The same workflow and job failed on the base branch's latest run | unrelated (known flaky or broken base) |
-| The failing test or package is named in the log and no file of the pull request is in or imported by it | unrelated |
-| The failing file, package or test is touched by the pull request | related |
-| Anything else, including an unreadable log or a partial list | **related** (the author sees it) |
+- the pull request, the head's check suites and statuses, and the head's workflow runs (`list-workflow-runs` by `headSha`): a run still
+  going ends `triage-waiting` (the loop lists the head again when a check suite changes, §18.4); a `startup_failure`, no failed run
+  (red from a commit status), more than 4 failed runs or more than 6 failed jobs are not the shape of one unstable job: Route;
+- the pull request's comments (the rerun markers, §18.2);
+- the failed jobs of each failed run (`list-jobs`) and each failed job's log (`get-job-log`, `maxBytes` 16 KB: the whole log when it fits,
+  else its head, the windows around error lines and its tail, scrubbed of secrets by the executor);
+- the pull request's files with their patches (`list-pull-files`);
+- only when a failing test needs it, the base branch's newest failed run of the same workflow in the last 7 days (`list-workflow-runs` with
+  `branch`, `workflow` and `conclusion`), that run's job of the same name and its log tail.
 
-A model is not used: ambiguity is resolved to *related*, the conservative side. The verdict, its evidence and the
-**fingerprint** (check name, failing test or step name, the first error line normalised: digits, hashes, paths and
-timestamps removed; hashed to 12 hex) are recorded in the run's report.
+The verdict of one failed job is `classifyJob`'s: a pure function (no model, no clock, no I/O) over the job, its step list, its log,
+the files and the base evidence. **The signature table** (`SIGNATURES` in `triage-classify.ts`, tried in this order; the first row that
+decides wins; every row has fixture tests from scrubbed log tails in `test/triage-classify.test.ts`):
+
+| # | Row | Evidence | Verdict |
+| --- | --- | --- | --- |
+| 1 | `link-real` | A link checker's report (lychee, markdown-link-check) holds a 404/410 or any permanent error, or a reported URL that a line the pull request adds contains, or the pull request's patch cannot be read whole (files incomplete or a patch omitted) | related |
+| 2 | `link-transient` | Every reported broken link is a timeout, a connection or DNS error, a 429 or a 5xx, none is in an added line, and the log holds no failure in the job's own work | unrelated |
+| 3 | `base-failure` | The job's own work failed in a named test, and the same test failed in the base branch's newest failed run of the same workflow (the failing tests of that job's log), and the job's own work failed in nothing but tests (a compile or lint error beside it is the change's) | unrelated |
+| 4 | `touched-failure` | The failing file, package or test is one the pull request touches (a changed file is it or sits in its directory), or a changed line names the test | related |
+| 5 | `untouched-package` | A named failing file or package, nothing the pull request changes in or beside it, and none of its files a dependency manifest, build or CI file (`go.mod`, `package.json`, a lockfile, `Makefile`, `Dockerfile*`, `.github/`, `scripts/`) that can break every package, nor a source file at the repository root (it may be the failing package) | unrelated |
+| 6 | `registry-pull` | Docker context in the log (`docker pull`, `Pulling from`, `buildx`, `failed to solve`, a registry host) and a pull failure: `toomanyrequests`, the pull rate limit, `TLS handshake timeout`, `net/http: request canceled`, `i/o timeout`, `connection reset by peer`, `unexpected EOF`, a registry 5xx, a failed anonymous token | unrelated |
+| 7 | `dependency-download` | A network failure (npm/yarn/pnpm `ETIMEDOUT`, `ECONNRESET`, `EAI_AGAIN`, `ENOTFOUND`, `fetch failed`, `request to https://registry... failed`, `npm ERR! network`, `Could not fetch`; `go mod download`/proxy timeouts; pip and apt fetch failures; `curl: (28)`; a failed `git` fetch or action download) **in a setup or install step** (the failed step's name: install, setup, download, dependenc, restore, cache, checkout, npm ci, pip, apt, go mod, pull, ...) | unrelated |
+| 8 | `runner-lost` | `The runner has received a shutdown signal`, `lost communication with the server`, the hosted runner's error | unrelated |
+| 9 | `setup-timeout` | The job `timed_out` while a setup or install step ran | unrelated |
+| 10 | `never-started` | The job failed and no step of it started | unrelated |
+| 11 | `ambiguous` | Anything else: no row matched, an unreadable or expired or empty log, an unreadable or partial file list | **related** |
+
+Two rules sit above the rows. **An environment signature never overrides a real failure in the job's own work**: when the log holds an
+assertion, a failing test, a compile error, a lint error or a panic, rows 6 to 10 are skipped (rows 1 and 2 judge a link checker's
+own report, rows 3 to 5 the test failure), so a network line beside a compile error cannot excuse it. **Ambiguity is related**, the
+conservative side where the author sees it. Row 3 outranks row 4: a test that also fails on the base without the change is not the
+change's, even in a package the pull request touches. Not built: the flaky-test row's second source ("passed in an earlier attempt of
+the same workflow on this head"), since after a rerun the same-fingerprint rule of §18.2 already decides, and "imported by" in the
+untouched-package row (a failing package a changed file only imports is treated as touched only if it shares a directory with it, so
+a wrongly unrelated verdict costs one rerun and the red path follows if it fails again).
+
+A pull request is **unrelated only when every failed job is**; one related job makes it related. The **fingerprint** is 12 hex over the
+workflow, job, failing step, first failing test and the first error line normalised (timestamps, URLs, paths, hashes and digits removed), per
+job, and over the sorted job fingerprints for the pull request. The verdict, its per-job reasons and the fingerprint are in the run's
+report.
 
 ### 18.2 Act
 
-- **Unrelated, first time for this head and fingerprint**: rerun the failed jobs only
-  (`graphloom.github/rerun-failed-jobs`, `POST /actions/runs/{id}/rerun-failed-jobs`, bound to the head the run was
-  judged on, idempotent per head and fingerprint) and post one comment, marker
-  `<!-- graphloom-ci-rerun: <head12> <fingerprint> -->`: "check X failed, looks unrelated (reason), re-ran it". The
-  pull request waits (the next tick reads the new attempt).
-- **The rerun failed with the same fingerprint**: treated as real: `gl:awaiting-author` and one comment (§15's red
-  path), no second rerun. A different fingerprint is a new failure: classified again, still at most one rerun per
-  head and fingerprint.
-- **Daily cap** (`ci.triage.maxRerunsPerDay`, default 5, counted over the loop's runs of the day from the marker comments
-  and the loop's own subject keys): past it the pull request takes §15's red path and the hub digest lists it.
-- **Dry run** classifies, writes nothing and reports `ci-triage-dry-run` with the verdict and evidence.
+- **Unrelated, first time for this head and fingerprint**: rerun the failed jobs of each failed run
+  (`graphloom.github/rerun-failed-jobs`, `POST /actions/runs/{id}/rerun-failed-jobs`, bound to the head and the attempt judged;
+  idempotent: a run past that attempt is `reconciled`, a run of another head `superseded`, neither written) and post **one** comment
+  with the marker `<!-- graphloom-ci-rerun: <head12> <fingerprint> -->` naming the check, the reason and that a second failure is real.
+  The pull request waits (no stage label is written; the next tick reads the new attempt). The rerun comes first, the marker after it.
+- **The rerun failed with the same fingerprint** (this head's marker names it): treated as real: Route's red path (§15:
+  `gl:awaiting-author` and one hold comment), no second rerun. A different fingerprint is a new failure: classified again, still at most
+  one rerun per head and fingerprint. The rerun went green: the next tick routes it as any green pull request.
+- **Daily cap** `ci.triage.maxRerunsPerDay` (default 5): see §18.5. Past it the pull request takes Route's red path and the reason says so.
+- **Dry run** classifies, writes nothing and ends `ci-triage-dry-run` with the verdict and evidence when the failure is unrelated and a rerun
+  would follow; a related failure goes on to Route's red path as it would live (Route's own `route.dryRun` governs that write).
 
 ### 18.3 Surface
 
-Profile: `ci.triage {enabled: false, dryRun: false, maxRerunsPerDay: 5}`; requires `holds: "label"`. The write uses the
-runner config's `github.writeTokenEnv` (the same grant as `approve-workflow-run`; the token needs Actions: write);
-no new token. The plugin never sees a token. Outcomes: `ci-rerun`, `ci-triage-dry-run`, and the existing red-CI path.
-Needs the maintainer: the rerun stays red with the same fingerprint, the daily cap is reached, or GitHub refuses the
-rerun. Tests when built: classifier fixtures (related, base failure, infrastructure signature, ambiguous), log excerpt
-bound and scrub, fingerprint stability, rerun-once, daily cap, dry run writes nothing, a rehearsal with a stubbed failed run.
+Profile: `ci.triage {enabled: false, dryRun: false, maxRerunsPerDay: 5}` (`maxRerunsPerDay` a whole number from 1 to 50); `describe` refuses
+bad values, and `enabled: true` needs `holds: "label"` and `route.enabled`. The write uses the runner config's `github.writeTokenEnv` (the same
+grant as `approve-workflow-run`; the token needs Actions: write); no new token. The plugin never sees a token. Outcomes: `ci-rerun`,
+`ci-triage-dry-run`, the waiting outcome `route-waiting` (workflow runs still going), `superseded`, and the existing red-CI path.
+**Needs the maintainer**: GitHub refuses the rerun (a stop, `needs: authority`, naming Actions: write), the runner grants no write
+(a stop naming `github.writeTokenEnv`), or an outcome stays unknown after a dropped connection (a retryable stop: the executor reads the
+run first, so a rerun that went through is not made twice); and, through Route, the rerun stays red with the same fingerprint or the cap is reached.
+
+### 18.4 The loop
+
+The listing already lists a prepared pull request whose CI settled red under `…@<head12>-route-red[-live]` (§15.4). With `ci.triage.enabled` that
+subject also names when the head's check suites last changed (`…-route-red-triage-<base36 seconds>[-dry]`, the newest of the listing's new
+`updatedAt` of each check suite), so the same head is listed again once a rerun settles or a workflow that was still going finishes, and the run then finds the marker (the same fingerprint:
+red path) or a green CI (routed). Off, the subject is unchanged. A dry run is its own subject.
+
+### 18.5 The cap: per pull request, counted from its own marker comments (decided)
+
+One outage that hits four pull requests could count once (per fingerprint, across them) or four times (per pull request). **Per pull request**
+is built: `maxRerunsPerDay` is the most reruns one pull request gets in the 24 hours before its failure, counted from the marker comments on
+that pull request (their times against the failed run's update time, so the run needs no clock). Reasons: the plugin keeps no repository-wide
+state (the state of a pull request is read from GitHub, §17.1), and a once-per-fingerprint count would need a cross-pull-request read in every
+run and would let one wrong fingerprint match suppress a real failure's rerun elsewhere; per pull request an outage that hits four pull
+requests spends one rerun of each of four independent budgets, so an outage never exhausts anything, while the repository-wide load stays bounded
+by one rerun per head and fingerprint. The cost is that a repository has no hard daily ceiling across pull requests; the loop's concurrency limit
+is the bound, and a ceiling across pull requests is a later addition if one is needed.
+
+### 18.6 Verification
+
+`test/triage-classify.test.ts`: a fixture per row, related and unrelated (the `get-uri@8.0.4` CheckDeadLinks install failure, Docker
+`toomanyrequests` and `TLS handshake timeout`, a transient link timeout and 503 on a URL the pull request does not add, a 404 on a URL it adds,
+an assertion in a touched package, a flaky test that also failed on the base, an ambiguous and an unreadable log), the own-work guard (an
+assertion, a compile error and a lint error each beside a network line), fingerprint stability. `test/triage.test.ts`: the reads in order,
+the log bound, rerun once and the marker, one rerun per failed run with its attempt, dry run, the same fingerprint again, a different fingerprint,
+another head's marker, the cap, the base read, a refusal, ambiguous and superseded. `test/loop.test.ts` and `test/profile.test.ts`: the subject keys and the
+profile. `apps/graphloom/test/pr-maintain-contributor.test.ts`: against the fake GitHub, a stubbed failed run reran once and then green (routed), the same
+fingerprint failing again (the red path, no second rerun), triage off (unchanged: no job or log read), a related failure, a dry run, no write grant and a
+refused rerun. The executor: `executors/github/src/workflows.test.ts`.
