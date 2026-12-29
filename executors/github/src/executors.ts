@@ -11,11 +11,23 @@ import {
   GitHubRateLimitError,
   githubGraphql,
   githubRequest,
+  githubStreamLines,
   isAmbiguous,
   type GitHubClientOptions,
   type RateLimitSnapshot,
 } from "./client.js";
 import { closingReferences } from "./closing.js";
+import {
+  DEFAULT_AFTER_LINES,
+  DEFAULT_BEFORE_LINES,
+  DEFAULT_ERROR_WINDOWS,
+  DEFAULT_LOG_BYTES,
+  LogCollector,
+  MAX_CONTEXT_LINES,
+  MAX_ERROR_WINDOWS,
+  MAX_LOG_BYTES,
+  MAX_SCAN_BYTES,
+} from "./job-log.js";
 import { GITHUB_CREDENTIAL } from "./package.js";
 
 export const GITHUB_EXECUTOR_VERSION = "1";
@@ -1841,7 +1853,20 @@ const DEFAULT_RUNS_POLL_MS = 5_000;
 const SETTLE_MS = 3_000;
 
 interface WorkflowRunsInput extends RepoInput {
-  headSha: string;
+  /** The head commit whose runs are listed; the one filter `waitMs` needs. */
+  headSha?: string;
+  /** Only runs created at or after this time (ISO 8601, UTC). */
+  createdFrom?: string;
+  /** Only runs created before this time (exclusive). GitHub's own filter is inclusive here; the read drops the boundary. */
+  createdBefore?: string;
+  /** `queued`, `in_progress`, `completed` or any other value GitHub's `status` filter takes. */
+  status?: string;
+  /** Only runs that ended with this conclusion (`failure`, `timed_out`, `startup_failure`, ...); GitHub filters it through `status`, so it is compared again here. */
+  conclusion?: string;
+  event?: string;
+  branch?: string;
+  /** One workflow: its id, its file name or its `.github/workflows/<file>` path. */
+  workflow?: string;
   /** Wait up to this long (at most 120 s, and three quarters of the job's timeout) for the head's first run to appear. */
   waitMs?: number;
   /** The pause between two reads while waiting (default 5 s). */
@@ -1865,6 +1890,11 @@ interface RawWorkflowRun {
   html_url?: string;
   head_repository?: { full_name?: string } | null;
   created_at?: string;
+  updated_at?: string;
+  run_started_at?: string;
+  actor?: { login?: string } | null;
+  triggering_actor?: { login?: string } | null;
+  pull_requests?: { number?: number }[] | null;
 }
 
 const workflowRunItem = (r: RawWorkflowRun) => ({
@@ -1880,6 +1910,10 @@ const workflowRunItem = (r: RawWorkflowRun) => ({
   workflowId: r.workflow_id ?? null,
   headRepository: r.head_repository?.full_name ?? null,
   createdAt: r.created_at ?? null,
+  updatedAt: r.updated_at ?? null,
+  runStartedAt: r.run_started_at ?? null,
+  actor: r.actor?.login ?? null,
+  pullNumbers: (r.pull_requests ?? []).flatMap((p) => (typeof p.number === "number" ? [p.number] : [])).slice(0, 10),
   url: r.html_url ?? null,
 });
 
@@ -1887,9 +1921,57 @@ const workflowRunItem = (r: RawWorkflowRun) => ({
 const awaitsApproval = (r: { status?: string | null; conclusion?: string | null }): boolean =>
   r.conclusion === "action_required" || r.status === "action_required";
 
+const WORKFLOW_FILE = /^(?:\.github\/workflows\/)?[A-Za-z0-9_.-]{1,100}\.ya?ml$/;
+const WORKFLOW_ID = /^[1-9][0-9]{0,15}$/;
+const RUN_WORD = /^[a-z_]{1,40}$/;
+const HEAD_SHA = /^[0-9a-f]{40}$/;
+
+/** The path segment of one workflow: its id, or its file name (GitHub takes the name, not the directory). */
+const workflowSegment = (workflow: string): string => encodeURIComponent(workflow.replace(/^\.github\/workflows\//, ""));
+
+function workflowRunsProblem(v: unknown): string | undefined {
+  if (!isRepoInput(v)) return "owner and repo are required";
+  const f = (k: string): unknown => field(v, k);
+  const word = (k: string): boolean => f(k) === undefined || (typeof f(k) === "string" && RUN_WORD.test(f(k) as string));
+  const stamp = (k: string): boolean => f(k) === undefined || (typeof f(k) === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(f(k) as string) && isTimestamp(f(k)));
+  if (f("headSha") !== undefined && !(typeof f("headSha") === "string" && HEAD_SHA.test(f("headSha") as string))) return "headSha must be a 40-character lower-case hex commit";
+  if (!stamp("createdFrom") || !stamp("createdBefore")) return "createdFrom and createdBefore must be UTC ISO 8601 times such as 2026-12-28T14:00:00Z";
+  if (f("createdFrom") !== undefined && f("createdBefore") !== undefined && Date.parse(f("createdFrom") as string) >= Date.parse(f("createdBefore") as string)) return "createdFrom must be before createdBefore";
+  if (!word("status") || !word("conclusion") || !word("event")) return "status, conclusion and event are lower-case words such as completed, failure, schedule";
+  if (f("status") !== undefined && f("conclusion") !== undefined && f("status") !== "completed") return "conclusion is a completed run's: give it alone or with status completed";
+  if (f("branch") !== undefined && !(typeof f("branch") === "string" && REF.test(f("branch") as string))) return "branch must be a branch name";
+  if (f("workflow") !== undefined && !(typeof f("workflow") === "string" && (WORKFLOW_FILE.test(f("workflow") as string) || WORKFLOW_ID.test(f("workflow") as string)))) return "workflow must be a workflow id or a .yml/.yaml file name or path";
+  if (f("headSha") === undefined && f("createdFrom") === undefined && f("createdBefore") === undefined) return "give headSha or a created window: an unbounded listing of a repository's runs is refused";
+  if (f("waitMs") !== undefined && f("headSha") === undefined) return "waitMs waits for a head's first run, so it needs headSha";
+  if (!isPageInput(v) || !isWaitInput(v)) return "perPage, maxPages, cursor, waitMs or pollMs is out of range";
+  return undefined;
+}
+
+const WORKFLOW_RUNS_SCHEMA = {
+  type: "object",
+  required: ["owner", "repo"],
+  properties: {
+    ...REPO_PROPERTIES,
+    headSha: { type: "string", pattern: "^[0-9a-f]{40}$", description: "The head commit whose workflow runs are listed." },
+    createdFrom: { type: "string", description: "Only runs created at or after this UTC time (2026-12-28T14:00:00Z)." },
+    createdBefore: { type: "string", description: "Only runs created before this UTC time." },
+    status: { type: "string", pattern: "^[a-z_]{1,40}$", description: "completed, in_progress, queued, ... (GitHub's status filter)." },
+    conclusion: { type: "string", pattern: "^[a-z_]{1,40}$", description: "Only runs that concluded so (failure, timed_out, startup_failure, ...); implies completed." },
+    event: { type: "string", pattern: "^[a-z_]{1,40}$", description: "push, pull_request, schedule, workflow_dispatch, ..." },
+    branch: { type: "string", description: "The run's head branch." },
+    workflow: { type: "string", description: "One workflow: its id, its file name or its .github/workflows/<file> path." },
+    waitMs: { type: "integer", minimum: 1, maximum: MAX_RUNS_WAIT_MS, description: "When the head has no run yet (GitHub creates them a little after a push), read again until one appears or this long has passed (clamped to three quarters of the job's timeout); a head with none then answers an empty, complete list." },
+    pollMs: { type: "integer", minimum: 1, maximum: MAX_RUNS_POLL_MS, description: "The pause between two reads while waiting (default 5000)." },
+    ...PAGE_PROPERTIES,
+  },
+};
+
 /**
- * The workflow runs of one head commit (`GET /repos/{o}/{r}/actions/runs?head_sha=`), each with its event, status,
- * conclusion (`action_required`: waiting for a maintainer's approval), workflow file path, head commit and attempt.
+ * The workflow runs of one head commit or of one created window (`GET /repos/{o}/{r}/actions/runs`, or one workflow's
+ * `.../actions/workflows/{w}/runs`), each with its event, status, conclusion (`action_required`: waiting for a maintainer's
+ * approval), workflow file path, head commit, attempt and times. 0.17.0 filters by `createdFrom` and `createdBefore`
+ * (GitHub's `created` is inclusive of both ends; the read drops a run created exactly at `createdBefore`), `status`,
+ * `conclusion`, `event`, `branch` and `workflow`, so a scan reads one window of failures (docs/design-ci-failure-graph.md §5.3).
  * Paged; the page says whether the list is complete, so a caller that must see every run can refuse a partial one.
  */
 export const listWorkflowRuns = defineExecutor<WorkflowRunsInput, JobOutput>({
@@ -1897,26 +1979,42 @@ export const listWorkflowRuns = defineExecutor<WorkflowRunsInput, JobOutput>({
   version: GITHUB_EXECUTOR_VERSION,
   effect: "read",
   capabilities: ["network:github"],
-  ...readShape(
-    ["headSha"],
-    {
-      headSha: { type: "string", pattern: "^[0-9a-f]{40}$", description: "The head commit whose workflow runs are listed." },
-      waitMs: { type: "integer", minimum: 1, maximum: MAX_RUNS_WAIT_MS, description: "When the head has no run yet (GitHub creates them a little after a push), read again until one appears or this long has passed (clamped to three quarters of the job's timeout); a head with none then answers an empty, complete list." },
-      pollMs: { type: "integer", minimum: 1, maximum: MAX_RUNS_POLL_MS, description: "The pause between two reads while waiting (default 5000)." },
-      ...PAGE_PROPERTIES,
-    },
-    { headSha: "0123456789abcdef0123456789abcdef01234567", perPage: SNAPSHOT_PER_PAGE, maxPages: MAX_PAGES_PER_CALL },
-  ),
-  inputSchema: (v): v is WorkflowRunsInput => isRepoInput(v) && typeof field(v, "headSha") === "string" && /^[0-9a-f]{40}$/.test(field(v, "headSha") as string) && isPageInput(v) && isWaitInput(v),
+  inputShape: {
+    schema: WORKFLOW_RUNS_SCHEMA,
+    example: { ...EXAMPLE_REPO, createdFrom: "2026-12-28T14:00:00Z", createdBefore: "2026-12-28T15:00:00Z", conclusion: "failure", perPage: SNAPSHOT_PER_PAGE, maxPages: MAX_PAGES_PER_CALL },
+  },
+  inputProblem: (v) => jsonSchemaProblem(WORKFLOW_RUNS_SCHEMA, v) ?? workflowRunsProblem(v),
+  inputSchema: (v): v is WorkflowRunsInput => workflowRunsProblem(v) === undefined,
   async execute(input, ctx) {
-    const query = { owner: input.owner, repo: input.repo, headSha: input.headSha, perPage: input.perPage ?? SNAPSHOT_PER_PAGE };
+    const query = {
+      owner: input.owner,
+      repo: input.repo,
+      perPage: input.perPage ?? SNAPSHOT_PER_PAGE,
+      ...(input.headSha !== undefined ? { headSha: input.headSha } : {}),
+      ...(input.createdFrom !== undefined ? { createdFrom: input.createdFrom } : {}),
+      ...(input.createdBefore !== undefined ? { createdBefore: input.createdBefore } : {}),
+      ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(input.conclusion !== undefined ? { conclusion: input.conclusion } : {}),
+      ...(input.event !== undefined ? { event: input.event } : {}),
+      ...(input.branch !== undefined ? { branch: input.branch } : {}),
+      ...(input.workflow !== undefined ? { workflow: input.workflow } : {}),
+    };
     return runRead(ctx, "list-workflow-runs", query, async (client) => {
-      const params = new URLSearchParams({ head_sha: input.headSha, per_page: String(query.perPage) });
+      const params = new URLSearchParams({ per_page: String(query.perPage) });
+      if (input.headSha !== undefined) params.set("head_sha", input.headSha);
+      if (input.createdFrom !== undefined && input.createdBefore !== undefined) params.set("created", `${input.createdFrom}..${input.createdBefore}`);
+      else if (input.createdFrom !== undefined) params.set("created", `>=${input.createdFrom}`);
+      else if (input.createdBefore !== undefined) params.set("created", `<${input.createdBefore}`);
+      const statusFilter = input.conclusion ?? input.status;
+      if (statusFilter !== undefined) params.set("status", statusFilter);
+      if (input.event !== undefined) params.set("event", input.event);
+      if (input.branch !== undefined) params.set("branch", input.branch);
+      const listPath = input.workflow !== undefined ? `/repos/${repoPath(input)}/actions/workflows/${workflowSegment(input.workflow)}/runs` : `/repos/${repoPath(input)}/actions/runs`;
       const list = async () => {
         let totalCount: number | null = null;
         const pages = await fetchPages<RawWorkflowRun, { total_count?: number; workflow_runs?: RawWorkflowRun[] }>(
           client,
-          `/repos/${repoPath(input)}/actions/runs`,
+          listPath,
           params,
           { ...input, perPage: query.perPage },
           (data) => {
@@ -1952,11 +2050,197 @@ export const listWorkflowRuns = defineExecutor<WorkflowRunsInput, JobOutput>({
         }
       }
       const { pages, totalCount } = read;
-      const items = pages.items.map(workflowRunItem);
+      // GitHub's `created` range includes its end, and `status` is the one filter for a conclusion: both are checked again here.
+      const before = input.createdBefore !== undefined ? Date.parse(input.createdBefore) : undefined;
+      const kept = pages.items.filter(
+        (r) => (before === undefined || r.created_at === undefined || Date.parse(r.created_at) < before) && (input.conclusion === undefined || r.conclusion === input.conclusion),
+      );
+      const items = kept.map(workflowRunItem);
       const waiting = items.filter(awaitsApproval).length;
       return {
-        summary: `listed ${items.length} workflow runs of ${input.headSha.slice(0, 12)}, ${waiting} awaiting approval; ${describeComplete(pages.page)}${input.waitMs !== undefined ? ` (${reads} read${reads === 1 ? "" : "s"}, waiting up to ${Math.round(input.waitMs / 1000)} s for the first run)` : ""}`,
-        github: { items, totalCount, page: pages.page, rateLimit: pages.rateLimit, ...(input.waitMs !== undefined ? { waited: { reads, appeared: items.length > 0 } } : {}) },
+        summary: `listed ${items.length} workflow runs${input.headSha !== undefined ? ` of ${input.headSha.slice(0, 12)}` : ""}, ${waiting} awaiting approval; ${describeComplete(pages.page)}${input.waitMs !== undefined ? ` (${reads} read${reads === 1 ? "" : "s"}, waiting up to ${Math.round(input.waitMs / 1000)} s for the first run)` : ""}`,
+        github: { items, totalCount, ...(kept.length !== pages.items.length ? { filteredOut: pages.items.length - kept.length } : {}), page: pages.page, rateLimit: pages.rateLimit, ...(input.waitMs !== undefined ? { waited: { reads, appeared: items.length > 0 } } : {}) },
+      };
+    });
+  },
+});
+
+interface JobsInput extends RepoInput {
+  runId: number;
+  /** One attempt of the run; the run's latest attempts' jobs when absent. */
+  attempt?: number;
+  perPage?: number;
+  cursor?: string;
+  maxPages?: number;
+}
+
+interface RawJob {
+  id: number;
+  run_id?: number;
+  run_attempt?: number;
+  name?: string;
+  status?: string | null;
+  conclusion?: string | null;
+  head_sha?: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  runner_name?: string | null;
+  html_url?: string | null;
+  steps?: { name?: string; number?: number; status?: string | null; conclusion?: string | null; started_at?: string | null; completed_at?: string | null }[];
+}
+
+/** The most steps one job reports; a job that has more says `stepsTruncated`. */
+const MAX_STEPS_PER_JOB = 100;
+
+const jobItem = (j: RawJob) => {
+  const steps = j.steps ?? [];
+  return {
+    id: j.id,
+    runId: j.run_id ?? null,
+    runAttempt: j.run_attempt ?? null,
+    name: j.name ?? null,
+    status: j.status ?? null,
+    conclusion: j.conclusion ?? null,
+    headSha: j.head_sha ?? null,
+    startedAt: j.started_at ?? null,
+    completedAt: j.completed_at ?? null,
+    runnerName: j.runner_name ?? null,
+    url: j.html_url ?? null,
+    steps: steps.slice(0, MAX_STEPS_PER_JOB).map((st) => ({
+      number: st.number ?? null,
+      name: st.name ?? null,
+      status: st.status ?? null,
+      conclusion: st.conclusion ?? null,
+      startedAt: st.started_at ?? null,
+      completedAt: st.completed_at ?? null,
+    })),
+    stepsTruncated: steps.length > MAX_STEPS_PER_JOB,
+  };
+};
+
+/**
+ * The jobs of a workflow run (`GET /repos/{o}/{r}/actions/runs/{id}/jobs`, or `.../attempts/{n}/jobs` for one attempt), each
+ * with its conclusion, start and completion time, runner and steps (the failed step is the first with a `failure` conclusion).
+ * `completedAt` is what puts a failed job into a scan's window. Paged, with `complete` and GitHub's `totalCount`.
+ */
+export const listJobs = defineExecutor<JobsInput, JobOutput>({
+  id: "graphloom.github/list-jobs",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    ["runId"],
+    {
+      runId: { type: "integer", minimum: 1, description: "The workflow run whose jobs are listed." },
+      attempt: { type: "integer", minimum: 1, maximum: 1000, description: "One attempt of the run; the latest attempt's jobs when absent." },
+      ...PAGE_PROPERTIES,
+    },
+    { runId: 1234567890, perPage: SNAPSHOT_PER_PAGE, maxPages: MAX_PAGES_PER_CALL },
+  ),
+  inputSchema: (v): v is JobsInput => isRepoInput(v) && isPositiveInt(field(v, "runId")) && (field(v, "attempt") === undefined || (isPositiveInt(field(v, "attempt")) && (field(v, "attempt") as number) <= 1000)) && isPageInput(v),
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, runId: input.runId, perPage: input.perPage ?? SNAPSHOT_PER_PAGE, ...(input.attempt !== undefined ? { attempt: input.attempt } : {}) };
+    return runRead(ctx, "list-jobs", query, async (client) => {
+      const params = new URLSearchParams({ per_page: String(query.perPage) });
+      if (input.attempt === undefined) params.set("filter", "latest");
+      let totalCount: number | null = null;
+      const pages = await fetchPages<RawJob, { total_count?: number; jobs?: RawJob[] }>(
+        client,
+        `/repos/${repoPath(input)}/actions/runs/${input.runId}/${input.attempt !== undefined ? `attempts/${input.attempt}/` : ""}jobs`,
+        params,
+        { ...input, perPage: query.perPage },
+        (data) => {
+          totalCount = data.total_count ?? totalCount;
+          return data.jobs ?? [];
+        },
+      );
+      const items = pages.items.map(jobItem);
+      const failed = items.filter((j) => j.conclusion === "failure" || j.conclusion === "timed_out").length;
+      return {
+        summary: `listed ${items.length} jobs of run ${input.runId}${input.attempt !== undefined ? ` attempt ${input.attempt}` : ""}, ${failed} failed; ${describeComplete(pages.page)}`,
+        github: { items, totalCount, page: pages.page, rateLimit: pages.rateLimit },
+      };
+    });
+  },
+});
+
+interface JobLogInput extends RepoInput {
+  jobId: number;
+  /** The most bytes of log text returned (default 256 KiB, at most 1 MiB). */
+  maxBytes?: number;
+  /** Windows kept around error markers when the log is longer than `maxBytes` (default 5, at most 20). */
+  errorWindows?: number;
+  beforeLines?: number;
+  afterLines?: number;
+}
+
+const inRange = (v: unknown, max: number): boolean => v === undefined || (isPositiveInt(v) && v <= max);
+
+/**
+ * One job's log (`GET /repos/{o}/{r}/actions/jobs/{id}/logs`, which redirects to the stored log), **streamed and bounded
+ * here**: the whole log when it fits `maxBytes`, else its head, its tail and up to `errorWindows` windows around
+ * `##[error]`, `--- FAIL:`, `[FAIL]`, `panic:` and `level=fatal` lines, with `totalBytes`, `totalLines`, `truncated` and
+ * `scanTruncated` (the stream was stopped at 32 MiB). Secret shapes (tokens, credentials in URLs, authorization headers,
+ * private keys, environment dump lines) are scrubbed line by line before anything is kept. A log GitHub has deleted is a
+ * result (`expired: true`), not an error. Docs/design-ci-failure-graph.md §3.2 and §5.3. Reads only.
+ */
+export const getJobLog = defineExecutor<JobLogInput, JobOutput>({
+  id: "graphloom.github/get-job-log",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    ["jobId"],
+    {
+      jobId: { type: "integer", minimum: 1, description: "The job whose log is read." },
+      maxBytes: { type: "integer", minimum: 1024, maximum: MAX_LOG_BYTES, description: `The most bytes of log text returned (default ${DEFAULT_LOG_BYTES}).` },
+      errorWindows: { type: "integer", minimum: 1, maximum: MAX_ERROR_WINDOWS, description: `Windows kept around error lines (default ${DEFAULT_ERROR_WINDOWS}).` },
+      beforeLines: { type: "integer", minimum: 1, maximum: MAX_CONTEXT_LINES, description: `Lines kept before an error line (default ${DEFAULT_BEFORE_LINES}).` },
+      afterLines: { type: "integer", minimum: 1, maximum: MAX_CONTEXT_LINES, description: `Lines kept after an error line (default ${DEFAULT_AFTER_LINES}).` },
+    },
+    { jobId: 1234567890, maxBytes: DEFAULT_LOG_BYTES },
+  ),
+  inputSchema: (v): v is JobLogInput =>
+    isRepoInput(v) && isPositiveInt(field(v, "jobId")) && (field(v, "maxBytes") === undefined || (isPositiveInt(field(v, "maxBytes")) && (field(v, "maxBytes") as number) >= 1024 && (field(v, "maxBytes") as number) <= MAX_LOG_BYTES)) &&
+    inRange(field(v, "errorWindows"), MAX_ERROR_WINDOWS) && inRange(field(v, "beforeLines"), MAX_CONTEXT_LINES) && inRange(field(v, "afterLines"), MAX_CONTEXT_LINES),
+  async execute(input, ctx) {
+    const limits = {
+      maxBytes: input.maxBytes ?? DEFAULT_LOG_BYTES,
+      errorWindows: input.errorWindows ?? DEFAULT_ERROR_WINDOWS,
+      beforeLines: input.beforeLines ?? DEFAULT_BEFORE_LINES,
+      afterLines: input.afterLines ?? DEFAULT_AFTER_LINES,
+    };
+    const query = { owner: input.owner, repo: input.repo, jobId: input.jobId, ...limits };
+    return runRead(ctx, "get-job-log", query, async (client) => {
+      const collector = new LogCollector(limits);
+      const streamed = await githubStreamLines(client, `/repos/${repoPath(input)}/actions/jobs/${input.jobId}/logs`, (line, cut) => collector.push(line, cut === true), MAX_SCAN_BYTES);
+      if (streamed.outcome === "expired") {
+        return {
+          summary: `the log of job ${input.jobId} has expired (GitHub deleted it)`,
+          github: { jobId: input.jobId, expired: true, truncated: false, scanTruncated: false, rateLimit: streamed.rateLimit },
+        };
+      }
+      const view = collector.finish();
+      const truncated = !view.whole || streamed.stopped || view.linesCut > 0;
+      return {
+        summary: `read the log of job ${input.jobId}: ${view.totalLines} lines, ${streamed.bytesRead} bytes${view.whole ? ", whole" : `, head, tail and ${view.windows.length} error window(s)`}${streamed.stopped ? `, stopped after ${MAX_SCAN_BYTES} bytes` : ""}`,
+        github: {
+          jobId: input.jobId,
+          expired: false,
+          truncated,
+          scanTruncated: streamed.stopped,
+          totalBytes: streamed.bytesRead,
+          totalLines: view.totalLines,
+          linesCut: view.linesCut,
+          whole: view.whole,
+          ...(view.text !== undefined ? { text: view.text } : {}),
+          head: view.head,
+          tail: view.tail,
+          windows: view.windows,
+          markers: view.markers,
+          markersWithoutWindow: view.markersWithoutWindow,
+          rateLimit: streamed.rateLimit,
+        },
       };
     });
   },
@@ -2663,6 +2947,8 @@ export const executors = [
   listCheckSuites,
   listCommitStatuses,
   listWorkflowRuns,
+  listJobs,
+  getJobLog,
   listCommits,
   listReviewDismissals,
   compareCommits,

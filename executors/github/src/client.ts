@@ -133,6 +133,105 @@ export async function githubRequest<T>(
   };
 }
 
+export interface StreamedLines {
+  /** `expired`: GitHub answered 410, the log was deleted after its retention. */
+  outcome: "ok" | "expired";
+  bytesRead: number;
+  /** The stream was stopped at `maxBytes` with more to come. */
+  stopped: boolean;
+  rateLimit: RateLimitSnapshot;
+}
+
+/**
+ * A GET whose body is read as lines and never held: `onLine` sees each line (without its newline), and reading stops at
+ * `maxBytes` (`stopped`). Redirects are followed (GitHub serves a job log from a signed storage URL; the fetch drops the
+ * authorization header on a cross-origin hop). A 410 is `expired`, a result, not an error.
+ */
+export async function githubStreamLines(
+  options: GitHubClientOptions,
+  pathAndQuery: string,
+  onLine: (line: string, cut?: boolean) => void,
+  maxBytes: number,
+): Promise<StreamedLines> {
+  const url = new URL(pathAndQuery.replace(/^\//, ""), withTrailingSlash(options.baseUrl));
+  const headers: Record<string, string> = {
+    accept: "application/vnd.github+json",
+    "x-github-api-version": "2022-11-28",
+    "user-agent": "graphloom-executor-github",
+  };
+  if (options.token) headers.authorization = `Bearer ${options.token}`;
+  let res: Response;
+  try {
+    res = await fetch(url, { method: "GET", headers, redirect: "follow", ...(options.signal !== undefined ? { signal: options.signal } : {}) });
+  } catch (err) {
+    throw new GitHubNetworkError(`GitHub GET ${url.pathname} failed without a response: ${errorMessage(err)}`);
+  }
+  const rateLimit = readRateLimit(res.headers);
+  if (isRateLimited(res.status, res.headers)) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new GitHubRateLimitError(`GitHub rate limited GET ${url.pathname}${describeRetry(rateLimit)}`, rateLimit);
+  }
+  if (res.status === 410) {
+    await res.body?.cancel().catch(() => undefined);
+    return { outcome: "expired", bytesRead: 0, stopped: false, rateLimit };
+  }
+  if (!res.ok) {
+    let text = "";
+    try {
+      text = (await res.text()).slice(0, 2_000);
+    } catch {
+      /* the status is the answer */
+    }
+    throw new GitHubHttpError(`GitHub GET ${url.pathname} returned ${res.status}: ${apiMessage(text)}`, res.status);
+  }
+  if (res.body === null) return { outcome: "ok", bytesRead: 0, stopped: false, rateLimit };
+  const decoder = new TextDecoder("utf-8");
+  const reader = res.body.getReader();
+  let pending = "";
+  // Set after a line was cut at the bound: the rest of that line is dropped, never passed on as a line of its own.
+  let discarding = false;
+  let bytesRead = 0;
+  let stopped = false;
+  try {
+    for (;;) {
+      let chunk: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        chunk = await reader.read();
+      } catch (err) {
+        throw new GitHubNetworkError(`GitHub GET ${url.pathname} response interrupted: ${errorMessage(err)}`);
+      }
+      if (chunk.done) break;
+      bytesRead += chunk.value.byteLength;
+      pending += decoder.decode(chunk.value, { stream: true });
+      let at = pending.indexOf("\n");
+      while (at >= 0) {
+        if (!discarding) onLine(pending.slice(0, at).replace(/\r$/, ""));
+        discarding = false;
+        pending = pending.slice(at + 1);
+        at = pending.indexOf("\n");
+      }
+      // A line that never ends is cut at a bound, so a binary blob cannot grow `pending` without limit.
+      if (discarding) pending = "";
+      else if (pending.length > 65_536) {
+        onLine(pending.slice(0, 65_536), true);
+        pending = "";
+        discarding = true;
+      }
+      if (bytesRead >= maxBytes) {
+        stopped = true;
+        break;
+      }
+    }
+    if (!stopped) {
+      pending += decoder.decode();
+      if (pending !== "" && !discarding) onLine(pending.replace(/\r$/, ""));
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return { outcome: "ok", bytesRead, stopped, rateLimit };
+}
+
 /**
  * One GraphQL query. GraphQL reports most failures as HTTP 200 with `errors`,
  * so they are mapped to the same errors the REST path throws: a rate limit

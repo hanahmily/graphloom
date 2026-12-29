@@ -221,11 +221,34 @@ export interface FakeWorkflowRun {
   runAttempt?: number;
   /** Creation time; "2026-09-01T00:00:00Z" when absent. */
   createdAt?: string;
+  updatedAt?: string;
+  /** The run's head branch; `main` when absent. */
+  branch?: string;
+  /** Login of the account the run is for; `octocat` when absent. */
+  actor?: string;
+  /** Pull requests the run belongs to. */
+  pullNumbers?: number[];
   /**
    * How `POST .../approve` answers: `approve` (the default) approves it; `forbidden` is a 403 with nothing applied;
    * `raced` is a 403 because somebody approved it just before (the run no longer waits).
    */
   approve?: "approve" | "forbidden" | "raced";
+}
+
+/** A job of a workflow run, as `GET .../actions/runs/:id/jobs` and `.../attempts/:n/jobs` answer it. */
+export interface FakeJob {
+  id: number;
+  runId: number;
+  /** 1 when absent. */
+  attempt?: number;
+  name: string;
+  /** `completed` when absent. */
+  status?: string;
+  conclusion?: string | null;
+  startedAt?: string;
+  completedAt?: string;
+  runnerName?: string;
+  steps?: { number: number; name: string; conclusion?: string | null }[];
 }
 
 export interface FakeRequest {
@@ -283,6 +306,10 @@ export interface FakeGitHub {
   branchCommits: FakeBranchCommit[];
   /** Workflow runs, served at `/actions/runs` (filtered by `head_sha`), `/actions/runs/:id` and `/actions/runs/:id/approve`. */
   workflowRuns: FakeWorkflowRun[];
+  /** Jobs, served at `/actions/runs/:id/jobs` (the latest attempt's, or every attempt's with `filter=all`) and `/actions/runs/:id/attempts/:n/jobs`. */
+  jobs: FakeJob[];
+  /** Job logs by job id, served at `/actions/jobs/:id/logs` through a 302 to the fake's own storage path; `"expired"` answers 410, a job with none 404. */
+  jobLogs: Map<number, string | "expired">;
   /** Called with each request before the fake answers it: a test moves the fake's state along with something the fake cannot see (a git push). */
   onRequest?: (request: FakeRequest) => void;
   /** The login of the token's account when it is not `FAKE_VIEWER`: `GET /user` names it and the reviews it submits are its own. A pull request it wrote still cannot be approved by it (`FAKE_VIEWER` is the author the fake refuses). */
@@ -319,10 +346,14 @@ export async function startFakeGitHub(
     repositories?: FakeRepository[];
     workflowRuns?: FakeWorkflowRun[];
     branchCommits?: FakeBranchCommit[];
+    jobs?: FakeJob[];
+    jobLogs?: Record<number, string | "expired">;
   } = {},
 ): Promise<FakeGitHub> {
   const branchCommits = [...(seed.branchCommits ?? [])];
   const workflowRuns = [...(seed.workflowRuns ?? [])];
+  const jobs = [...(seed.jobs ?? [])];
+  const jobLogs = new Map<number, string | "expired">(Object.entries(seed.jobLogs ?? {}).map(([k, v]) => [Number(k), v]));
   const pendingRuns: Array<{ head: string; runs: FakeWorkflowRun[]; reads: number; pull: FakePull }> = [];
   const repositories = [...(seed.repositories ?? [])];
   const issues = [...(seed.issues ?? [])];
@@ -580,6 +611,19 @@ export async function startFakeGitHub(
     }
 
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    if (parts[0] === "_storage" && parts[1] === "logs" && method === "GET") {
+      const log = jobLogs.get(Number(parts[2]));
+      // The log's storage answers with the raw text, in pieces, as a blob store streams it.
+      res.statusCode = log === undefined || log === "expired" ? 404 : 200;
+      res.setHeader("content-type", "text/plain");
+      const text = log === undefined || log === "expired" ? "" : log;
+      for (let i = 0; i < text.length; i += 65_536) {
+        if (i > 0) await new Promise((r) => setTimeout(r, 10));
+        res.write(text.slice(i, i + 65_536));
+      }
+      res.end();
+      return;
+    }
     if (parts[0] === "repos" && parts.length === 3 && method === "GET") {
       const full = `${parts[1]}/${parts[2]}`;
       const known = repositories.find((r) => r.fullName.toLowerCase() === full.toLowerCase());
@@ -865,19 +909,22 @@ export async function startFakeGitHub(
       paginate(res, url, matching.map((c) => ({ sha: c.sha, commit: { message: c.message ?? "change", committer: { date: c.date } } })));
       return;
     }
+    if (resource === "actions" && id === "jobs" && sub !== undefined && parts[6] === "logs" && method === "GET") {
+      const log = jobLogs.get(Number(sub));
+      if (log === undefined) return send(res, 404, { message: "Not Found" });
+      if (log === "expired") return send(res, 410, { message: "Logs have expired" });
+      res.statusCode = 302;
+      res.setHeader("location", `${baseUrl}/_storage/logs/${sub}`);
+      res.end();
+      return;
+    }
+    if (resource === "actions" && id === "workflows" && sub !== undefined && parts[6] === "runs" && method === "GET") {
+      const matching = workflowRuns.filter((r) => (r.path.endsWith(`/${sub}`) || String(r.id) === sub || sub === `wf-${r.name}`) && runMatches(r, url));
+      paginate(res, url, matching.map(rawRunOf(owner, repo)), (slice) => ({ total_count: matching.length, workflow_runs: slice }));
+      return;
+    }
     if (resource === "actions" && id === "runs") {
-      const rawRun = (r: FakeWorkflowRun) => ({
-        id: r.id,
-        name: r.name,
-        event: r.event ?? "pull_request",
-        status: r.status ?? "completed",
-        conclusion: r.conclusion === undefined ? "action_required" : r.conclusion,
-        path: r.path,
-        head_sha: r.headSha,
-        run_attempt: r.runAttempt ?? 1,
-        created_at: r.createdAt ?? "2026-09-01T00:00:00Z",
-        html_url: `https://github.com/${owner}/${repo}/actions/runs/${r.id}`,
-      });
+      const rawRun = rawRunOf(owner, repo);
       if (sub === undefined && method === "GET") {
         const head = url.searchParams.get("head_sha");
         for (const started of pendingRuns.filter((p) => p.head === head && p.runs.length > 0)) {
@@ -885,8 +932,20 @@ export async function startFakeGitHub(
           workflowRuns.push(...started.runs.splice(0));
           if (started.pull.updateRunsThenPush === true) started.pull.headSha = createHash("sha1").update(`pushed again ${started.head}`).digest("hex");
         }
-        const matching = workflowRuns.filter((r) => head === null || r.headSha === head);
+        const matching = workflowRuns.filter((r) => runMatches(r, url));
         paginate(res, url, matching.map(rawRun), (slice) => ({ total_count: matching.length, workflow_runs: slice }));
+        return;
+      }
+      if (sub !== undefined && parts[6] === "jobs" && method === "GET") {
+        const all = jobs.filter((j) => String(j.runId) === sub);
+        const latest = Math.max(1, ...all.map((j) => j.attempt ?? 1));
+        const matching = all.filter((j) => (url.searchParams.get("filter") === "all" ? true : (j.attempt ?? 1) === latest));
+        paginate(res, url, matching.map(rawJob(owner, repo)), (slice) => ({ total_count: matching.length, jobs: slice }));
+        return;
+      }
+      if (sub !== undefined && parts[6] === "attempts" && parts[8] === "jobs" && method === "GET") {
+        const matching = jobs.filter((j) => String(j.runId) === sub && String(j.attempt ?? 1) === parts[7]);
+        paginate(res, url, matching.map(rawJob(owner, repo)), (slice) => ({ total_count: matching.length, jobs: slice }));
         return;
       }
       const run = workflowRuns.find((r) => String(r.id) === sub);
@@ -960,6 +1019,8 @@ export async function startFakeGitHub(
     files,
     repositories,
     workflowRuns,
+    jobs,
+    jobLogs,
     branchCommits,
     rateLimitNext(count, resetInSeconds) {
       rateLimited = count;
@@ -987,6 +1048,69 @@ export async function startFakeGitHub(
       }),
   };
   return fake;
+}
+
+const FAKE_NOW = "2026-09-01T00:00:00Z";
+
+function rawRunOf(owner: string, repo: string): (r: FakeWorkflowRun) => Record<string, unknown> {
+  return (r) => ({
+    id: r.id,
+    name: r.name,
+    event: r.event ?? "pull_request",
+    status: r.status ?? "completed",
+    conclusion: r.conclusion === undefined ? "action_required" : r.conclusion,
+    path: r.path,
+    head_sha: r.headSha,
+    run_attempt: r.runAttempt ?? 1,
+    created_at: r.createdAt ?? FAKE_NOW,
+    updated_at: r.updatedAt ?? r.createdAt ?? FAKE_NOW,
+    head_branch: r.branch ?? "main",
+    actor: { login: r.actor ?? "octocat" },
+    pull_requests: (r.pullNumbers ?? []).map((number) => ({ number })),
+    html_url: `https://github.com/${owner}/${repo}/actions/runs/${r.id}`,
+  });
+}
+
+/** The filters of `GET .../actions/runs`: `head_sha`, `created` (`a..b`, `>=a`, `<b`; both ends inclusive for a range, as GitHub's), `status` (a status or a conclusion), `event` and `branch`. */
+function runMatches(r: FakeWorkflowRun, url: URL): boolean {
+  const head = url.searchParams.get("head_sha");
+  if (head !== null && r.headSha !== head) return false;
+  const created = url.searchParams.get("created");
+  if (created !== null) {
+    const at = Date.parse(r.createdAt ?? FAKE_NOW);
+    const range = /^(.+)\.\.(.+)$/.exec(created);
+    if (range !== null) {
+      if (at < Date.parse(range[1]!) || at > Date.parse(range[2]!)) return false;
+    } else if (created.startsWith(">=")) {
+      if (at < Date.parse(created.slice(2))) return false;
+    } else if (created.startsWith("<")) {
+      if (at >= Date.parse(created.slice(1))) return false;
+    }
+  }
+  const status = url.searchParams.get("status");
+  if (status !== null && (r.status ?? "completed") !== status && (r.conclusion === undefined ? "action_required" : r.conclusion) !== status) return false;
+  const event = url.searchParams.get("event");
+  if (event !== null && (r.event ?? "pull_request") !== event) return false;
+  const branch = url.searchParams.get("branch");
+  if (branch !== null && (r.branch ?? "main") !== branch) return false;
+  return true;
+}
+
+function rawJob(owner: string, repo: string): (j: FakeJob) => Record<string, unknown> {
+  return (j) => ({
+    id: j.id,
+    run_id: j.runId,
+    run_attempt: j.attempt ?? 1,
+    name: j.name,
+    status: j.status ?? "completed",
+    conclusion: j.conclusion === undefined ? "success" : j.conclusion,
+    head_sha: "1".repeat(40),
+    started_at: j.startedAt ?? FAKE_NOW,
+    completed_at: j.completedAt ?? FAKE_NOW,
+    runner_name: j.runnerName ?? "GitHub Actions 1",
+    html_url: `https://github.com/${owner}/${repo}/actions/runs/${j.runId}/job/${j.id}`,
+    steps: (j.steps ?? []).map((st) => ({ number: st.number, name: st.name, status: "completed", conclusion: st.conclusion ?? "success" })),
+  });
 }
 
 function paginate(res: ServerResponse, url: URL, items: unknown[], wrap: (slice: unknown[]) => unknown = (slice) => slice): void {

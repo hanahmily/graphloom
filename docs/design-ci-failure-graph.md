@@ -831,3 +831,4 @@ history line to this document.
 ## History
 
 - 2026-12-28: proposed.
+- 2026-12-29: phase 0 built (executor-github 0.17.0): `list-workflow-runs` window filters (`createdFrom`, `createdBefore`, `status`, `conclusion`, `event`, `branch`, `workflow`; `headSha` optional, an unbounded listing refused), `list-jobs` and `get-job-log` (streamed, bounded, scrubbed, `expired` a result), with `--offline` stand-ins ([executors](design-executors.md)). The maintainer approved phases 0 and 1 with decisions 1 to 14 as recommended.

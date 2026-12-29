@@ -178,7 +178,33 @@ described below, but not effects elsewhere on the machine.
   optional `waitMs` (at most 120 s, and three quarters of the job's timeout) with `pollMs`
   (default 5 s) waits for a head's first run, GitHub creating them a little after a push:
   it reads again until one shows, then once more, and a head with none answers an empty
-  complete list, `waited: { reads, appeared }`),
+  complete list, `waited: { reads, appeared }`;
+  0.17.0: `headSha` is optional and the read also filters one created window and kind of run
+  (docs/design-ci-failure-graph.md §5.3): `createdFrom` (inclusive) and `createdBefore`
+  (exclusive; GitHub's range includes its end, so the read drops a run created exactly then
+  and says `filteredOut`), `status`, `conclusion` (GitHub filters it through `status`, and
+  it is compared again), `event`, `branch` and `workflow` (an id, a file name or a
+  `.github/workflows/<file>` path, read through the workflow's own endpoint); a listing
+  with none of `headSha`, `createdFrom` and `createdBefore` is refused, and each item also
+  carries `updatedAt`, `runStartedAt`, the `actor`'s login and `pullNumbers` (the pull
+  requests GitHub links to the run, at most 10)),
+  `list-jobs` (0.17.0: a run's jobs, `GET /actions/runs/{id}/jobs?filter=latest` or one
+  `attempt`'s `.../attempts/{n}/jobs`, each with `conclusion`, `startedAt`, `completedAt`,
+  `runnerName`, `headSha` and its first 100 steps with their conclusions
+  (`stepsTruncated`); paged, with `complete` and `totalCount`),
+  `get-job-log` (0.17.0: one job's log, `GET /actions/jobs/{id}/logs`, which redirects to
+  the stored log; **streamed and bounded in the executor**, never held: the whole log
+  when it fits `maxBytes` (default 256 KiB, at most 1 MiB), else its head, its tail and
+  up to `errorWindows` (default 5, at most 20) windows of `beforeLines` and `afterLines`
+  around `##[error]`, `--- FAIL:`, `[FAIL]`, `panic:`, `FAIL\t` and `level=fatal` lines,
+  with `totalBytes`, `totalLines`, `truncated`, `scanTruncated` (the stream was stopped
+  after 32 MiB) and the count of markers; a line past 2,000 characters is cut. Secret
+  shapes are scrubbed line by line before anything is kept: GitHub tokens, `AKIA` keys,
+  JWTs, `Bearer` tokens, credentials in a URL, `Authorization` headers, `*TOKEN*`,
+  `*SECRET*` and `*PASSWORD*` assignments, private key blocks and `NAME=value` environment
+  lines become `[scrubbed]`. A log GitHub has deleted (410) is the result `expired: true`,
+  not an error; the redirect to the storage host is followed by `fetch`, which drops the authorization header on a cross-origin hop. The
+  `--offline` stand-in replays all three from a scenario's recorded reads),
   `list-commits` (0.7.0: a ref's commits, `GET /commits?sha=`, optionally only those
   touching a `path` and `since` a time, each with its sha, committer date and subject;
   paged), and
