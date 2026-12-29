@@ -1892,6 +1892,9 @@ interface RawWorkflowRun {
   created_at?: string;
   updated_at?: string;
   run_started_at?: string;
+  actor?: { login?: string } | null;
+  triggering_actor?: { login?: string } | null;
+  pull_requests?: { number?: number }[] | null;
 }
 
 const workflowRunItem = (r: RawWorkflowRun) => ({
@@ -1909,6 +1912,8 @@ const workflowRunItem = (r: RawWorkflowRun) => ({
   createdAt: r.created_at ?? null,
   updatedAt: r.updated_at ?? null,
   runStartedAt: r.run_started_at ?? null,
+  actor: r.actor?.login ?? null,
+  pullNumbers: (r.pull_requests ?? []).flatMap((p) => (typeof p.number === "number" ? [p.number] : [])).slice(0, 10),
   url: r.html_url ?? null,
 });
 

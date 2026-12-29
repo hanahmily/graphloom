@@ -186,7 +186,8 @@ described below, but not effects elsewhere on the machine.
   it is compared again), `event`, `branch` and `workflow` (an id, a file name or a
   `.github/workflows/<file>` path, read through the workflow's own endpoint); a listing
   with none of `headSha`, `createdFrom` and `createdBefore` is refused, and each item also
-  carries `updatedAt` and `runStartedAt`),
+  carries `updatedAt`, `runStartedAt`, the `actor`'s login and `pullNumbers` (the pull
+  requests GitHub links to the run, at most 10)),
   `list-jobs` (0.17.0: a run's jobs, `GET /actions/runs/{id}/jobs?filter=latest` or one
   `attempt`'s `.../attempts/{n}/jobs`, each with `conclusion`, `startedAt`, `completedAt`,
   `runnerName`, `headSha` and its first 100 steps with their conclusions

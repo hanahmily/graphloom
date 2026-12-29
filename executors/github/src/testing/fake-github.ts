@@ -224,6 +224,10 @@ export interface FakeWorkflowRun {
   updatedAt?: string;
   /** The run's head branch; `main` when absent. */
   branch?: string;
+  /** Login of the account the run is for; `octocat` when absent. */
+  actor?: string;
+  /** Pull requests the run belongs to. */
+  pullNumbers?: number[];
   /**
    * How `POST .../approve` answers: `approve` (the default) approves it; `forbidden` is a 403 with nothing applied;
    * `raced` is a 403 because somebody approved it just before (the run no longer waits).
@@ -1061,6 +1065,8 @@ function rawRunOf(owner: string, repo: string): (r: FakeWorkflowRun) => Record<s
     created_at: r.createdAt ?? FAKE_NOW,
     updated_at: r.updatedAt ?? r.createdAt ?? FAKE_NOW,
     head_branch: r.branch ?? "main",
+    actor: { login: r.actor ?? "octocat" },
+    pull_requests: (r.pullNumbers ?? []).map((number) => ({ number })),
     html_url: `https://github.com/${owner}/${repo}/actions/runs/${r.id}`,
   });
 }

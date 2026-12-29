@@ -54,7 +54,7 @@ const wf = (id: number, createdAt: string, fields: Partial<FakeWorkflowRun> = {}
 describe("graphloom.github/list-workflow-runs, window filters", () => {
   const runs = [
     wf(1, "2026-12-28T13:59:59Z"),
-    wf(2, "2026-12-28T14:00:00Z"),
+    wf(2, "2026-12-28T14:00:00Z", { actor: "alice", pullNumbers: [77] }),
     wf(3, "2026-12-28T14:30:00Z", { conclusion: "timed_out", event: "schedule", branch: "main" }),
     wf(4, "2026-12-28T14:59:59Z", { conclusion: "success", event: "push" }),
     wf(5, "2026-12-28T15:00:00Z"),
@@ -69,7 +69,8 @@ describe("graphloom.github/list-workflow-runs, window filters", () => {
     expect(r.status).toBe("ok");
     expect(ids(r)).toEqual([2, 3, 4, 6, 7]);
     expect(github(r).filteredOut).toBe(1);
-    expect(github(r).items[0]).toMatchObject({ createdAt: "2026-12-28T14:00:00Z", updatedAt: "2026-12-28T14:00:00Z", headBranch: "main" });
+    expect(github(r).items[0]).toMatchObject({ createdAt: "2026-12-28T14:00:00Z", updatedAt: "2026-12-28T14:00:00Z", headBranch: "main", actor: "alice", pullNumbers: [77] });
+    expect(github(r).items[1]).toMatchObject({ actor: "octocat", pullNumbers: [] });
   });
 
   it("filters by conclusion, status, event and branch, and asks GitHub to do it", async () => {
