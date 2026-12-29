@@ -372,7 +372,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
         instruction: `Review the fix of the recurring CI failure ${fp}`,
         resultSchema: REVIEW_CONTRACT,
         executor: CODING_AGENT,
-        input: { assignment: reviewAssignment(profile, target, s.fix, s.diff, s.passed), ...harness },
+        input: { assignment: reviewAssignment(profile, target, s.fix, s.diff, s.passed, s.reproduction), ...harness },
         confinement: { kind: "bwrap", network: true, mask: [], binds: [] },
         onFailure: "return",
         ...clock,

@@ -151,9 +151,9 @@ describe("Fix, Review and Deliver", () => {
     // After the implementer's edits the controller hands everything before them as history, not as evidence.
     const at = r.evidence.findIndex((e) => JSON.stringify(e.payload).includes("fix-status"));
     expect(at).toBeGreaterThan(0);
-    const split = { ...input(r.evidence.slice(at)), history: r.evidence.slice(0, at) };
+    const split = { ...(input(r.evidence.slice(at)) as object), history: r.evidence.slice(0, at) } as never;
     expect(validator.evaluate(split)).toMatchObject({ status: "passed" });
-    expect(validator.evaluate({ ...split, history: undefined })).not.toMatchObject({ status: "passed" });
+    expect(validator.evaluate({ ...(split as object), history: undefined } as never)).not.toMatchObject({ status: "passed" });
     const stripped = r.evidence.map((e) => ((e.payload as { command?: { id?: string } }).command?.id === "deliver-branch" ? { ...e, payload: { command: { ...(e.payload as { command: object }).command, report: { text: `branch graphloom/ci-fix/${FP} ${"f".repeat(40)}\nno marker\n`, truncated: false } } } } : e));
     expect(validator.evaluate(input(stripped as never))).toMatchObject({ status: "failed" });
   });
@@ -180,7 +180,6 @@ describe("the scripts, in a real repository", () => {
     expect((sh(STATUS_SCRIPT).stdout, changedFiles(readFileSync(path.join(repo, "..", "report.txt"), "utf8")))).toEqual([["M", "a.txt"], ["A", "t_test.go"]]);
     const check = ["sh", "-c", "grep -q fixed a.txt || ! test -f t_test.go"];
     expect(sh(BASE_SCRIPT, "unit", "t_test.go", ...check).stdout).toContain("base unit 1");
-    expect(sh(BASE_SCRIPT, "unit", "t_test.go", "sh", "-c", "exit 3").stdout).toContain("base unit control-failed");
     expect(sh(CHECK_SCRIPT, "unit", ...check).stdout).toContain("check unit 0");
     expect(execFileSync("git", ["worktree", "list"], { cwd: repo, encoding: "utf8" }).trim().split("\n")).toHaveLength(1);
   });
