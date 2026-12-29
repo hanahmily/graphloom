@@ -121,17 +121,20 @@ id="$1"; files="$2
 tmp=$(mktemp -d)
 printf '%s' "$files" > "$tmp/tests"
 g diff --cached --name-only "$base" | { grep -vxF -f "$tmp/tests" || true; } > "$tmp/prod"
+reverted=0
+restore() { if [ "$reverted" = 1 ]; then g apply --index "$tmp/production.patch" >/dev/null 2>&1 && reverted=0; fi; }
+trap 'restore; rm -rf "$tmp"; exit 143' INT TERM HUP
 if [ -s "$tmp/prod" ]; then
 tr '\n' '\0' < "$tmp/prod" | xargs -0 git -c core.hooksPath=/dev/null diff --cached --binary "$base" -- > "$tmp/production.patch"
 if ! g apply -R --index "$tmp/production.patch" >/dev/null 2>&1; then echo "base $id error"; rm -rf "$tmp"; exit 0; fi
+reverted=1
 fi
 ( "$@" ) >"$tmp/out" 2>&1; code=$?
 tail -n 12 "$tmp/out" | cut -c1-300 | sed 's/^/  /'
-if [ -s "$tmp/prod" ]; then
-if ! g apply --index "$tmp/production.patch" >/dev/null 2>&1; then echo "base $id error"; rm -rf "$tmp"; exit 0; fi
-fi
+restore
+if [ "$reverted" = 1 ]; then echo "base $id error"; rm -rf "$tmp"; exit 0; fi
 rm -rf "$tmp"
-printf 'base %s %s\\n' "$id" "$code"`;
+printf 'base %s %s\n' "$id" "$code"`;
 
 /** Runs a check in the worktree; its exit code is the result, the last lines are kept. */
 export const CHECK_SCRIPT = String.raw`set -u

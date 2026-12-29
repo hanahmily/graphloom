@@ -183,7 +183,7 @@ describe("the scripts, in a real repository", () => {
   it("lists the staged change without .graphloom, runs a check at the base with only the tests applied, and the same check with the change", () => {
     expect((sh(STATUS_SCRIPT, base).stdout, changedFiles(readFileSync(path.join(repo, "..", "report.txt"), "utf8")))).toEqual([["M", "a.txt"], ["A", "t_test.go"]]);
     const check = ["sh", "-c", "grep -q fixed a.txt || ! test -f t_test.go"];
-    expect(sh(BASE_SCRIPT, "unit", "t_test.go", base, ...check).stdout).toContain("base unit 1");
+    expect(sh(BASE_SCRIPT, "unit", "t_test.go", base, ...check).stdout).toMatch(/^base unit 1\n$/m);
     expect(sh(CHECK_SCRIPT, "unit", ...check).stdout).toContain("check unit 0");
     expect(execFileSync("git", ["worktree", "list"], { cwd: repo, encoding: "utf8" }).trim().split("\n")).toHaveLength(1);
   });
