@@ -966,7 +966,7 @@ describe("pr-maintain's contributor loop: every shape of run decides only nodes 
       ...trusted,
       ...(pipeline ? { ci: { ...trusted.ci, approveBeforeReview: true } } : {}),
       ...(approved ? { reviews: approvedBy } : {}),
-      ...(route ? { route: pipeline ? { enabled: true, intakeFirst: true, advance: { enabled: true }, reReview: { enabled: true } } : { enabled: true } } : {}),
+      ...(route ? { route: pipeline ? { enabled: true, intakeFirst: true, advance: { enabled: true }, reReview: { enabled: true }, unknownKind: "lean" } : { enabled: true } } : {}),
       ...(scope === "all" ? { maintain: { update: { scope: "all" } } } : {}),
       files: kind === "docs" ? ["docs/design/x.md"] : ["server/widget.go"],
       workflowRuns: waiting ? [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }] : [],

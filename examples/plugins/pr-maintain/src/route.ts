@@ -12,7 +12,9 @@
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
 import {
+  CODING_AGENT,
   CREATE_ISSUE_COMMENT,
+  DESCRIBE_STAGE,
   GET_PULL,
   LIST_CHECK_SUITES,
   LIST_COMMIT_STATUSES,
@@ -25,6 +27,8 @@ import {
   TRANSITION_STAGE_LABEL,
 } from "./constants.js";
 import type { NextJob, Stale } from "./contributor.js";
+import { agentRuns } from "./kit/evidence.js";
+import { CLASSIFY_CONTRACT, parseClassification } from "./classify.js";
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import type { Profile } from "./profile.js";
 
@@ -78,6 +82,19 @@ export function routeHoldComment(p: PullSnapshot, why: string): string {
 function latest(evidence: readonly EvidenceRecord[], executorId: string, stale: Stale): JobResult | undefined {
   const last = jobResults(evidence, executorId, ROUTE_STAGE).at(-1);
   return last !== undefined && last.failure !== undefined && stale(last.record) ? undefined : last;
+}
+
+/**
+ * The classifier's lean Describe recorded for this run (§13.3), read from the run's evidence and never asked again: the label it
+ * named and its confidence, or `undefined` when the classifier did not run, failed or named none.
+ */
+export function recordedLean(evidence: readonly EvidenceRecord[], stale: Stale = never): { label: string; confidence: string } | undefined {
+  const result = jobResults(evidence, CODING_AGENT.id, DESCRIBE_STAGE, true).filter((r) => !(r.failure !== undefined && stale(r.record))).at(-1);
+  if (result === undefined || result.failure !== undefined) return undefined;
+  const run = agentRuns(evidence, CLASSIFY_CONTRACT).filter((r) => r.producer.stageId === DESCRIBE_STAGE).at(-1);
+  if (run === undefined || run.status !== "completed") return undefined;
+  const answer = parseClassification(run.output);
+  return "problem" in answer || answer.label === null ? undefined : { label: answer.label, confidence: answer.confidence };
 }
 
 /** Reads of a pull request's comments Route makes looking for its marker. */
@@ -134,9 +151,19 @@ export function routing(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
   if (documentsOnly) {
     return waiting("not routed: it changes documents only, which no review graph reads; the maintainer decides (no label is applied)");
   } else {
-    const feature = has(profile.maintain.routing?.feature);
-    const fix = has(profile.maintain.routing?.fix);
-    if (!feature && !fix) return waiting("not routed: it carries no kind label yet (waiting for Describe's labels or the maintainer's)");
+    let feature = has(profile.maintain.routing?.feature);
+    let fix = has(profile.maintain.routing?.fix);
+    // route.unknownKind (§15.7): a guess for the stage only; no kind label is written here.
+    let guessed: string | undefined;
+    if (!feature && !fix) {
+      const mode = config.unknownKind ?? "wait";
+      if (mode === "wait") return waiting("not routed: it carries no kind label yet (waiting for Describe's labels or the maintainer's)");
+      const lean = mode === "lean" ? recordedLean(evidence, stale) : undefined;
+      const inList = (list: string[] | undefined) => lean !== undefined && (list ?? []).some((l) => lower(l) === lower(lean.label));
+      if (lean !== undefined && inList(profile.maintain.routing?.fix)) { fix = true; guessed = `kind not labelled: classifier leaned ${lean.label} at ${lean.confidence} confidence; routed as a fix`; }
+      else if (lean !== undefined && inList(profile.maintain.routing?.feature)) { feature = true; guessed = `kind not labelled: classifier leaned ${lean.label} at ${lean.confidence} confidence; routed as a feature`; }
+      else { feature = true; guessed = mode === "feature" ? "kind not labelled: route.unknownKind is feature; routed as a feature" : "kind not labelled: no classifier lean recorded; routed as a feature"; }
+    }
     const suitesRead = latest(evidence, LIST_CHECK_SUITES.id, stale);
     if (suitesRead === undefined) return read(LIST_CHECK_SUITES.id, { sha: p.headSha, perPage: 100 }, `read the check suites of ${head12}: is CI settled?`);
     refs.push(suitesRead.record.ref);
@@ -155,7 +182,7 @@ export function routing(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
     } else {
       const intake = feature || config.intakeFirst === true;
       to = intake ? STAGE_INTAKE_REVIEW : STAGE_CODE_REVIEW;
-      why = `CI is green and it is ${feature ? "a feature, which gets an intake review first" : intake ? "a fix, which gets an intake review first too (route.intakeFirst)" : "a fix, which goes to review"}`;
+      why = `${guessed !== undefined ? `${guessed}; ` : ""}CI is green and it is ${feature ? "a feature, which gets an intake review first" : intake ? "a fix, which gets an intake review first too (route.intakeFirst)" : "a fix, which goes to review"}`;
     }
   }
   // A pull request already waiting on its author, whose head changed and whose CI is still red, keeps its label: only this head's comment is new.

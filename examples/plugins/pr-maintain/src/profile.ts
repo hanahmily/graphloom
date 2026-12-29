@@ -87,7 +87,7 @@ export interface MaintainSection {
    * contributor loop only: absent or `enabled` false, the graph never routes. `dryRun` reads and decides and records
    * "would move it to ..." without writing a label or a comment.
    */
-  route?: { enabled: boolean; dryRun: boolean; /** 0.17.0 (§17): a fix goes to `gl:intake-review` first too. */ intakeFirst?: boolean; /** 0.17.0 (§17.2): a clean review of the head advances the pull request to the next stage. */ advance?: AdvanceConfig; reReview?: ReReviewConfig };
+  route?: { enabled: boolean; dryRun: boolean; /** 0.17.0 (§17): a fix goes to `gl:intake-review` first too. */ intakeFirst?: boolean; /** 0.17.0 (§17.2): a clean review of the head advances the pull request to the next stage. */ advance?: AdvanceConfig; reReview?: ReReviewConfig; /** 0.20.0 (§15.7): what Route does with a pull request Describe left without a kind label. */ unknownKind?: UnknownKind };
 }
 
 /** `ci.triage` (§18): off unless `enabled`; `dryRun` classifies and records "would rerun" without writing; at most `maxRerunsPerDay` reruns per pull request per 24 hours. */
@@ -98,6 +98,8 @@ export interface TriageConfig {
 }
 
 /** `route.advance` (§17.2): off unless `enabled`; `dryRun` records "would move it to ..." without writing. */
+/** `route.unknownKind` (§15.7). */
+export type UnknownKind = "wait" | "lean" | "feature";
 export interface AdvanceConfig {
   enabled: boolean;
   dryRun: boolean;
@@ -346,7 +348,8 @@ function merging(s: Record<string, unknown>, out: MaintainSection): void {
 function routing(s: Record<string, unknown>, out: MaintainSection): void {
   need(isObject(s.route), `${where("route")} must be { "enabled": true } (or { "enabled": true, "dryRun": true } to decide without writing)`);
   const r = s.route as Record<string, unknown>;
-  onlyKeys(r, where("route"), ["enabled", "dryRun", "reReview", "intakeFirst", "advance"]);
+  onlyKeys(r, where("route"), ["enabled", "dryRun", "reReview", "intakeFirst", "advance", "unknownKind"]);
+  need(r.unknownKind === undefined || r.unknownKind === "wait" || r.unknownKind === "lean" || r.unknownKind === "feature", `${where("route.unknownKind")} must be "wait" (the default: a pull request without a kind label waits), "lean" (route on the classifier's recorded lean, else as a feature) or "feature"`);
   need(r.intakeFirst === undefined || typeof r.intakeFirst === "boolean", `${where("route.intakeFirst")} must be true or false (true: a fix goes to gl:intake-review first, like a feature)`);
   need(r.enabled === undefined || typeof r.enabled === "boolean", `${where("route.enabled")} must be true or false (false, the default: the graph never routes)`);
   need(r.dryRun === undefined || typeof r.dryRun === "boolean", `${where("route.dryRun")} must be true or false (true: decide and record, write nothing)`);
@@ -354,6 +357,7 @@ function routing(s: Record<string, unknown>, out: MaintainSection): void {
   need(r.enabled !== true || out.routing !== undefined, `${where("route")} needs ${where("routing")}: the kind labels that say whether a pull request is a feature or a fix`);
   out.route = { enabled: r.enabled === true, dryRun: r.dryRun === true };
   if (r.intakeFirst === true) out.route.intakeFirst = true;
+  if (r.unknownKind === "lean" || r.unknownKind === "feature") out.route.unknownKind = r.unknownKind;
   if (r.advance !== undefined) {
     need(isObject(r.advance), `${where("route.advance")} must be { "enabled": true, "dryRun": true }`);
     const a = r.advance as Record<string, unknown>;

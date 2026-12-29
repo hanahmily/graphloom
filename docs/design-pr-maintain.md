@@ -1074,6 +1074,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.0 (built) | Re-approval (§14.6): `merge.reapproveAfterUpdate` (default off), `graphloom.github/approve-pull` on `github.approveTokenEnv` (executor-github 0.16.0, with `list-review-dismissals` and `compare-commits`), the `reapprove` node, the loop's `(re-approval check)` subject |
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
+| 0.20.0 (built) | `route.unknownKind` (§15.7): `wait` (default), `lean` (route on Describe's recorded classifier lean, else as a feature) or `feature`; the outcome text names the guess; no kind label is written |
 | 0.17.0 (built) | The review pipeline (§17): `ci.approveBeforeReview` (CI approved before any review, §17.3), `route.intakeFirst` (every kind to `gl:intake-review`), `route.advance` (a clean review of the head advances to `gl:code-review`, then `gl:review-passed`, §17.2), the round cap per stage with `route.reReview.maxIntakeReviews` and a hold comment (§17.4), and Re-review asking again for the stage that raised the items. Everything off by default |
 | 0.16.3 (built) | Carries the review kit change of pr-review 1.8.0 (the review loops' candidates name a group); pr-maintain's own loop sets none: it is a writer and waits for no review ([triage loop §6.3](design-pr-triage-loop.md#63-several-loops-on-one-pull-request)). Nothing in the graph changed |
 | 0.15.0 (built) | Re-review (§16): with `route.reReview.enabled` (default off; `dryRun` first), the contributor loop lists a pull request GraphLoom's review left open items on once the author committed, CI is green and `quietMinutes` passed (`…@<head12>-rereview-<reviewedHead12>[-live]`); the run's Re-review node (edge `describe → rereview`) checks the gates again, asks a read-only judge per item (addressed, answered, not addressed), and with every item answered moves the pull request to `gl:code-review` with one guarded `transition-stage-label`. An open necessity question `N1` waits for the maintainer. Loop reads `list-pull-reviews` and `list-pull-commits`. No kit change |
@@ -1523,6 +1524,23 @@ label and gets one comment for the new head.
   executor against the fake GitHub (403, head moved, already set, a dropped connection),
   the loop's selection with its keys, and the end-to-end runs for a fix, a feature, red CI
   with its one comment, documents-only, CI pending, disabled and dry.
+
+### 15.7 A pull request with no kind label (decided 2026-12-29, built in 0.20.0)
+
+Describe writes a kind label only at high classifier confidence (§13.3). Below that, a pull request stayed in Route's
+`route-waiting` ("it carries no kind label yet") until a person labelled it. `route.unknownKind` decides what Route does:
+
+| Value | Route's behaviour |
+| --- | --- |
+| `wait` (default) | Today's: wait for Describe's or the maintainer's label |
+| `lean` | Route on the classifier's recorded lean (read from Describe's result in the run's evidence, never asked again): a label of `routing.fix` routes as a fix, one of `routing.feature` as a feature; with no recorded lean (classifier off, failed, or none named) it falls back to a feature |
+| `feature` | Always a feature |
+
+A feature, or any pull request under `route.intakeFirst`, goes to `gl:intake-review` first. Route only chooses the
+stage label: it writes no kind label (that stays Describe's and the maintainer's). The outcome text says it guessed:
+`kind not labelled: classifier leaned bug at medium confidence; routed as a fix` (or `no classifier lean recorded;
+routed as a feature`), visible in the decisions and the digest. Documents-only pull requests are unchanged: the
+maintainer decides.
 
 ## 16. Re-review: asking for the next review once the author answered (decided 2026-12-28, built in 0.15.0)
 
