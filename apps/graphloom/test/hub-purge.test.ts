@@ -8,6 +8,7 @@
  * hubs' runs are refused. Every path is under a temporary directory.
  */
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -181,7 +182,7 @@ describe("hub purge", () => {
     const item = await finishedAndArchived(hub, "dirty");
     const run = await runFor(hub, item);
     await writeFile(path.join(run.worktreePath, "notes.txt"), "work\n");
-    await expect(purge(hub.socket, item.id)).rejects.toThrow(`cannot delete run ${item.runId}: its worktree has uncommitted changes (notes.txt); pass force to discard them`);
+    await expect(purge(hub.socket, item.id)).rejects.toThrow(`cannot delete run ${item.runId}: its worktree has uncommitted changes and the run recorded no digest of its own (notes.txt); pass force to discard them`);
     expect(existsSync(run.stateDir) && existsSync(run.worktreePath)).toBe(true);
     expect(hub.service.hub.archived()[0]!.purgedAt).toBeUndefined();
     const cli = await invoke(["purge", item.id, "--socket", hub.socket]);
@@ -194,12 +195,38 @@ describe("hub purge", () => {
     expect(existsSync(run.stateDir) || existsSync(run.worktreePath)).toBe(false);
   });
 
+  it("purges a succeeded run's own uncommitted change without force, and not one somebody edited since", async () => {
+    const hub = await purgeHub();
+    for (const edited of [false, true]) {
+      const item = await finishedAndArchived(hub, edited ? "edited" : "own");
+      const run = await runFor(hub, item);
+      // As a review leaves it: another commit's files, checked out over the base and staged.
+      await writeFile(path.join(run.worktreePath, "README.md"), "under review\n");
+      await git(run.worktreePath, "add", "-A");
+      const file = path.join(run.stateDir, "state.json");
+      // The digest the controller records: each changed path with its file's own.
+      const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+      const candidateDigest = sha256(JSON.stringify([["README.md", `file:${sha256("under review\n")}`]]));
+      await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), candidateDigest }));
+      expect(await purge(hub.socket, item.id, { dryRun: true })).toMatchObject({ id: item.id, worktreePath: run.worktreePath });
+      if (!edited) {
+        expect(await purge(hub.socket, item.id)).toMatchObject({ id: item.id, purgedAt: expect.any(String) });
+        expect(existsSync(run.stateDir) || existsSync(run.worktreePath)).toBe(false);
+        continue;
+      }
+      await writeFile(path.join(run.worktreePath, "README.md"), "my edit\n");
+      await expect(purge(hub.socket, item.id)).rejects.toThrow("its worktree has uncommitted changes other than the ones the run recorded (README.md); pass force to discard them");
+      expect(await readFile(path.join(run.worktreePath, "README.md"), "utf8")).toBe("my edit\n");
+      expect(existsSync(run.stateDir)).toBe(true);
+    }
+  });
+
   it("a dry run refuses what the purge would refuse, so a preview never promises a purge the hub will not do", async () => {
     const hub = await purgeHub();
     const item = await finishedAndArchived(hub, "dry-dirty");
     const run = await runFor(hub, item);
     await writeFile(path.join(run.worktreePath, "notes.txt"), "work\n");
-    await expect(purge(hub.socket, item.id, { dryRun: true })).rejects.toThrow(`cannot delete run ${item.runId}: its worktree has uncommitted changes (notes.txt); pass force to discard them`);
+    await expect(purge(hub.socket, item.id, { dryRun: true })).rejects.toThrow(`cannot delete run ${item.runId}: its worktree has uncommitted changes and the run recorded no digest of its own (notes.txt); pass force to discard them`);
     // With force the dry run says what a forced purge would remove, and still removes nothing.
     const forced = await purge(hub.socket, item.id, { dryRun: true, force: true });
     expect(forced).toMatchObject({ id: item.id, dryRun: true, worktreePath: run.worktreePath });
@@ -332,10 +359,10 @@ describe("hub purge", () => {
     await writeFile(path.join(worktreePath, "report.txt"), "unsaved\n");
 
     // The worktree is dirty, so a dry run refuses as the purge does; with force it measures what a forced purge would remove.
-    await expect(purge(hub.socket, item.id, { dryRun: true })).rejects.toThrow(/uncommitted changes \(report\.txt\)/);
+    await expect(purge(hub.socket, item.id, { dryRun: true })).rejects.toThrow(/uncommitted changes and the run recorded no digest of its own \(report\.txt\)/);
     const dry = await purge(hub.socket, item.id, { dryRun: true, force: true });
     expect(dry).toMatchObject({ stateDir, worktreePath, branch, dryRun: true });
-    await expect(purge(hub.socket, item.id)).rejects.toThrow(/uncommitted changes \(report\.txt\)/);
+    await expect(purge(hub.socket, item.id)).rejects.toThrow(/uncommitted changes and the run recorded no digest of its own \(report\.txt\)/);
     expect(existsSync(worktreePath)).toBe(true);
     await purge(hub.socket, item.id, { force: true });
     expect(existsSync(stateDir)).toBe(false);
@@ -416,5 +443,21 @@ describe("hub purge and the run-end teardown (core design §20)", () => {
     expect(jobs[0]!.env).toMatchObject({ GRAPHLOOM_RUN_ID: item.runId, GRAPHLOOM_TEARDOWN_TRIGGER: "deleted" });
     expect(existsSync(run.stateDir)).toBe(false);
     expect(existsSync(run.worktreePath)).toBe(false);
+  });
+
+  it("never runs a rehearsal's teardown on the host, also when the archive index no longer says that it was one: its run id does", async () => {
+    const hub = await purgeHub();
+    const item = await finishedAndArchived(hub, "rehearsed", { rehearsal: { scenario: "happy" } });
+    expect(item.runId).toMatch(/^rehearsal-hub-/);
+    const run = await runFor(hub, item);
+    const file = path.join(run.stateDir, "state.json");
+    const state = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+    await writeFile(file, JSON.stringify({ ...state, generation: 1, current: { stageId: "write", attempt: 1 }, evidence: [], receipts: [], definition: { environment: { teardown: [{ id: "cluster", argv: ["true"] }] } } }));
+    let ran = 0;
+    const runner: Runner = { async runJob() { ran += 1; throw new Error("the teardown ran"); } };
+    // As the hub calls it for a run whose entry is gone: with its runner, not "skip".
+    await purgeRunFiles({ hubDirectory: hub.directory, submissionId: item.id, runId: item.runId, repoPath: hub.repo }, { teardown: { runner } });
+    expect(ran).toBe(0);
+    expect(existsSync(run.stateDir)).toBe(false);
   });
 });

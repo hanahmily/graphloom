@@ -389,14 +389,12 @@ written after the cut; an archive, or a purge of more than one batch, is never d
 their run says it is over.
 
 **Purges the hub refuses must not starve the rest.** The hub refuses a purge for
-a worktree with uncommitted changes, ignored files such as build output included (a rehearsal's worktree always has one:
-`GREETING.txt`), a branch with extra commits and a run a live controller owns,
+a worktree with uncommitted changes that are not a succeeded run's own, a branch with extra commits and a run a live controller owns,
 and the janitor never forces. The hub's dry run (`hub-purge-preview`) makes the
 same checks, so Inspect previews the purge candidates oldest first, in calls of
 at most 20 ids, and the plan takes the first `maxPurgesPerRun` of them the hub says
 it would purge. Refused ones at the front must not hide the clean ones behind
-them (a rehearsal archive is purged after 90 days and its worktree is always dirty, so
-dozens can pile up), so the graph **pages**: after each preview it decides the next
+them, and dozens can pile up, so the graph **pages**: after each preview it decides the next
 job from the evidence. It previews the next 20 candidates while fewer than
 `maxPurgesPerRun` purgeable ones are found; when the candidates in hand are all
 previewed and the hub listed more (a `run-inventory` call lists what fits 16 KiB,
@@ -421,9 +419,10 @@ Time: previews cost about 3.5 s per 60 worktrees of 21 MB (measured), so 200 are
 about 12 s and 1,000 about a minute; worktrees of 90 MiB took 0.8 s each, so 1,000 are about 13 minutes.
 
 **Asking the refused ones last (0.4.0).** Paging past the refused runs is enough while there are dozens.
-But the hub refuses every run whose worktree holds uncommitted changes, and a review run's always
-does: Fetch checks the pull request's head out over the pinned base (`git checkout --no-overlay <head> -- .`) and leaves it
-staged. At some 45 a day they fill any limit within weeks, and nothing behind them would be purged. So
+But the hub refuses a run whose worktree holds uncommitted changes, unless the run succeeded and the change is
+still exactly its own ([run hub §4.3](design-run-hub.md#43-purging-an-archived-submissions-run-files)). Before it made that exception every review run was refused, some 45 a day,
+since Fetch checks the pull request's head out over the pinned base and leaves it staged; canceled reviews, and runs somebody edited, still are. Such runs
+fill any limit in time, and nothing behind them would be purged. So
 the hub remembers that it refused a run's last purge or dry run, and why
 ([run hub §4.3](design-run-hub.md#43-purging-an-archived-submissions-run-files)), and Inspect asks
 in two rounds: first the candidates not refused before, oldest first, then, with what is
@@ -471,8 +470,8 @@ So on such a hub the disk decides the ages, not the cap, and the profile for a v
 A failed run's evidence is then gone after five or six days, like any other's (`purgeAfterDays` must be above every archive age). At 160 a day
 `purgeAfterDays: 5` with `archiveFailedAfterDays: 4` fits too.
 
-**The refused runs come on top, and no age or cap frees them.** If a fifth of the runs are reviews of some 200 MiB each, that is 6 to 9 GiB a day,
-so the room left at 235 a day lasts days, not months: on such a hub the operator purges the finished reviews about once a week
+**The refused runs come on top, and no age or cap frees them.** A succeeded review goes like any other run, but a canceled one, or a failed run with a change in its
+worktree, stays until the operator purges it with `--force`. At 200 MiB each, ten a day are 2 GiB a day: read `refusedReasons` in the report now and then
 (section 9, "Upgrading to 0.4.0").
 
 With more disk, take the largest `A + P + 1` that fits `disk / (r x size of a run)`, less room for the refused ones. The
@@ -745,8 +744,8 @@ profile keeps its ages and caps: at most the purges it names or 20 a run. What c
 1. Set `history.maxPurgesPerRun` (500) and `history.purgePreviewLimit` (1000), and choose the ages with the formula in
    [section 7](#7-run-history-cleanup). A shorter `purgeAfterDays` deletes files sooner, for good: a run with `apply: false` lists what would go first.
 2. `graphloom loop add <file> --replace` and `loop enable`.
-3. Look at the refused ones (`purgeBlocked`). The janitor never forces, so finished review runs, whose worktree holds the reviewed
-   change uncommitted, stay until the operator purges them: `graphloom hub purge --archived --graph pr-review --before 30d --dry-run --force`
+3. Look at the refused ones (`purgeBlocked`). The hub lets a succeeded run's own uncommitted change go, a review's for one, and the janitor asks again about
+   runs refused before, so earlier ones follow by themselves. Those canceled or stopped with changes stay, since the janitor never forces: `graphloom hub purge --archived --state canceled --graph pr-review --before 30d --dry-run --force`
    shows what would go, the same without `--dry-run` removes it.
 
 ### What it never touches
@@ -763,7 +762,7 @@ profile keeps its ages and caps: at most the purges it names or 20 a run. What c
 - Idempotency tombstones and the archive index (an archived key stays reserved,
   so archiving cannot make a loop restart an old issue), and `state.json`
   history.
-- A worktree with uncommitted changes or a branch with extra commits: the hub
+- A worktree with uncommitted changes that are not a succeeded run's own, or a branch with extra commits: the hub
   refuses the purge (and its dry run, which the plan asks first) and the janitor
   never forces it; the report's `purgeBlocked` names it, and an operator who has
   looked can run `graphloom hub purge <id> --force` deliberately.

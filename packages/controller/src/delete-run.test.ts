@@ -9,9 +9,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createScriptedGraph, dispatch, stop, type GraphDefinition } from "@graphloom/sdk";
-import { createScriptedRunner } from "@graphloom/runner";
+import { createScriptedGraph, dispatch, stop, validate, type GraphDefinition } from "@graphloom/sdk";
+import { createScriptedRunner, type Runner } from "@graphloom/runner";
 import { createController, deleteManagedRun, loadRunState, saveRunState } from "./index.js";
+import { liveCandidateDigest } from "./admit.js";
 import { HELLO_VERSION } from "./testing/hello-version.js";
 
 const execFileAsync = promisify(execFile);
@@ -164,7 +165,7 @@ describe("deleting a run", () => {
     const options = (runId: string) => ({ hubStateDir, submissionId: "s-1", runId, repoPath: env.repoPath });
     const dirty = await stoppedRun(env, "dry-dirty");
     await writeFile(path.join(dirty.worktreePath, "notes.md"), "unsaved\n", "utf8");
-    await expect(deleteManagedRun(dirty.stateDir, { ...options("dry-dirty"), dryRun: true })).rejects.toThrow("cannot delete run dry-dirty: its worktree has uncommitted changes (notes.md); pass force to discard them");
+    await expect(deleteManagedRun(dirty.stateDir, { ...options("dry-dirty"), dryRun: true })).rejects.toThrow("cannot delete run dry-dirty: its worktree has uncommitted changes and the run did not succeed (notes.md); pass force to discard them");
     // With force a dry run reports what a forced delete would remove, and still removes nothing.
     expect(await deleteManagedRun(dirty.stateDir, { ...options("dry-dirty"), dryRun: true, force: true })).toMatchObject({ runId: "dry-dirty", worktreePath: dirty.worktreePath });
     expect(existsSync(dirty.stateDir) && existsSync(dirty.worktreePath)).toBe(true);
@@ -458,5 +459,244 @@ describe("deleting a run", () => {
     await env.git("branch", "-D", "graphloom/no-branch");
     await createController().delete(noBranch.stateDir);
     expect(existsSync(noBranch.stateDir)).toBe(false);
+  });
+});
+
+/** docs/design-run-hub.md §4.3: the hub's purge tells a succeeded run's own uncommitted change from somebody's work. */
+describe("the hub deleting a succeeded run that left its change uncommitted", () => {
+  const passing = { evaluate: () => ({ status: "passed" as const, reason: "ok" }) };
+
+  /** A real run that writes a new file, edits a tracked one, stages both as a review's checkout does, leaves an ignored file, and ends as `end` says. */
+  async function changedRun(runId: string, end: "succeeded" | "stopped" = "succeeded", prepare?: (env: Env) => Promise<void>) {
+    const env = await makeEnv();
+    await writeFile(path.join(env.repoPath, "KEPT.md"), "kept\n");
+    await env.git("add", "KEPT.md");
+    await env.git("commit", "-q", "-m", "kept");
+    await prepare?.(env);
+    await writeFile(path.join(env.repoPath, ".git", "info", "exclude"), "*.log\n", "utf8");
+    const runner: Runner = {
+      async runJob(job, ctx) {
+        const identity = { runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation };
+        if (job.purpose === "work") {
+          await writeFile(path.join(ctx.worktreePath, "GREETING.txt"), "Hello, GraphLoom!\n");
+          await writeFile(path.join(ctx.worktreePath, "README.md"), "changed by the run\n");
+          await writeFile(path.join(ctx.worktreePath, "build.log"), "output\n");
+          await execFileAsync("git", ["add", "-A"], { cwd: ctx.worktreePath });
+        }
+        if (job.kind === "command") return { status: "ok", summary: "ran", evidence: [{ kind: "command", payload: { command: { id: "check", argv: ["true"], exitCode: 0, stdoutTail: "", stderrTail: "" } } }], ...identity };
+        return { status: "ok", summary: "done", evidence: job.purpose === "review" ? [{ kind: "review", payload: { verdict: "approved", summary: "ok" } }] : [], ...identity };
+      },
+    };
+    const report = await createController().run({
+      taskPath: env.taskPath,
+      plugin: createScriptedGraph({
+        definition,
+        advances: [
+          dispatch({ stageId: "write", kind: "agent", purpose: "work", instruction: "write", writeScope: ["."] }, "write"),
+          dispatch({ stageId: "write", kind: "command", purpose: "check", instruction: "check", readOnly: true, input: { commands: [{ id: "check", argv: ["true"] }] } }, "check"),
+          ...(end === "stopped" ? [stop({ reason: "paused", blocker: "test pause" }, "pause")] : [
+            validate({ stageId: "write" }, "accept"),
+            dispatch({ stageId: "review", kind: "agent", purpose: "review", instruction: "review", readOnly: true }, "review"),
+            validate({ stageId: "review" }, "accept"),
+            stop({ reason: "complete", blocker: "done" }, "complete"),
+          ]),
+        ],
+      }),
+      runner,
+      validators: { "exact-greeting": passing, "independent-reviewer": passing },
+      stateRoot: env.stateRoot,
+      runId,
+    });
+    expect(report.status).toBe(end);
+    const options = { hubStateDir: path.join(path.dirname(env.stateRoot), "hub"), submissionId: "s-1", runId, repoPath: env.repoPath };
+    return {
+      env, report,
+      file: (name: string) => path.join(report.worktreePath, name),
+      purge: (more: Omit<Parameters<typeof deleteManagedRun>[1], keyof typeof options> = {}) => deleteManagedRun(report.stateDir, { ...options, ...more }),
+    };
+  }
+  type Changed = Awaited<ReturnType<typeof changedRun>>;
+
+  /** Both the dry run and the purge refuse for `why`, and every file stays as it was. */
+  async function keeps(run: Changed, why: string, branch = true) {
+    const before = await tree(run.report.worktreePath);
+    const state = await readFile(path.join(run.report.stateDir, "state.json"), "utf8");
+    for (const dryRun of [true, false]) await expect(run.purge({ dryRun })).rejects.toThrow(why);
+    expect(await tree(run.report.worktreePath)).toEqual(before);
+    expect(await readFile(path.join(run.report.stateDir, "state.json"), "utf8")).toBe(state);
+    if (branch) expect(await branches(run.env)).toContain(run.report.runId);
+  }
+  const uncommitted = "its worktree has uncommitted changes";
+
+  it("removes it without force, ignored files too, as its dry run said; a plain delete keeps refusing", async () => {
+    const run = await changedRun("own");
+    await expect(createController().delete(run.report.stateDir)).rejects.toThrow(`cannot delete run own: ${uncommitted} (`);
+    expect(await run.purge({ dryRun: true })).toMatchObject({ runId: "own", worktreePath: run.report.worktreePath });
+    expect(await readFile(run.file("GREETING.txt"), "utf8")).toBe("Hello, GraphLoom!\n");
+    expect(await run.purge()).toMatchObject({ runId: "own" });
+    expect(existsSync(run.report.worktreePath) || existsSync(run.report.stateDir)).toBe(false);
+    expect(await branches(run.env)).toBe("");
+    expect(await readFile(path.join(run.env.repoPath, "README.md"), "utf8")).toBe("repo\n");
+  });
+
+  it.each<[string, (run: Changed) => Promise<unknown>, string]>([
+    ["an edited tracked file", (run) => writeFile(run.file("README.md"), "my edit\n"), "other than the ones the run recorded"],
+    ["an edit of a file the run made", (run) => writeFile(run.file("GREETING.txt"), "my edit\n"), "other than the ones the run recorded"],
+    ["a new untracked file", (run) => writeFile(run.file("notes.md"), "mine\n"), "other than the ones the run recorded"],
+    ["a removed file", (run) => rm(run.file("GREETING.txt")), "other than the ones the run recorded"],
+    ["a changed mode", (run) => chmod(run.file("README.md"), 0o755), "other than the ones the run recorded"],
+    ["content that is only staged", async (run) => {
+      await writeFile(run.file("README.md"), "my staged edit\n");
+      await execFileAsync("git", ["add", "README.md"], { cwd: run.report.worktreePath });
+      await writeFile(run.file("README.md"), "changed by the run\n");
+    }, "with staged content that is not in the files"],
+    ["content that is only staged, under a name that starts with a space", async (run) => {
+      // The run's own files here; the digest is recorded again for them.
+      for (const name of [" a", " z"]) await writeFile(run.file(name), "run\n");
+      await execFileAsync("git", ["add", "-A"], { cwd: run.report.worktreePath });
+      const state = await loadRunState(run.report.stateDir);
+      await saveRunState({ ...state, candidateDigest: (await liveCandidateDigest(state))! });
+      await writeFile(run.file(" z"), "my staged edit\n");
+      await execFileAsync("git", ["add", "-A"], { cwd: run.report.worktreePath });
+      await writeFile(run.file(" z"), "run\n");
+    }, "with staged content that is not in the files"],
+    ["an edit hidden by assume-unchanged", async (run) => {
+      await execFileAsync("git", ["update-index", "--assume-unchanged", "KEPT.md"], { cwd: run.report.worktreePath });
+      await writeFile(run.file("KEPT.md"), "my edit\n");
+    }, "and files whose edits Git is told to hide"],
+    ["an edit hidden by skip-worktree", async (run) => {
+      await execFileAsync("git", ["update-index", "--skip-worktree", "KEPT.md"], { cwd: run.report.worktreePath });
+      await writeFile(run.file("KEPT.md"), "my edit\n");
+    }, "and files whose edits Git is told to hide"],
+    ["a mode change hidden by core.fileMode", async (run) => {
+      await run.env.git("config", "core.fileMode", "false");
+      await chmod(run.file("KEPT.md"), 0o755);
+    }, "that the run's digest does not cover"],
+    ["commits on a detached HEAD, with the run's files put back", async (run) => {
+      const cwd = run.report.worktreePath;
+      const own = await readFile(run.file("README.md"), "utf8");
+      const git = (...args: string[]) => execFileAsync("git", args, { cwd });
+      await git("checkout", "-q", "--detach");
+      await writeFile(run.file("README.md"), "my work\n");
+      await git("commit", "-q", "-am", "mine");
+      await writeFile(run.file("README.md"), own);
+      await git("read-tree", `graphloom/${run.report.runId}`);
+    }, "and is no longer on the run's branch"],
+    ["a file that cannot be read", (run) => chmod(run.file("GREETING.txt"), 0o000), "whose digest cannot be computed"],
+  ])("refuses %s after the run", async (_name, edit, why) => {
+    const run = await changedRun("edited");
+    await edit(run);
+    await keeps(run, `cannot delete run edited: ${uncommitted} ${why} (`);
+  });
+
+  it("refuses a missing, malformed or different recorded digest", async () => {
+    const run = await changedRun("undigested");
+    const state = await loadRunState(run.report.stateDir);
+    const { candidateDigest, ...without } = state;
+    expect(candidateDigest).toMatch(/^[0-9a-f]{64}$/);
+    await saveRunState(without);
+    await keeps(run, "and the run recorded no digest of its own (");
+    const file = path.join(run.report.stateDir, "state.json");
+    for (const [digest, why] of [[null, "and the run recorded no digest of its own"], ["", "other than the ones the run recorded"], ["0".repeat(64), "other than the ones the run recorded"]] as const) {
+      await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), candidateDigest: digest }));
+      await keeps(run, why);
+    }
+  });
+
+  it("refuses a digest it cannot compute: the run's base commit is not in the repository", async () => {
+    const run = await changedRun("baseless");
+    const state = await loadRunState(run.report.stateDir);
+    await saveRunState({ ...state, intake: { ...state.intake, pinnedHead: "1".repeat(40) } });
+    await keeps(run, "whose digest cannot be computed (");
+  });
+
+  it("refuses an untracked file in a submodule, which the digest does not see", async () => {
+    const run = await changedRun("module", "succeeded", async (env) => {
+      const lib = path.join(path.dirname(env.repoPath), "lib");
+      await mkdir(lib);
+      await execFileAsync("git", ["init", "-q"], { cwd: lib });
+      await execFileAsync("git", ["-c", "user.email=t@e", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "i"], { cwd: lib });
+      await env.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib");
+      await env.git("commit", "-q", "-m", "lib");
+    });
+    await execFileAsync("git", ["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"], { cwd: run.report.worktreePath });
+    for (const setting of [undefined, "all"]) {
+      if (setting !== undefined) await run.env.git("config", "diff.ignoreSubmodules", setting);
+      await writeFile(run.file("lib/notes.md"), "mine\n");
+      await keeps(run, "that the run's digest does not cover (");
+    }
+  });
+
+  it("refuses a file whose name is not valid text: the digest looks for it under another name", async () => {
+    const run = await changedRun("bytes");
+    const file = Buffer.concat([Buffer.from(`${run.report.worktreePath}/n`), Buffer.from([0xff])]);
+    await writeFile(file, "run\n");
+    const state = await loadRunState(run.report.stateDir);
+    await saveRunState({ ...state, candidateDigest: (await liveCandidateDigest(state))! });
+    await writeFile(file, "my edit\n");
+    for (const dryRun of [true, false]) await expect(run.purge({ dryRun })).rejects.toThrow("that the run's digest does not cover (");
+    expect(await readFile(file, "utf8")).toBe("my edit\n");
+  });
+
+  it("refuses a link whose target is not valid text: the digest does not tell two such targets apart", async () => {
+    const run = await changedRun("link");
+    const target = (byte: number) => Buffer.from([0x6e, byte]);
+    await symlink(target(0xff), run.file("link"));
+    const state = await loadRunState(run.report.stateDir);
+    await saveRunState({ ...state, candidateDigest: (await liveCandidateDigest(state))! });
+    await rm(run.file("link"));
+    await symlink(target(0xfe), run.file("link"));
+    expect(await liveCandidateDigest(state)).toBe((await loadRunState(run.report.stateDir)).candidateDigest);
+    await keeps(run, "that the run's digest does not cover (");
+  });
+
+  it("refuses a nested repository, which a digest holds by name alone", async () => {
+    const run = await changedRun("nested");
+    await mkdir(run.file("vendor"));
+    await execFileAsync("git", ["init", "-q"], { cwd: run.file("vendor") });
+    await execFileAsync("git", ["-c", "user.email=t@e", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "i"], { cwd: run.file("vendor") });
+    const state = await loadRunState(run.report.stateDir);
+    // The run itself left it, so the digest is the recorded one; an edit inside it would not show.
+    await saveRunState({ ...state, candidateDigest: (await liveCandidateDigest(state))! });
+    await keeps(run, "that the run's digest does not cover (");
+  });
+
+  it("refuses a run that did not succeed, although nobody touched its change", async () => {
+    const run = await changedRun("unfinished", "stopped");
+    await keeps(run, `${uncommitted} and the run did not succeed (`);
+    for (const status of ["failed", "running"] as const) {
+      await saveRunState({ ...(await loadRunState(run.report.stateDir)), status });
+      await keeps(run, `${uncommitted} and the run did not succeed (`);
+    }
+  });
+
+  it("refuses commits on its branch as before, the run's own change or not", async () => {
+    const run = await changedRun("ahead");
+    await execFileAsync("git", ["commit", "-q", "-m", "kept"], { cwd: run.report.worktreePath });
+    await keeps(run, "branch graphloom/ahead has 1 commit(s) beyond the pinned head; pass force to discard them");
+  });
+
+  it("refuses an edit made between the dry run and the purge", async () => {
+    const run = await changedRun("later");
+    await run.purge({ dryRun: true });
+    await writeFile(run.file("README.md"), "my edit\n");
+    await keeps(run, "other than the ones the run recorded (");
+  });
+
+  it("looks again right before the removal: an edit made while the purge ran is kept", async () => {
+    const run = await changedRun("during");
+    const state = await loadRunState(run.report.stateDir);
+    await saveRunState({ ...state, definition: { ...state.definition, environment: { teardown: [{ id: "cluster", argv: ["true"] }] } } });
+    // The purge runs the teardown the run still owes between its checks and the removal.
+    const runner: Runner = {
+      async runJob(_job, ctx) {
+        await writeFile(run.file("README.md"), "my edit\n");
+        return { status: "ok", summary: "ran", evidence: [{ kind: "command", payload: { command: { id: "cluster", exitCode: 0, stdoutTail: "", stderrTail: "" } } }], runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation };
+      },
+    };
+    await expect(run.purge({ teardown: { runner } })).rejects.toThrow(`cannot delete run during: ${uncommitted} other than the ones the run recorded; pass force to discard them`);
+    expect(await readFile(run.file("README.md"), "utf8")).toBe("my edit\n");
+    expect(existsSync(run.report.stateDir)).toBe(true);
+    expect(await branches(run.env)).toContain("graphloom/during");
   });
 });
