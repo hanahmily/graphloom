@@ -17,6 +17,7 @@ import type { Runner } from "@graphloom/runner";
 import { isRehearsalRunId } from "@graphloom/sdk";
 import { runStateDirKey, workspaceChangeManifest } from "./worktree.js";
 import { PRIVATE_REPOSITORY_DIRECTORY, isPrivateRepository } from "./private-repository.js";
+import { notTheRunsOwn } from "./own-change.js";
 import { runBaseCommit } from "./run-base-move.js";
 
 const execFileAsync = promisify(execFile);
@@ -40,7 +41,8 @@ export interface DeleteOptions {
   /**
    * The hub purging its own archived submission's run (docs/design-run-hub.md §4.3):
    * a managed run is deleted only for the hub and submission its binding names. The
-   * hub has drained the run, so a `running` label a killed controller left is no refusal.
+   * hub has drained the run, so a `running` label a killed controller left is no refusal. Uncommitted changes that a
+   * succeeded run recorded as its own are no refusal either.
    */
   managed?: { hubStateDir: string; submissionId: string };
   /**
@@ -109,11 +111,14 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
           throw refuse(`branch ${branch} in ${repo} belongs to the run at ${recorded}`);
         }
       }
+      let ownChange = false;
       if (options.force !== true) {
         if (hasWorktree) {
           const changed = await workspaceChangeManifest(worktreePath);
           if (changed.length > 0) {
-            throw refuse(`its worktree has uncommitted changes (${listed(changed)}); pass force to discard them`);
+            const why = options.managed === undefined ? "" : await notTheRunsOwn(state);
+            if (why !== undefined) throw refuse(`its worktree has uncommitted changes${why} (${listed(changed)}); pass force to discard them`);
+            ownChange = true;
           }
         }
         if (tip !== undefined) {
@@ -123,6 +128,11 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
       }
       if (options.dryRun === true) return;
       await teardownStep();
+      // The checks and the teardown take time: somebody may have edited a file since.
+      if (ownChange) {
+        const why = await notTheRunsOwn(state);
+        if (why !== undefined) throw refuse(`its worktree has uncommitted changes${why}; pass force to discard them`);
+      }
       // git refuses a path that is not one of this repo's worktrees, so nothing else is removed.
       if (hasWorktree) await removeWorktree(repo, worktreePath);
       await git(repo, "worktree", "prune");

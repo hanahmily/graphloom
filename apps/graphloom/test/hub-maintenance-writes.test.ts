@@ -231,7 +231,7 @@ describe("runs the hub's archive index dropped, and refused purges, against a re
     expect(await names(false)).toEqual([clean.id]);
     expect(await names(true)).toEqual([dirty.id]);
     expect(existsSync(note)).toBe(true);
-    expect((await call("run-inventory", { scope: "archived", before, purgeRefused: false }))["unpurged"]).toMatchObject({ total: 2, refused: 1, reasons: [{ reason: "its worktree has uncommitted changes", count: 1 }] });
+    expect((await call("run-inventory", { scope: "archived", before, purgeRefused: false }))["unpurged"]).toMatchObject({ total: 2, refused: 1, reasons: [{ reason: "its worktree has uncommitted changes and the run did not succeed", count: 1 }] });
     // Looking at what a forced purge would remove is not the hub agreeing to an unforced one.
     await hubRequest("POST", `/v1/submissions/${dirty.id}/purge`, { dryRun: true, force: true }, hub.socket);
     expect(await names(true)).toEqual([dirty.id]);

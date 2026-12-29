@@ -695,7 +695,7 @@ For each submission the hub:
    purgeable, and only their run directory under this hub's `runs/`.
 2. Deletes the run through the controller's run deletion, the code `graphloom
    delete` uses: under the run's lock, it refuses a run a live controller owns, a
-   worktree with uncommitted changes and a branch with commits beyond the pinned
+   worktree with uncommitted changes that are not the run's own (below) and a branch with commits beyond the pinned
    head unless `--force` discards them, and a run whose binding names another hub
    or submission, even with `--force`. It removes the worktree (`git worktree
    remove`, then `git worktree prune`), the branch at the tip it checked, the
@@ -713,6 +713,29 @@ For each submission the hub:
    home the run's state names and in the hub's own home) when it names this state
    directory.
 4. Marks the archive index entry `purgedAt` (§4.1) and refreshes retention.
+
+**A run's own uncommitted change.** The refusal is there so that nobody's work is lost, but many runs end with a
+change they never commit: a review checks the reviewed head out over the pinned base, a rehearsal leaves its files. So a purge
+without `--force` asks whose the uncommitted changes are. The run's state records a digest of its change (`candidateDigest`: every
+path that differs from the run's base, new files included, with its content and mode). The purge computes it again, and the changes go with the worktree when
+
+- the run **succeeded**, and
+- the digest is the recorded one, so nobody has edited, added or removed a file since.
+
+Everything else is refused as before, and the refusal says why: the run did not succeed (stopped, failed or canceled: its change may be the only copy of unfinished work); no digest
+was recorded; it cannot be computed; it differs. So is whatever could hold work the digest
+does not see: content that is only staged; a worktree no longer on the run's branch; files marked assume-unchanged or
+skip-worktree; a changed submodule, a nested repository, a special file or a file or link target whose name is not valid text. The dry run asks the same, and the purge asks again right
+before it removes the worktree, after a teardown it may have run; a teardown that changes such a file therefore ends in a refusal.
+What stays open is the moment between that last look and the removal: no lock keeps an editor out, as with the plain check for a clean worktree.
+Commits on the run's branch are refused whatever the digest says. Three consequences:
+
+- **Files Git ignores go too.** They are not in the digest. In a succeeded run they are build output and dependencies; a file somebody put there under an ignored name is not
+  protected.
+- **For a graph whose only product is an uncommitted change, the purge removes that product.** It does so only after the submission was archived, and
+  by the janitor only once its purge age has passed: take the change out of the worktree before that, or commit it on the run's branch, which keeps the purge out.
+- `graphloom delete`, for a run outside a hub, keeps refusing every uncommitted change. There no archive and no age come first, only
+  one command, and its author may not know that the change was never committed.
 
 **What is not purged yet.** `GET /v1/submissions?...&unpurged=true` also answers, whatever the other filters:
 `unpurged: { total, refused, unindexed }`: how many archived submissions still have their files, the ones whose last purge or dry run
@@ -732,9 +755,8 @@ directory reports `alreadyPurged` and still removes a leftover ownership record 
 marks the entry. When the index no longer lists the submission the files are
 removed anyway and the reply carries `indexError`. `--dry-run` removes nothing and
 reports, per submission, the state directory, worktree, branch and their disk use;
-it makes every check the purge makes, so a worktree with uncommitted changes, a
-branch with extra commits or a live controller is refused in a dry run as it would
-be in the purge (with `--force` it reports what a forced purge would remove). A
+it makes every check the purge makes, so a worktree with somebody's uncommitted changes, a
+branch with extra commits or a live controller is refused in a dry run as it would be in the purge (with `--force` it reports what a forced purge would remove). A
 dry run can therefore print `refused` lines and exit 1, as the purge does.
 Failures after those checks (removing the worktree, an update-ref race,
 permissions while removing the tree) cannot be previewed. A run whose repository
