@@ -40,11 +40,11 @@ fi
 if t=$(g rev-parse --verify --quiet "$cur:windows"); then g ls-tree --name-only "$t" | awk -v s="$since" '$0 >= s' | head -n 48 | sed 's/^/window /'; fi
 if h=$(g rev-parse --verify --quiet "$cur:hist"); then
 agg=$(for d in $(g ls-tree --name-only "$h" | awk -v a="$histSince" -v b="$win" '$0 >= a && $0 < b'); do g ls-tree --name-only "$h:$d" | sed "s/^/$d /"; done | awk '{ split($2,a,"-"); fp=a[1]; f[fp]++; if (!((fp,a[2]) in r)) { r[fp,a[2]]=1; nr[fp]++ } if (!((fp,$1) in w)) { w[fp,$1]=1; nw[fp]++ } if (!(fp in first) || $1 < first[fp]) first[fp]=$1 } END { for (k in f) print "hist " k " " f[k] " " nr[k] " " nw[k] " " first[k] }' | sort -k3,3nr -k2,2)
-hn=$(printf '%s\n' "$agg" | grep -c . || true); if [ "$hn" -gt 400 ]; then echo "histlimit $hn"; fi
-printf '%s\n' "$agg" | grep . | head -n 400 || true
+hn=$(printf '%s\n' "$agg" | grep -c . || true); if [ "$hn" -gt 150 ]; then echo "histlimit $hn"; fi
+printf '%s\n' "$agg" | grep . | head -n 150 || true
 fi
 if t=$(g rev-parse --verify --quiet "$cur:windows"); then
-for d in $(g ls-tree --name-only "$t" | awk -v a="$dayStart" -v b="$win" '$0 >= a && $0 < b'); do printf 'headline %s %s\n' "$d" "$(g cat-file -p "$t:$d" | head -n 1 | tr -d '\r' | cut -c1-400)"; done
+for d in $(g ls-tree --name-only "$t" | awk -v a="$dayStart" -v b="$win" '$0 >= a && $0 < b'); do printf 'headline %s %s\n' "$d" "$(g cat-file -p "$t:$d" | head -n 1 | tr -d '\r' | cut -c1-200)"; done
 fi
 echo end
 }

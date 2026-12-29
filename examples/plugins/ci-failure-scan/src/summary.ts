@@ -22,7 +22,8 @@ export interface Recurrence {
   firstWindow: string;
 }
 
-export type SummaryCluster = Cluster & { recurrence: Recurrence | null };
+/** `unknown`: the ledger's history was truncated and the cluster is not in what was read. */
+export type SummaryCluster = Cluster & { recurrence: Recurrence | "unknown" | null };
 
 export interface Summary {
   schema: typeof SUMMARY_SCHEMA;
@@ -96,7 +97,7 @@ export function headlineOf(w: Window, scan: Scan, clusters: readonly Cluster[], 
 export function buildSummary(profile: Profile, w: Window, scan: Scan, clusters: readonly Cluster[], ledger: Pick<LedgerState, "baseline" | "windows" | "history" | "historyTruncated">): Summary {
   const known = ledger.windows;
   const ledgerPresent = ledger.baseline !== "absent";
-  const recurrences = clusters.map((c) => recurrenceOf(ledger.history, c.fingerprint));
+  const recurrences = clusters.map((c) => recurrenceOf(ledger.history, c.fingerprint) ?? (ledger.historyTruncated ? ("unknown" as const) : null));
   const notes: string[] = [];
   if (!scan.complete) notes.push("incomplete: a listing page or a bound cut the scan (see cut); the failures shown are not all of the window's");
   if (scan.runsBeforeWindow > 0) notes.push(`${scan.runsBeforeWindow} failing run(s) listed last updated before the window were not read for jobs`);
@@ -117,7 +118,7 @@ export function buildSummary(profile: Profile, w: Window, scan: Scan, clusters: 
       byOwner: count(clusters.flatMap((c) => Array<string>(c.failures).fill(c.owner))),
       byClass: count(clusters.flatMap((c) => Array<string>(c.failures).fill(c.class))),
       newClusters: recurrences.filter((r) => r === null).length,
-      recurringClusters: recurrences.filter((r) => r !== null).length,
+      recurringClusters: recurrences.filter((r) => r !== null && r !== "unknown").length,
     },
     complete: scan.complete,
     cut: { runs: scan.cutRuns, jobs: scan.cutJobs, clusters: 0, excerpts: 0 },

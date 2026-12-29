@@ -14,14 +14,14 @@ import type { Window } from "./window.js";
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const link = (url: string | null, text: string): string => (url !== null && /^https:\/\/github\.com\/[A-Za-z0-9_.\/-]+$/.test(url) ? `<a href="${esc(url)}">${esc(text)}</a>` : esc(text));
 
-export const MAX_PAGE_BYTES = 400_000;
+export const MAX_PAGE_BYTES = 150_000;
 
 export function renderPage(profile: Profile, w: Window, summary: Summary, earlier: ReadonlyMap<string, string>): string {
   const day = w.name.slice(0, 10);
   const rows = [...earlier.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, text]) => `<li><code>${esc(name)}</code> ${esc(text)}</li>`);
   rows.push(`<li><code>${esc(w.name)}</code> ${esc(summary.headline)} (this scan)</li>`);
   const clusters = summary.clusters.map((c) => {
-    const recurrence = c.recurrence === null ? "new" : `recurring: ${c.recurrence.priorWindows} earlier window(s), ${c.recurrence.priorFailures} failure(s), first ${c.recurrence.firstWindow}`;
+    const recurrence = c.recurrence === null ? "new" : c.recurrence === "unknown" ? "recurrence unknown (the history was truncated)" : `recurring: ${c.recurrence.priorWindows} earlier window(s), ${c.recurrence.priorFailures} failure(s), first ${c.recurrence.firstWindow}`;
     const jobs = c.jobs.map((j) => `<li>${link(j.url, `${j.name} (run ${j.runId}, attempt ${j.attempt})`)}</li>`).join("");
     return [
       `<section id="c-${esc(c.fingerprint)}"><h3><code>${esc(c.fingerprint)}</code> ${esc(c.kind)}: ${esc(c.unit)}</h3>`,

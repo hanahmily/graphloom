@@ -126,11 +126,18 @@ describe("recurrence", () => {
     const entries = Array.from({ length: 600 }, (_, i) => `${i.toString(16).padStart(12, "0")}-${i}-1-${i}`);
     for (const win of ["2026-12-28T12:00:00Z", "2026-12-28T13:00:00Z", "2026-12-28T14:00:00Z"]) sh(ledgerWriteCommand(windowAt(Date.parse(win)), [], entries, "h", 14).argv);
     const out = sh(ledgerReadCommand(w15, 12, 14).argv).stdout;
-    expect(out.split("\n").filter((l) => l.startsWith("hist ")).length).toBe(400);
+    expect(out.split("\n").filter((l) => l.startsWith("hist ")).length).toBe(150);
     expect(Buffer.byteLength(out)).toBeLessThan(40_000);
     expect(out).toContain("histlimit 600");
     const l = readLedger([commandEvidence("e1", "ledger-read", { exitCode: 0, stdout: out })]);
     expect(l.ok && l.value.historyTruncated).toBe(true);
+    // A cluster the truncated history does not hold is unknown, not new.
+    const fp = (simulate({ config: sampleConfig(), world: ONE_CLUSTER_WORLD }).summary as { clusters: Array<{ fingerprint: string }> }).clusters[0]!.fingerprint;
+    const s = simulate({ config: sampleConfig(), world: { ...ONE_CLUSTER_WORLD, ledger: `ledger ${"b".repeat(40)}\nhistlimit 600\nend\n` } as World }).summary as { counts: { newClusters: number }; clusters: Array<{ recurrence: unknown }>; headline: string };
+    expect(fp).toMatch(/^[0-9a-f]{12}$/);
+    expect(s.clusters[0]!.recurrence).toBe("unknown");
+    expect(s.counts.newClusters).toBe(0);
+    expect(s.headline).toContain("unknown");
   });
 
   it("marks a cluster new or recurring in the summary and its headline", () => {
