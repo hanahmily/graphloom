@@ -93,6 +93,7 @@ describe("Fix, Review and Deliver", () => {
       ["a workflow edit", { fixStatus: "A\tseries/merge_test.go\nM\t.github/workflows/ci.yml\n" }, undefined, "never lets a fix change"],
       ["no test file", { fixStatus: "M\tseries/merge.go\n" }, { fix: { ...fixed, regressionTests: ["series/merge.go"] } }, "no test file"],
       ["nothing changed", { fixStatus: "" }, undefined, "changed nothing"],
+      ["too many files", { fixStatus: Array.from({ length: 201 }, (_, i) => `A\tf${i}.go`).join("\n") + "\n" }, undefined, "more than 200 files"],
       ["a deleted test", { fixStatus: "A\tseries/merge_test.go\nD\tseries/old_test.go\n" }, undefined, "deletes a test"],
       ["a test the status does not show", {}, { fix: { ...fixed, regressionTests: ["series/other_test.go"] } }, "not among the changed files"],
       ["a test that passes at the base", { baseExit: 0 }, undefined, "does not reproduce the failure"],

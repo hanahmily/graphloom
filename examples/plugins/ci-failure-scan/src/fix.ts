@@ -85,10 +85,11 @@ const GIT = 'g() { git -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@";
 const IDENTITY = "export GIT_AUTHOR_NAME=graphloom GIT_AUTHOR_EMAIL=graphloom@localhost GIT_COMMITTER_NAME=graphloom GIT_COMMITTER_EMAIL=graphloom@localhost";
 
 /** Stages the change (never `.graphloom/`) and lists what it changes against the base head: `<status>\t<path>` lines. */
+const MAX_CHANGED_FILES = 200;
 export const STATUS_SCRIPT = String.raw`set -u
 ${GIT}
 g add -A -- . ':!.graphloom' >/dev/null 2>&1
-g diff --cached --name-status --no-renames | head -n 200`;
+g diff --cached --name-status --no-renames | head -n 201`;
 
 /** The staged change against the base head as one diff, cut at the bound; the first line says whether it was cut. */
 export const DIFF_SCRIPT = String.raw`set -u
@@ -307,6 +308,7 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (isProblem(status)) return { kind: "problem", problem: status.problem };
   const files = changedFiles(status.text);
   if (files.length === 0) return { kind: "unfixed", at: "fix", reason: "the implementer changed nothing" };
+  if (files.length > MAX_CHANGED_FILES) return { kind: "unfixed", at: "fix", reason: `the change touches more than ${MAX_CHANGED_FILES} files; the graph cannot check a list that long for protected paths` };
   const protectedHit = files.find(([, p]) => isProtectedPath(p));
   if (protectedHit !== undefined) return { kind: "unfixed", at: "fix", reason: `the change touches ${protectedHit[1]}, a path the graph never lets a fix change` };
   const paths = files.map(([, p]) => p);
