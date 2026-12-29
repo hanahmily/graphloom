@@ -2,7 +2,8 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -155,6 +156,36 @@ describe("teardownOwnedRun (core design §20)", () => {
       // Recorded: a second call runs nothing.
       expect(await teardownOwnedRun(stateDir, runId, "", "run-end", runner)).toEqual({ ran: false });
       expect(jobs).toHaveLength(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("removes a succeeded run's scratch once its launch drained, with no teardown declared, never a stopped run's (§22)", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "gl-hub-scratch-"));
+    try {
+      const runId = "hub-x";
+      const stateDir = path.join(root, "runs", runId);
+      const cache = path.join(stateDir, "scratch", "gocache", "ab");
+      await mkdir(cache, { recursive: true });
+      await writeFile(path.join(cache, "entry"), "built");
+      await mkdir(path.join(stateDir, "evidence"));
+      const settled = async (status: string) => {
+        await writeFile(path.join(stateDir, "state.json"), JSON.stringify({ runId, stateDir, status, generation: 1, current: { stageId: "write", attempt: 1 }, evidence: [], receipts: [], definition: {} }));
+        return teardownOwnedRun(stateDir, runId, runnerConfig, "run-end");
+      };
+      const runnerConfig = path.join(root, "runner.json");
+      await writeFile(runnerConfig, JSON.stringify({ harness: "pi", allowUnrestricted: true }));
+      expect(await settled("stopped")).not.toHaveProperty("scratchRemoved");
+      expect(existsSync(path.join(cache, "entry"))).toBe(true);
+      expect(await settled("succeeded")).toMatchObject({ ran: false, scratchRemoved: true });
+      expect((await readdir(stateDir)).sort()).toEqual(["evidence", "state.json"]);
+      expect(await settled("succeeded")).not.toHaveProperty("scratchRemoved");
+      // It needs no runner: a runner config that is gone fails the teardown call, not the removal.
+      await mkdir(cache, { recursive: true });
+      await rm(runnerConfig);
+      await expect(settled("succeeded")).rejects.toThrow("cannot read runner config");
+      expect(existsSync(path.join(stateDir, "scratch"))).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

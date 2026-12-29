@@ -319,7 +319,8 @@ the run's scope: the runner mounts the filesystem read-only except the job's
 worktree, its linked-worktree administrative directory, the run's scratch directory
 (`<stateDir>/scratch`), and a private `/tmp`, using bubblewrap, and points `TMPDIR`,
 `GOCACHE`, `GOTMPDIR`, `GOENV`, `npm_config_cache` and (for executors that keep no
-state of their own) `XDG_*` into the scratch directory. When Go is installed, the job
+state of their own) `XDG_*` into the scratch directory, which goes once the run succeeded
+([§22](#22-how-long-a-runs-scratch-directory-lives)). When Go is installed, the job
 also gets a run-scoped `GOMODCACHE` in scratch that reads through the operator's cache
 without writing it: the runner reads the operator's effective `go env GOMODCACHE GOPROXY
 GOFLAGS` once, host-side, then sets `GOPROXY` to `file://<operator cache>/cache/download`
@@ -3423,3 +3424,37 @@ submission was captured with). The run's managed observation carries the current
 base commit as `runBase` once it moved, so the hub's success event logs the run's
 branch from there (`git log <runBase>..graphloom/<run>`): only the run's own commits,
 not the commits the move brought.
+
+## 22. How long a run's scratch directory lives
+
+A run's scratch directory (`<stateDir>/scratch`, §3) holds its jobs' temporary files
+and caches: `TMPDIR`, the redirected caches of a confined job, and the `@scratch/<dir>`
+mounts of a docker job. A graph may put a build cache there so that the later jobs of
+the run start warm, and such a cache is most of what a finished run weighs: on one hub
+40 of the 53 GiB of run files were the build caches of 66 runs, which nothing would
+read again.
+
+**The rule.** Scratch is removed when the run **succeeded**, and only then. It is no
+place for evidence: what a run must keep goes to its artifacts, its evidence or its
+worktree, none of which this touches. A succeeded run is never resumed, so nothing of
+the run can miss it. Every other run keeps its scratch until it is deleted or purged: a
+stopped run may be resumed, and a failed or canceled one is there to be read. Nothing
+depends on scratch being there either, since the runner makes each directory a job names
+before the job starts; a run without it only builds again.
+
+The rule is the controller's and knows no graph, tool or cache by name
+(`packages/controller/src/scratch.ts`), so a graph needs no clean-up step of its own.
+
+**When.** After the run-end teardown (§20), whose commands may need what the jobs left
+there; while a teardown is still owed, scratch stays. In a standalone run the
+controller removes it at the end of its loop, before it gives up ownership. For a hub
+launch the hub does it through the run's pinned GraphLoom (`__hub-teardown`), once the
+launch has drained, outside the launch: a large tree takes time to remove, and the hub's
+watchdog stops a launch whose run is final while its controller has not exited.
+
+**How.** Directories a job made read-only are made writable first; a symbolic link in it
+is removed, never followed. The run's lock is held, and nothing is removed while a live
+controller owns the run. A removal that fails, or that a crash or a hub restart
+interrupts, changes nothing about how the run ended: what is left goes with the delete or
+the purge, which names what it cannot remove. A run that an older GraphLoom started keeps
+its scratch until then too, since its own version ends it.

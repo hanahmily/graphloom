@@ -47,6 +47,7 @@ export { createPrivateRepository, PRIVATE_REPOSITORY_COMMIT, PRIVATE_REPOSITORY_
 export { deleteManagedRun, type DeleteOptions } from "./delete-run.js";
 export { removeTree } from "./remove-tree.js";
 export { gitWithCheckoutUmask } from "./tree-modes.js";
+export { dropEndedRunScratch } from "./scratch.js";
 export { declaredTeardown, describeTeardownFailure, runEndTrigger, teardownEndedRun, teardownOwed } from "./teardown.js";
 export type { TeardownRecord } from "./state.js";
 export type { DurableRunState, RunStatus, IntakePin, SupervisorOutcomeRecord, TaskConfigPin, ToolchainPin, ToolchainRequest, ToolchainSource, ToolchainTransitionRecord, VersionRecord } from "./controller.js";

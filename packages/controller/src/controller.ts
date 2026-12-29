@@ -15,6 +15,7 @@ import {
   type StageAttempt,
 } from "@graphloom/sdk";
 import type { Runner } from "@graphloom/runner";
+import { dropScratch } from "./scratch.js";
 import { teardownOwed } from "./teardown.js";
 import {
   createChildPluginHost,
@@ -832,6 +833,8 @@ export function createController(): Controller {
       if (request.upgrade === undefined && (state.status === "succeeded" || state.status === "failed")) {
         // A crash after the finished state was saved can leave them behind.
         await wipeAgentSessions(state);
+        // The hub removes a hub run's scratch itself, once its launch drained (§22).
+        if (request.managed === undefined) await dropScratch(state).catch(() => false);
         return toReport(state, await reportScan(state));
       }
 
