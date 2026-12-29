@@ -78,6 +78,11 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
     files: ["test/hub-janitor-rehearsal.test.ts", "test/hub-janitor-loop.test.ts"],
     paths: ["examples/plugins/hub-janitor/", "executors/hub-maintenance/src/rehearsal/"],
   },
+  "ci-failure-scan": {
+    // The fix path through the real controller (about 30 s): Fix, Review and Deliver in branch mode, commands run for real.
+    files: ["test/ci-failure-scan-fix-rehearsal.test.ts"],
+    paths: ["examples/plugins/ci-failure-scan/", "apps/graphloom/test/ci-failure-scan-fix-rehearsal.test.ts", "apps/graphloom/test/fixtures/fake-coding-agents.ts", "apps/graphloom/test/shipped-rehearsals.ts"],
+  },
   session: {
     files: ["test/session.test.ts"],
     paths: ["apps/graphloom/src/session*", "packages/agent-harness/"],
