@@ -243,7 +243,7 @@ describe("graphloom.github/get-job-log", () => {
     expect(g.text).not.toContain("aaaa");
     expect(g.text.split("\n")).toEqual(["[scrubbed][line cut]", "after"]);
     expect(g).toMatchObject({ linesCut: 1, truncated: true });
-    expect(g.totalBytes).toBeGreaterThan(65_536);
+    expect(g.totalBytes).toBe(14 + 300_000 + 17 + 100 + 1 + 6);
   });
 
   it("answers an expired log as a result, and a job with no log as a failure", async () => {

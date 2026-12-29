@@ -2218,13 +2218,13 @@ export const getJobLog = defineExecutor<JobLogInput, JobOutput>({
       const view = collector.finish();
       const truncated = !view.whole || streamed.stopped || view.linesCut > 0;
       return {
-        summary: `read the log of job ${input.jobId}: ${view.totalLines} lines, ${view.totalBytes} bytes${view.whole ? ", whole" : `, head, tail and ${view.windows.length} error window(s)`}${streamed.stopped ? `, stopped after ${MAX_SCAN_BYTES} bytes` : ""}`,
+        summary: `read the log of job ${input.jobId}: ${view.totalLines} lines, ${streamed.bytesRead} bytes${view.whole ? ", whole" : `, head, tail and ${view.windows.length} error window(s)`}${streamed.stopped ? `, stopped after ${MAX_SCAN_BYTES} bytes` : ""}`,
         github: {
           jobId: input.jobId,
           expired: false,
           truncated,
           scanTruncated: streamed.stopped,
-          totalBytes: view.totalBytes,
+          totalBytes: streamed.bytesRead,
           totalLines: view.totalLines,
           linesCut: view.linesCut,
           whole: view.whole,
