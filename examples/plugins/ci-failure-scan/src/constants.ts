@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "ci-failure-scan";
-export const GRAPH_VERSION = "0.1.0";
+export const GRAPH_VERSION = "0.2.0";
 export const PRIVATE_STATE_SCHEMA = "ci-failure-scan-private-v1";
 
 /** The nodes, in order: scan -> extract -> cluster -> summarize (docs/design-ci-failure-graph.md §3.1). Scan and Summarize are terminal. */
@@ -29,6 +29,9 @@ export const LIST_JOBS: ExecutorPin = { id: "graphloom.github/list-jobs", versio
 export const GET_JOB_LOG: ExecutorPin = { id: "graphloom.github/get-job-log", version: "1" };
 export const READ_EXECUTORS: readonly ExecutorPin[] = [LIST_WORKFLOW_RUNS, LIST_JOBS, GET_JOB_LOG];
 /** The runner config key that serves the reads (the GitHub token of `github.tokenEnv`; the plugin never sees it). */
+/** The report executor (the pr-reports pages repository), served on `github.reportTokenEnv`; the only GitHub write this graph has, off by default. */
+export const PUBLISH_REPORT: ExecutorPin = { id: "graphloom.github/publish-report", version: "1" };
+export const REPORT_GRANT = "github.reportTokenEnv";
 export const READ_GRANT = "github.tokenEnv";
 
 /** The ledger: a Git ref in the run's repository, advanced by compare-and-swap (design §2.4). */

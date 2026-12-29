@@ -56,8 +56,11 @@ function keyLines(text: string): string[] {
  */
 export const excerptKey = (f: ScanFailure): string => `${f.runId}-${f.attempt}-${f.jobId}`;
 
-export function clusterFailures(profile: Profile, scan: Scan, excerpts: ReadonlyMap<string, Excerpt>): Cluster[] {
-  const groups = new Map<string, { failures: ScanFailure[]; c: ReturnType<typeof classify>; excerpt: Excerpt }>();
+type Group = { failures: ScanFailure[]; c: ReturnType<typeof classify>; excerpt: Excerpt };
+
+/** The failed jobs of a scan by the fingerprint of their failure. */
+export function groupFailures(scan: Scan, excerpts: ReadonlyMap<string, Excerpt>): Map<string, Group> {
+  const groups = new Map<string, Group>();
   for (const f of scan.failures) {
     const excerpt = excerpts.get(excerptKey(f));
     if (excerpt === undefined) continue;
@@ -67,6 +70,11 @@ export function clusterFailures(profile: Profile, scan: Scan, excerpts: Readonly
     if (group === undefined) groups.set(fp, { failures: [f], c, excerpt });
     else group.failures.push(f);
   }
+  return groups;
+}
+
+export function clusterFailures(profile: Profile, scan: Scan, excerpts: ReadonlyMap<string, Excerpt>): Cluster[] {
+  const groups = groupFailures(scan, excerpts);
   const out: Cluster[] = [];
   for (const [fingerprint, g] of groups) {
     const fs = g.failures;

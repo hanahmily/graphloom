@@ -8,7 +8,7 @@
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { isDeepStrictEqual } from "node:util";
-import { clusterFailures, type Cluster } from "./cluster.js";
+import { clusterFailures, groupFailures, type Cluster } from "./cluster.js";
 import { COMMAND } from "./constants.js";
 import { commandRuns, isObject } from "./evidence.js";
 import type { Excerpt } from "./extract.js";
@@ -67,11 +67,13 @@ export function loadExtracted(scanned: Scanned, evidence: readonly EvidenceRecor
 export interface Clustered extends Extracted {
   clusters: Cluster[];
   summary: Summary;
+  /** The headlines of the day's earlier scans, from the ledger (the page's list). */
+  earlier: ReadonlyMap<string, string>;
 }
 
 export function loadClustered(extracted: Extracted): Clustered {
   const clusters = clusterFailures(extracted.profile, extracted.scan, extracted.excerpts);
-  return { ...extracted, clusters, summary: buildSummary(extracted.profile, extracted.window, extracted.scan, clusters, extracted.ledger.windows, extracted.ledger.baseline !== "absent") };
+  return { ...extracted, clusters, summary: buildSummary(extracted.profile, extracted.window, extracted.scan, clusters, extracted.ledger), earlier: extracted.ledger.headlines };
 }
 
 /** Scan, extraction and clustering from the evidence, or the first step that has not completed. */
@@ -106,6 +108,10 @@ export function firstDifference(expected: unknown, actual: unknown): string {
   for (const key of new Set([...Object.keys(expected), ...Object.keys(actual)])) if (!isDeepStrictEqual(expected[key], actual[key])) return key;
   return "none";
 }
+
+/** The entries a scan writes to the ledger's history: one per failed job, `<fingerprint>-<runId>-<attempt>-<jobId>`, so a rescan unions and the read counts distinct runs. */
+export const histEntries = (scan: Scan, excerpts: ReadonlyMap<string, Excerpt>): string[] =>
+  [...new Set([...groupFailures(scan, excerpts)].flatMap(([fp, g]) => g.failures.map((f) => `${fp}-${f.runId}-${f.attempt}-${f.jobId}`)))].sort();
 
 /** The ledger entries a scan writes: one per failed job it read (`<runId>-<attempt>-<jobId>`). */
 export const ledgerEntries = (scan: Scan): string[] => [...new Set(scan.failures.map((f) => `${f.runId}-${f.attempt}-${f.jobId}`))].sort();

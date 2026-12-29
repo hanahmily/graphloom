@@ -8,7 +8,7 @@
  * a lost runner, a registry rate limit and an expired log.
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
-import { GET_JOB_LOG, LIST_JOBS, LIST_WORKFLOW_RUNS } from "./constants.js";
+import { GET_JOB_LOG, LIST_JOBS, LIST_WORKFLOW_RUNS, PUBLISH_REPORT } from "./constants.js";
 import { parseProfile, type Profile } from "./profile.js";
 import { windowAt } from "./window.js";
 
@@ -261,6 +261,10 @@ export function answer(world: World, id: string, input: Record<string, unknown>)
   if (id === LIST_JOBS.id) {
     const items = world.jobs.filter((j) => j.runId === input["runId"] && (j.attempt ?? 1) === input["attempt"]).map(jobItem);
     return { operation: "list-jobs", query: { owner: input["owner"], repo: input["repo"], runId: input["runId"], perPage: input["perPage"], attempt: input["attempt"] }, items, totalCount: items.length, page: { complete: true, nextCursor: null, startCursor: "1", pagesFetched: 1, perPage: 100 } };
+  }
+  if (id === PUBLISH_REPORT.id) {
+    const base = `https://pages.example/${String(input["repo"])}/${String(input["path"])}`;
+    return { operation: "publish-report", outcome: "published", owner: input["owner"], repo: input["repo"], files: ["index.html"], urls: { "index.html": `${base}/index.html` } };
   }
   if (id === GET_JOB_LOG.id) {
     const text = world.logs[input["jobId"] as number];

@@ -42,6 +42,8 @@ export interface Profile {
   extract: { maxBytesPerJob: number };
   cluster: { crossPullThreshold: number; similarity: number };
   ledger: { retainDays: number };
+  /** The daily page of summaries in the pr-reports repository (design §4, phase 2): off by default. */
+  report: { publish: boolean; repo: string | null; branch: string | null; keep: number; pagesBaseUrl: string | null };
 }
 
 export class ProfileError extends Error {
@@ -79,13 +81,12 @@ const PROJECT = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/;
 
 /** The sections of the design's profile shape that phases 2 to 6 build, with the keys each may carry. */
 const LATER: Record<string, readonly string[]> = {
-  report: ["publish", "pagesBaseUrl"],
   analyze: ["enabled", "minFailures", "minRuns", "horizonDays", "maxPerRun", "maxPerDay", "flaky"],
   covered: ["maxPulls", "maxPullReads", "maxAgentJobs", "maxDiffBytes", "maxCommentBytes", "staleDays", "reproduce"],
   fix: ["enabled", "maxPerDay", "maxInFlight", "maxOpenPulls", "cooldownDays", "flakyReproRuns"],
   deliver: ["mode", "pushRepo", "branchPrefix", "allowReady"],
 };
-const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", ...Object.keys(LATER)];
+const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", "report", ...Object.keys(LATER)];
 
 /**
  * The profile the task's config holds, checked, or a ProfileError naming the first problem. The config is a profile set:
@@ -108,7 +109,6 @@ export function parseProfile(config: unknown): Profile {
   for (const [name, keys] of Object.entries(LATER)) {
     const later = section(graph, where, name, keys);
     if (name === "analyze" || name === "fix") need(later.enabled === undefined || later.enabled === false, `${where}${name}.enabled is not available in this version (0.1.0 has Scan, Extract, Cluster and Summarize only)`);
-    if (name === "report") need(later.publish === undefined || later.publish === false, `${where}report.publish is not available in this version (the summary is the run's result)`);
     if (name === "deliver") need(later.mode === undefined || later.mode === "branch", `${where}deliver.mode "${String(later.mode)}" is not available in this version`);
   }
 
@@ -143,6 +143,12 @@ export function parseProfile(config: unknown): Profile {
   const cluster = section(graph, where, "cluster", ["crossPullThreshold", "similarity"]);
   need(cluster.similarity === undefined || (typeof cluster.similarity === "number" && cluster.similarity > 0 && cluster.similarity <= 1), `${where}cluster.similarity must be a number above 0 and at most 1`);
   const extract = section(graph, where, "extract", ["maxBytesPerJob"]);
+  const report = section(graph, where, "report", ["publish", "repo", "branch", "keep", "pagesBaseUrl"]);
+  need(report.publish === undefined || typeof report.publish === "boolean", `${where}report.publish must be true or false`);
+  need(report.repo === undefined || (typeof report.repo === "string" && PROJECT.test(report.repo)), `${where}report.repo must be the pages repository as owner/name`);
+  need(report.branch === undefined || (typeof report.branch === "string" && /^[A-Za-z0-9_.-]{1,100}$/.test(report.branch)), `${where}report.branch must be a branch name without a slash`);
+  need(report.pagesBaseUrl === undefined || (typeof report.pagesBaseUrl === "string" && /^https:\/\/[A-Za-z0-9.-]+(\/[A-Za-z0-9._~-]+)*$/.test(report.pagesBaseUrl)), `${where}report.pagesBaseUrl must be an https URL without a trailing slash`);
+  need(report.publish !== true || typeof report.repo === "string", `${where}report.repo is required when report.publish is true`);
   const ledger = section(graph, where, "ledger", ["retainDays"]);
 
   const maxRuns = integer(`${scanWhere}maxRuns`, scan.maxRuns, 300, 1, RUNS_PER_PAGE * 10);
@@ -163,6 +169,7 @@ export function parseProfile(config: unknown): Profile {
     extract: { maxBytesPerJob: integer(`${where}extract.maxBytesPerJob`, extract.maxBytesPerJob, 6000, 500, 12_000) },
     cluster: { crossPullThreshold: integer(`${where}cluster.crossPullThreshold`, cluster.crossPullThreshold, 3, 2, 50), similarity: (cluster.similarity as number | undefined) ?? 0.85 },
     ledger: { retainDays: integer(`${where}ledger.retainDays`, ledger.retainDays, 14, 1, 90) },
+    report: { publish: report.publish === true, repo: (report.repo as string | undefined) ?? null, branch: (report.branch as string | undefined) ?? null, keep: integer(`${where}report.keep`, report.keep, 10, 1, 10), pagesBaseUrl: (report.pagesBaseUrl as string | undefined) ?? null },
   };
 }
 

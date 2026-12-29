@@ -3,7 +3,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
-import { COMMAND, MAX_SUMMARY_BYTES, READ_EXECUTORS } from "./constants.js";
+import { COMMAND, MAX_SUMMARY_BYTES, PUBLISH_REPORT, READ_EXECUTORS } from "./constants.js";
 import { commandRuns, isObject } from "./evidence.js";
 import { scrubText } from "./scrub.js";
 import { excerptKey } from "./cluster.js";
@@ -71,7 +71,7 @@ export const clustersRecordedValidator: Validator = {
 
 /** The evidence holds a GitHub executor that is not one of the three reads: the graph writes nothing, and a write is a defect. */
 function foreignExecutor(evidence: readonly EvidenceRecord[]): string | undefined {
-  const reads = new Set(READ_EXECUTORS.map((e) => e.id));
+  const reads = new Set<string>([...READ_EXECUTORS.map((e) => e.id), PUBLISH_REPORT.id]);
   for (const record of evidence) {
     const producer = isObject(record.payload) ? record.payload["producer"] : undefined;
     const id = isObject(producer) ? producer["executorId"] : undefined;

@@ -25,6 +25,7 @@ import {
   EXTRACT_STAGE,
   GRAPH_ID,
   GRAPH_VERSION,
+  PUBLISH_REPORT,
   PRIVATE_STATE_SCHEMA,
   QUIET_OUTCOME,
   READ_EXECUTORS,
@@ -44,8 +45,9 @@ import { ledgerReadCommand, ledgerWriteCommand, recordCommand } from "./ledger.j
 import { loopCandidates } from "./loop.js";
 import { ProfileError, parseProfile, type Profile } from "./profile.js";
 import { listings, scanState, type PlannedRead } from "./scan.js";
-import { loadClustered, loadExtracted, loadScan, loadTask, ledgerEntries, recordedSummary, type Scanned, type Task } from "./run-data.js";
+import { histEntries, loadClustered, loadExtracted, loadScan, loadTask, ledgerEntries, recordedSummary, type Scanned, type Task } from "./run-data.js";
 import { resultText } from "./summary.js";
+import { pageStatus, planPage } from "./page.js";
 import { clustersRecordedValidator, excerptsRecordedValidator, summaryRecordedValidator, windowListedValidator } from "./validators.js";
 
 const stages: GraphDefinition["stages"] = [
@@ -169,7 +171,7 @@ export function advanceScanGraph(view: RunView): GraphDecision {
     // command in the clone; still no model and no GitHub call.
     const ledger = commandRuns(view.evidence, COMMAND.ledgerWrite).at(-1);
     if (ledger === undefined || (!ledger.ok && staleCommand(view, COMMAND.ledgerWrite))) {
-      return commandJob(view, SCAN_STAGE, `Record ${task.value.window.name} as scanned: nothing failed in it`, ledgerWriteCommand(task.value.window, [], quiet.headline, task.value.profile.ledger.retainDays));
+      return commandJob(view, SCAN_STAGE, `Record ${task.value.window.name} as scanned: nothing failed in it`, ledgerWriteCommand(task.value.window, [], [], quiet.headline, task.value.profile.ledger.retainDays));
     }
     if (!ledger.ok || !/^advanced [0-9a-f]{40,64}$/m.test(ledger.text)) return supervise({ reason: `the ledger write did not advance the ref (exit ${ledger.exitCode ?? "none"}): ${ledger.text.trim().slice(-200)}`, evidenceRefs: [ledger.record.ref] }, "escalate a ledger write that failed");
     // A gap the ledger shows (a downtime longer than the lookback) is part of the result even when nothing failed.
@@ -183,7 +185,8 @@ export function advanceScanGraph(view: RunView): GraphDecision {
   const extracted = loadExtracted(scanned.value, view.evidence);
   if (!extracted.ok) return supervise({ reason: `the run is accepted but its evidence does not complete the extraction: ${extracted.reason}`, evidenceRefs: refs(view) }, "escalate an extraction that no longer holds");
   const summary = loadClustered(extracted.value).summary;
-  const text = resultText(summary);
+  const published = pageStatus(view.evidence, task.value.window);
+  const text = resultText(summary, published.state === "published" ? published.url : null);
   return stop({ reason: "complete", blocker: text, outcome: SCANNED_OUTCOME, nothingToDeliver: true }, text);
 }
 
@@ -196,7 +199,7 @@ function advanceScan(view: RunView, task: Task): GraphDecision {
     case "problem":
       return supervise({ reason: `the scan evidence does not fit the node: ${state.problem}`, evidenceRefs: refs(view) }, "escalate unexpected scan evidence");
     case "ledger":
-      return commandJob(view, SCAN_STAGE, "Read the ledger: the failed jobs of this window a scan already read", ledgerReadCommand(task.window, task.profile.scan.createdMarginHours));
+      return commandJob(view, SCAN_STAGE, "Read the ledger: the failed jobs of this window a scan already read", ledgerReadCommand(task.window, task.profile.scan.createdMarginHours, task.profile.ledger.retainDays));
     case "reads":
       return sendReads(view, SCAN_STAGE, state.reads);
     default:
@@ -223,12 +226,30 @@ function advanceSummarize(view: RunView): GraphDecision {
   if (!recorded.found || (!recorded.ok && staleCommand(view, COMMAND.summaryRecord))) {
     return commandJob(view, SUMMARIZE_STAGE, `Record the summary: ${clustered.summary.headline}`, recordCommand(COMMAND.summaryRecord, JSON.stringify(clustered.summary)));
   }
+  // The day's page (profile `report.publish`, the runner's `github.reportTokenEnv`): never a stop, two attempts, then the result says why not.
+  const page = recorded.ok ? pagePublish(view, task.value, clustered) : undefined;
+  if (page !== undefined) return page;
   const ledger = commandRuns(view.evidence, COMMAND.ledgerWrite).at(-1);
   if (recorded.ok && (ledger === undefined || (!ledger.ok && staleCommand(view, COMMAND.ledgerWrite)))) {
     const entries = ledgerEntries(clustered.scan);
-    return commandJob(view, SUMMARIZE_STAGE, `Advance the ledger with ${entries.length} failed job(s) of ${task.value.window.name}`, ledgerWriteCommand(task.value.window, entries, clustered.summary.headline, task.value.profile.ledger.retainDays));
+    return commandJob(view, SUMMARIZE_STAGE, `Advance the ledger with ${entries.length} failed job(s) of ${task.value.window.name}`, ledgerWriteCommand(task.value.window, entries, histEntries(clustered.scan, clustered.excerpts), clustered.summary.headline, task.value.profile.ledger.retainDays));
   }
   return settle(view, SUMMARIZE_STAGE, REQUIREMENT_SUMMARY);
+}
+
+/** The job that publishes the day's page, when it is wanted, granted and not yet settled; undefined otherwise. */
+function pagePublish(view: RunView, task: Task, clustered: ReturnType<typeof loadClustered>): GraphDecision | undefined {
+  const profile = task.profile;
+  if (!profile.report.publish) return undefined;
+  if (view.executors?.find((e) => e.id === PUBLISH_REPORT.id)?.effectGranted !== true) return undefined;
+  const status = pageStatus(view.evidence, task.window);
+  if (status.state === "published" || (status.state === "failed" && status.attempts >= 2)) return undefined;
+  const plan = planPage(profile, task.window, clustered.summary, clustered.earlier);
+  if (plan.state === "skip") return undefined;
+  // The ledger write after it is required: the page never takes the last job.
+  if (view.budgets.jobs < 2) return undefined;
+  const job: JobSpec = { stageId: SUMMARIZE_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: `Publish the page of ${task.window.name.slice(0, 10)} to ${profile.report.repo}`, executor: PUBLISH_REPORT, input: plan.input };
+  return dispatch(job, `publish the day's page of CI failures (${plan.path})`);
 }
 
 /** The newest run of the command failed, and the operator has resumed since: it is tried again. */
@@ -272,7 +293,8 @@ function lastFailure(view: RunView): { record: EvidenceRecord; stageId: string; 
   for (let i = view.evidence.length - 1; i >= 0; i -= 1) {
     const record = view.evidence[i]!;
     const failure = executorFailureOf(record);
-    if (failure !== undefined && (STAGE_ORDER as readonly string[]).includes(failure.stageId ?? "")) {
+    if (failure !== undefined && failure.stageId === SUMMARIZE_STAGE && isObject(isObject(record.payload) ? record.payload["producer"] : undefined) && ((record.payload as Record<string, Record<string, unknown>>)["producer"]!["executorId"] === PUBLISH_REPORT.id)) continue;
+  if (failure !== undefined && (STAGE_ORDER as readonly string[]).includes(failure.stageId ?? "")) {
       return isStaleFailure(record, view) ? undefined : { record, stageId: failure.stageId!, summary: failure.summary };
     }
     const producer = isObject(record.payload) ? record.payload["producer"] : undefined;
