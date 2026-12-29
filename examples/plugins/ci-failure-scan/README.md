@@ -66,3 +66,5 @@ repository's Actions); the graph stops before any job, naming that key, when it 
 `graphloom rehearse` with `--scenario` `quiet`, `happy`, `flaky`, `pr-caused`, `repo-wide`, `mixed` or
 `no-run-twice`, on the shipped example profile and the request above. The scenarios are recorded by driving the graph against
 sample worlds (`src/samples.ts`), so the replayed reads are what the executors would answer.
+
+Rehearsal (0.6.1): the shipped example profile rehearses the scan scenarios; the sample profile with `analyze.enabled`, `fix.enabled` and one check (`fixRehearsalConfig()` in `src/rehearsal.ts`) rehearses `fix-branch`, an established cause through Fix, Review and Deliver in branch mode, with `graphloom rehearse --offline --commands run` (the graph's commands run for real in the task's repository; `apps/graphloom/test/ci-failure-scan-fix-rehearsal.test.ts`). A rehearsal of it leaves the local branch `graphloom/ci-fix/<fingerprint>` and the ledger ref in the repository it ran in: rehearse it in a scratch clone.

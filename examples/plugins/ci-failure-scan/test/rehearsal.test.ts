@@ -3,7 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { rehearsal, rehearsalFor } from "../src/rehearsal.js";
+import { fixRehearsalConfig, rehearsal, rehearsalFor } from "../src/rehearsal.js";
 import { sampleConfig } from "../src/samples.js";
 
 describe("the rehearsal scenarios", () => {
@@ -39,5 +39,16 @@ describe("the rehearsal scenarios", () => {
     const other = sampleConfig();
     (((other["graphs"] as Record<string, Record<string, unknown>>)["ci-failure-scan"]!["ci"] as Record<string, Record<string, unknown>>)["scan"]!)["maxJobs"] = 7;
     expect(rehearsal(other)).toBeUndefined();
+  });
+
+  it("offers the fix-branch scenario for the fix sample profile only: every agent reply is recorded and the reads are counted", () => {
+    const fix = rehearsal(fixRehearsalConfig())!.scenarios;
+    expect(Object.keys(fix)).toEqual(["fix-branch"]);
+    const s = fix["fix-branch"]!;
+    expect(Object.keys(s.results).sort()).toEqual(["ci-fix-review-v1", "ci-fix-v1", "ci-root-cause-v1"]);
+    expect(s.results["ci-fix-v1"]![0]!.effects!.map((e) => e.path)).toEqual(["series/merge_test.go", "series/merge.go"]);
+    expect(s.expect.receipts).toEqual(["scan", "extract", "cluster", "summarize", "analyze", "covered", "fix", "review", "deliver"]);
+    expect(s.commands).toEqual({});
+    expect(rehearsal(sampleConfig())!.scenarios["fix-branch"]).toBeUndefined();
   });
 });

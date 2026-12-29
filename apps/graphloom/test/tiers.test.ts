@@ -75,7 +75,7 @@ describe("CLI test tiers", () => {
       "apps/graphloom/src/hub-rehearsal.ts",
       "packages/sdk/src/rehearsal.ts",
     ];
-    expect(groupsFor(everything)).toEqual(["pr-review-coverage", "pr-maintain", "hub-janitor"]);
+    expect(groupsFor(everything)).toEqual(["pr-review-coverage", "pr-maintain", "hub-janitor", "ci-failure-scan"]);
   });
 
   it("splits the suite between the Docker job and the other jobs with no file lost, in either tier", () => {

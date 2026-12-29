@@ -14,9 +14,9 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import type { GraphRehearsal, RehearsalScenario } from "@graphloom/sdk";
-import { COMMAND, SCAN_STAGE, SUMMARIZE_STAGE, EXTRACT_STAGE, CLUSTER_STAGE } from "./constants.js";
+import { ANALYZE_STAGE, CLUSTER_STAGE, CODING_AGENT, COMMAND, COVERED_READS, COVERED_STAGE, DELIVER_STAGE, EXTRACT_STAGE, FIX_CONTRACT, FIX_STAGE, GET_JOB_LOG, LIST_JOBS, LIST_WORKFLOW_RUNS, REVIEW_CONTRACT, REVIEW_STAGE, ROOT_CAUSE_CONTRACT, SCAN_STAGE, SUMMARIZE_STAGE } from "./constants.js";
 import { ProfileError, parseProfile } from "./profile.js";
-import { FLAKY_WORLD, MIXED_WORLD, ONE_CLUSTER_WORLD, PR_CAUSED_WORLD, QUIET_WORLD, REPO_WIDE_WORLD, REQUEST, WINDOW, sampleConfig, type World } from "./samples.js";
+import { CONSISTENT_WORLD, FLAKY_WORLD, MIXED_WORLD, ONE_CLUSTER_WORLD, PR_CAUSED_WORLD, QUIET_WORLD, REPO_WIDE_WORLD, REQUEST, WINDOW, sampleConfig, type World } from "./samples.js";
 import { simulate } from "./simulate.js";
 
 /** The task's request: a rehearsal scans the window the sample worlds are written for. */
@@ -59,11 +59,68 @@ export function rehearsalFor(config: unknown): GraphRehearsal {
   };
 }
 
+// ---------------------------------------------------------------------------
+// The fix path (Analyze, Covered, Fix, Review and Deliver in branch mode)
+
+/** The fix profile the fix scenarios replay: the sample profile with the analysis and the fix on, and one check the repository carries. */
+export const FIX_REHEARSAL_CHECKS = [{ id: "unit", argv: ["sh", "scripts/check.sh"] }];
+export const fixRehearsalConfig = (): Record<string, unknown> => sampleConfig({ analyze: { enabled: true }, fix: { enabled: true, checks: FIX_REHEARSAL_CHECKS } });
+
+/** The files the fix scenarios need in the task's repository (the base head): the faulty source the analysis cites, and the check. */
+export const FIX_REHEARSAL_HEAD_FILES: Record<string, string> = {
+  "series/merge.go": "package series\n\nfunc Merge(a, b []int) int {\n\treturn len(a) + len(b) + 1\n}\n",
+  "scripts/check.sh": "# the regression check: the merge must not count one series too many, and its test must exist\nif grep -q 'len(b) + 1' series/merge.go; then echo '  FAIL TestMergeSeries'; exit 1; fi\ntest -f series/merge_test.go\n",
+};
+
+const FIX_FINGERPRINT = "fdf026ad633b";
+const FIXED_SOURCE = "package series\n\nfunc Merge(a, b []int) int {\n\treturn len(a) + len(b)\n}\n";
+const GRANTED = [LIST_WORKFLOW_RUNS, LIST_JOBS, GET_JOB_LOG, CODING_AGENT, ...COVERED_READS].map((e) => ({ id: e.id, version: e.version, effectGranted: true }));
+
+/**
+ * `fix-branch`: an established cause of a consistent failure on the base branch, through Analyze, Covered, Fix, Review and Deliver in
+ * branch mode. The graph's commands run for real (--commands run: the claim, the citation check, the status, the base and worktree
+ * checks, the diff and the local commit); the three agents are the stand-in's replies, and the implementer's files are its effects.
+ */
+export function fixScenarioOf(config: unknown): RehearsalScenario {
+  const rootCause = {
+    fingerprint: FIX_FINGERPRINT,
+    merges: [],
+    rootCause: "Merge counts one series too many",
+    claims: [{ statement: "Merge adds one", citations: [{ source: "repo", fingerprint: "", path: "series/merge.go", line: 4, quote: "len(a) + len(b) + 1" }] }],
+    proposedChange: "drop the + 1",
+    confidence: "established",
+  };
+  const fixed = { fingerprint: FIX_FINGERPRINT, summary: "Merge no longer counts one series too many", cause: "an off-by-one in Merge", reproduced: true, regressionTests: ["series/merge_test.go"] };
+  const approved = { fingerprint: FIX_FINGERPRINT, verdict: "approve", addressesCause: true, findings: [] };
+  const ran = simulate({
+    config,
+    world: CONSISTENT_WORLD,
+    executors: GRANTED as never,
+    repo: { "series/merge.go": FIX_REHEARSAL_HEAD_FILES["series/merge.go"]!.split("\n") },
+    agent: ((job: { resultSchema?: string }) => ({ output: job.resultSchema === ROOT_CAUSE_CONTRACT ? rootCause : job.resultSchema === FIX_CONTRACT ? fixed : approved })) as never,
+  });
+  if (ran.last.action.type !== "stop") throw new Error(`the fix sample world did not reach a stop: ${ran.last.action.type}`);
+  const executorCalls: Record<string, number> = {};
+  for (const [id, list] of Object.entries(ran.reads)) executorCalls[id] = list.length;
+  return {
+    results: {
+      [ROOT_CAUSE_CONTRACT]: [{ output: rootCause }],
+      [FIX_CONTRACT]: [{ output: fixed, effects: [{ path: "series/merge_test.go", bytes: "package series\n\nimport \"testing\"\n\nfunc TestMergeSeries(t *testing.T) {\n\tif Merge([]int{1}, []int{2}) != 2 {\n\t\tt.Fatal(\"counted one too many\")\n\t}\n}\n" }, { path: "series/merge.go", bytes: FIXED_SOURCE }] }],
+      [REVIEW_CONTRACT]: [{ output: approved }],
+    },
+    reads: ran.reads,
+    commands: {},
+    expect: { status: "succeeded", receipts: [SCAN_STAGE, EXTRACT_STAGE, CLUSTER_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE, COVERED_STAGE, FIX_STAGE, REVIEW_STAGE, DELIVER_STAGE], executorCalls },
+  };
+}
+
 export const rehearsal = (config: unknown): GraphRehearsal | undefined => {
   try {
     // The sample worlds answer the sample profile's workflows and bounds: a rehearsal of another profile would replay recordings whose
     // queries it does not ask, so the plugin offers none (the shipped example profile rehearses).
-    if (!isDeepStrictEqual(parseProfile(config), parseProfile(sampleConfig()))) return undefined;
+    const parsed = parseProfile(config);
+    if (isDeepStrictEqual(parsed, parseProfile(fixRehearsalConfig()))) return { scenarios: { "fix-branch": fixScenarioOf(fixRehearsalConfig()) } };
+    if (!isDeepStrictEqual(parsed, parseProfile(sampleConfig()))) return undefined;
     return rehearsalFor(sampleConfig());
   } catch (err) {
     if (err instanceof ProfileError) return undefined;
