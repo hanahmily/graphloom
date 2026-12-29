@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.18.1";
+export const GRAPH_VERSION = "0.19.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -24,6 +24,8 @@ export const ROUTE_STAGE = "route";
 export const REREVIEW_STAGE = "rereview";
 /** Re-approval (§14.6): approves again, as the maintainer, a pull request whose approval a push dismissed and whose change is unchanged. */
 export const REAPPROVE_STAGE = "reapprove";
+/** CI triage (§18): reruns the failed jobs of an unrelated failure once, before Route's red path. */
+export const TRIAGE_STAGE = "triage";
 export const HOLD_STAGE = "hold";
 
 export const REQUIREMENT_INSPECTED = "inspected";
@@ -37,6 +39,7 @@ export const REQUIREMENT_MERGED = "merged";
 export const REQUIREMENT_ROUTED = "routed";
 export const REQUIREMENT_REREVIEWED = "rereviewed";
 export const REQUIREMENT_REAPPROVED = "reapproved";
+export const REQUIREMENT_TRIAGED = "triaged";
 export const REQUIREMENT_HELD = "held";
 
 export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", version: "1" };
@@ -64,6 +67,9 @@ export const GET_FILE: ExecutorPin = { id: "graphloom.github/get-file", version:
 export const LIST_ISSUE_COMMENTS: ExecutorPin = { id: "graphloom.github/list-issue-comments", version: "1" };
 export const ADD_LABELS: ExecutorPin = { id: "graphloom.github/add-labels", version: "1" };
 export const UPDATE_ISSUE: ExecutorPin = { id: "graphloom.github/update-issue", version: "1" };
+export const LIST_JOBS: ExecutorPin = { id: "graphloom.github/list-jobs", version: "1" };
+export const GET_JOB_LOG: ExecutorPin = { id: "graphloom.github/get-job-log", version: "1" };
+export const RERUN_FAILED_JOBS: ExecutorPin = { id: "graphloom.github/rerun-failed-jobs", version: "1" };
 export const CREATE_ISSUE_COMMENT: ExecutorPin = { id: "graphloom.github/create-issue-comment", version: "1" };
 
 /** A stage label the maintainer may still set by hand; pr-maintain applies it nowhere and the other graphs treat it as a stage label (ambiguity check). */
@@ -124,6 +130,8 @@ export const OUTCOME = {
   roundCap: "round-cap",
   reapproved: "reapproved",
   notReapproved: "not-reapproved",
+  ciRerun: "ci-rerun",
+  ciTriageDryRun: "ci-triage-dry-run",
 } as const;
 
 /**

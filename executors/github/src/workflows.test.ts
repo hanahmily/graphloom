@@ -227,3 +227,57 @@ describe("graphloom.github/approve-workflow-run", () => {
     expect(server.requests).toHaveLength(0);
   });
 });
+
+describe("graphloom.github/rerun-failed-jobs", () => {
+  const failedCi = (id: number, fields: Partial<FakeWorkflowRun> = {}): FakeWorkflowRun => ci(id, { conclusion: "failure", ...fields });
+  const rerun = (runId: number, expectedHead = HEAD, expectedAttempt = 1) => ({ owner: "acme", repo: "app", runId, expectedHead, expectedAttempt, idempotencyKey: `rerun-${runId}` });
+  const reruns = (server: FakeGitHub) => server.requests.filter((r) => r.method === "POST" && r.path.endsWith("/rerun-failed-jobs"));
+
+  it("reruns the failed jobs of a failed run of the judged head and attempt", async () => {
+    const server = await fake([failedCi(51)]);
+    const r = await run(server, "rerun-failed-jobs", rerun(51));
+    expect(r.status).toBe("ok");
+    expect(github(r)).toMatchObject({ operation: "rerun-failed-jobs", outcome: "rerun", target: { runId: 51, expectedHead: HEAD, expectedAttempt: 1 } });
+    expect(reruns(server)).toHaveLength(1);
+    expect(server.workflowRuns[0]).toMatchObject({ runAttempt: 2, status: "queued" });
+  });
+
+  it("writes nothing for another head, a later attempt (rerun already) or a run that did not fail", async () => {
+    const server = await fake([failedCi(51, { headSha: OTHER }), failedCi(52, { runAttempt: 2 }), failedCi(53, { conclusion: "success" }), failedCi(54, { status: "in_progress", conclusion: null })]);
+    expect(github(await run(server, "rerun-failed-jobs", rerun(51))).outcome).toBe("superseded");
+    expect(github(await run(server, "rerun-failed-jobs", rerun(52))).outcome).toBe("reconciled");
+    expect(github(await run(server, "rerun-failed-jobs", rerun(53))).outcome).toBe("not-failed");
+    expect(github(await run(server, "rerun-failed-jobs", rerun(54))).outcome).toBe("not-failed");
+    expect(reruns(server)).toHaveLength(0);
+  });
+
+  it("a refusal is definite (effects none); a dropped connection that did apply is confirmed by a re-read; an unknown one is ambiguous and not retried", async () => {
+    const forbidden = await fake([failedCi(51, { approve: "forbidden" })]);
+    const refused = await run(forbidden, "rerun-failed-jobs", rerun(51));
+    expect(refused).toMatchObject({ status: "failed", effects: "none" });
+    expect(github(refused).outcome).toBe("refused");
+
+    const dropped = await fake([failedCi(52)]);
+    dropped.dropAfterNextWrite();
+    const confirmed = await run(dropped, "rerun-failed-jobs", rerun(52));
+    expect(confirmed.status).toBe("ok");
+    expect(github(confirmed).outcome).toBe("rerun");
+
+    const down = await fake([failedCi(53)]);
+    down.refuseNext("POST", "/repos/acme/app/actions/runs/53/rerun-failed-jobs", 503, "Unavailable");
+    const unknown = await run(down, "rerun-failed-jobs", rerun(53));
+    expect(unknown.status).toBe("failed");
+    expect(unknown.effects).toBeUndefined();
+    expect(github(unknown).outcome).toBe("ambiguous");
+    expect(reruns(down)).toHaveLength(1);
+  });
+
+  it("refuses an input without the judged attempt or with extra fields, and needs the write credential", async () => {
+    const server = await fake([failedCi(51)]);
+    expect((await run(server, "rerun-failed-jobs", { owner: "acme", repo: "app", runId: 51, expectedHead: HEAD, idempotencyKey: "k" })).summary).toMatch(/schema validation/);
+    expect((await run(server, "rerun-failed-jobs", { ...rerun(51), force: true })).summary).toMatch(/schema validation/);
+    const anonymous = await run(server, "rerun-failed-jobs", rerun(51), "");
+    expect(anonymous.summary).toMatch(/credential/);
+    expect(server.requests).toHaveLength(0);
+  });
+});

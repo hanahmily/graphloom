@@ -69,7 +69,7 @@ export interface FakePull {
   createdAt?: string;
   maintainerCanModify?: boolean;
   /** The head commit's check suites (`action_required`: workflow runs waiting for a maintainer's approval). */
-  checkSuites?: { status: string; conclusion: string | null }[];
+  checkSuites?: { status: string; conclusion: string | null; updatedAt?: string }[];
   /** The head commit's statuses (`GET .../commits/:sha/status`); the combined state is derived (failure/error > pending > success). */
   commitStatuses?: { context: string; state: "success" | "failure" | "error" | "pending" }[];
   /** Each reviewer's latest review, as list-pull-states returns them (GraphQL `latestReviews`). */
@@ -951,6 +951,15 @@ export async function startFakeGitHub(
       const run = workflowRuns.find((r) => String(r.id) === sub);
       if (run === undefined) return send(res, 404, { message: "Not Found" });
       if (parts[6] === undefined && method === "GET") return send(res, 200, rawRun(run));
+      if (parts[6] === "rerun-failed-jobs" && method === "POST") {
+        if (run.approve === "forbidden") return send(res, 403, { message: "Resource not accessible by integration" });
+        if (run.status !== "completed" && run.status !== undefined) return send(res, 403, { message: "Workflow is already running" });
+        run.runAttempt = (run.runAttempt ?? 1) + 1;
+        run.status = "queued";
+        run.conclusion = null;
+        if (interruptWrite(req)) return;
+        return send(res, 201, {});
+      }
       if (parts[6] === "approve" && method === "POST") {
         if (run.approve === "forbidden") return send(res, 403, { message: "Resource not accessible by integration" });
         if (run.approve === "raced") {
@@ -1388,7 +1397,7 @@ function graphql(
                 })(),
                 files: { totalCount: (pullFiles.get(p.number) ?? []).length, nodes: (pullFiles.get(p.number) ?? []).slice(0, 100).map((f) => ({ path: f.filename, changeType: (f.status ?? "modified").toUpperCase() })) },
                 latestReviews: { nodes: (p.latestReviews ?? []).map((r) => ({ state: r.state.toUpperCase(), author: { login: r.user }, ...(r.association !== undefined ? { authorAssociation: r.association } : {}), commit: { oid: r.commit ?? p.headSha ?? "abc123" } })) },
-                commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase() })) }, statusCheckRollup: rollupOf(p) } }] },
+                commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase(), ...(c.updatedAt !== undefined ? { updatedAt: c.updatedAt } : {}) })) }, statusCheckRollup: rollupOf(p) } }] },
               };
             }),
             pageInfo: { hasNextPage: end < all.length, endCursor: end < all.length ? cursorOf(end) : null },

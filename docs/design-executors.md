@@ -255,8 +255,8 @@ described below, but not effects elsewhere on the machine.
   inline comments), `add-labels`, `remove-labels`, `transition-stage-label` (0.11.0: one
   guarded `PUT .../labels` that replaces the `gl:` stage label bound to the head the caller read,
   with the outcomes `updated`, `reconciled`, `stale` and `moved`; [pr-maintain §15](design-pr-maintain.md#15-route-the-stage-label-of-a-prepared-pull-request-decided-2026-12-18-built-in-080)), `update-issue` (title,
-  body, and milestone; a `null` milestone removes it), and `approve-workflow-run`
-  (0.7.0, below). The label executors and
+  body, and milestone; a `null` milestone removes it), `approve-workflow-run`
+  (0.7.0, below) and `rerun-failed-jobs` (0.18.0, below). The label executors and
   `update-issue` accept either an issue or a pull request number.
 - `approve-workflow-run` takes `{ owner, repo, runId, expectedHead, idempotencyKey }`
   and approves one workflow run that waits for a maintainer
@@ -275,6 +275,16 @@ described below, but not effects elsewhere on the machine.
   outcome `ambiguous` and no effects declaration, which goes to recovery. Evidence:
   `{ github: { operation: "approve-workflow-run", outcome, run, target, idempotencyKey } }`.
   pr-maintain's Approve uses it ([pr-maintain §13.7](design-pr-maintain.md#137-approve-built-in-040)).
+- `rerun-failed-jobs` (0.18.0) takes `{ owner, repo, runId, expectedHead, expectedAttempt, idempotencyKey }`
+  and reruns the failed jobs of one completed workflow run
+  (`POST /repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs`; the write token needs `actions: write`, the
+  same `github.writeTokenEnv` grant as `approve-workflow-run`). It reads the run first: another `head_sha` is
+  `superseded`, a `run_attempt` past `expectedAttempt` is `reconciled` (rerun already), a run that is not a
+  completed `failure`, `timed_out` or `startup_failure` is `not-failed`; none of these writes. A rerun is `rerun`.
+  GitHub's refusal is a definite failure, outcome `refused` (or `rate-limited`), with `effects: "none"`. After an
+  ambiguous failure it re-reads the run: an attempt past `expectedAttempt` is `rerun`; otherwise a failure with the
+  outcome `ambiguous` and no effects declaration (never retried inside the executor, since a second rerun is not
+  idempotent). pr-maintain's CI triage uses it ([pr-maintain §18](design-pr-maintain.md#18-ci-triage-rerun-an-unrelated-failure-once-decided-2026-12-28-built-in-0190)).
 
 How the package behaves:
 

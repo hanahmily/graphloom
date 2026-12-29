@@ -350,6 +350,31 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(off.skipped?.[0]?.reason).toMatch(/nothing to prepare/);
   });
 
+  it("ci.triage (§18): a red CI's subject names when the head's check suites last changed, so a rerun that fails again lists the head once more; off, the subject is unchanged", () => {
+    const set = (route: Record<string, unknown>, triage?: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, route, ...(triage !== undefined ? { ci: { triage } } : {}) });
+    const red = (updatedAt: string | null) => pull(2, { ...ok, mergeState: "blocked", ciState: "failure", checkSuites: [{ status: "completed", conclusion: "success", updatedAt: "2026-12-29T01:00:00Z" }, { status: "completed", conclusion: "failure", updatedAt }] });
+    const stamp = (iso: string): string => Math.floor(Date.parse(iso) / 1000).toString(36);
+    const first = loopCandidates(round1(set({ enabled: true }, { enabled: true }), [red("2026-12-29T01:05:00Z")])) as { candidates: { key: string }[] };
+    expect(first.candidates.map((c) => c.key)).toEqual([`${key(2)}-route-red-triage-${stamp("2026-12-29T01:05:00Z")}-live`]);
+    // The rerun settles red again: the suite changed, so the head is a new subject; the same state is the same subject.
+    const again = loopCandidates(round1(set({ enabled: true }, { enabled: true }), [red("2026-12-29T01:20:00Z")])) as { candidates: { key: string }[] };
+    expect(again.candidates[0]!.key).not.toBe(first.candidates[0]!.key);
+    expect((loopCandidates(round1(set({ enabled: true }, { enabled: true }), [red("2026-12-29T01:05:00Z")])) as { candidates: { key: string }[] }).candidates[0]!.key).toBe(first.candidates[0]!.key);
+    // A workflow that was still going and finishes green also changes a suite: the head is listed again, so a run that waited is not stuck.
+    const finished = pull(2, { ...ok, mergeState: "blocked", ciState: "failure", checkSuites: [{ status: "completed", conclusion: "success", updatedAt: "2026-12-29T01:30:00Z" }, { status: "completed", conclusion: "failure", updatedAt: "2026-12-29T01:05:00Z" }] });
+    expect((loopCandidates(round1(set({ enabled: true }, { enabled: true }), [finished])) as { candidates: { key: string }[] }).candidates[0]!.key).toBe(`${key(2)}-route-red-triage-${stamp("2026-12-29T01:30:00Z")}-live`);
+    // A dry run is its own subject, as route.dryRun is.
+    expect((loopCandidates(round1(set({ enabled: true }, { enabled: true, dryRun: true }), [red("2026-12-29T01:05:00Z")])) as { candidates: { key: string }[] }).candidates[0]!.key).toBe(`${key(2)}-route-red-triage-${stamp("2026-12-29T01:05:00Z")}-dry-live`);
+    // Off (or enabled false), or a listing that gave no time: the subject is the one it always was.
+    expect((loopCandidates(round1(set({ enabled: true }), [red("2026-12-29T01:05:00Z")])) as { candidates: { key: string }[] }).candidates[0]!.key).toBe(`${key(2)}-route-red-live`);
+    expect((loopCandidates(round1(set({ enabled: true }, { enabled: false }), [red("2026-12-29T01:05:00Z")])) as { candidates: { key: string }[] }).candidates[0]!.key).toBe(`${key(2)}-route-red-live`);
+    const untimed = pull(2, { ...ok, mergeState: "blocked", ciState: "failure", checkSuites: [{ status: "completed", conclusion: "failure" }] });
+    expect((loopCandidates(round1(set({ enabled: true }, { enabled: true }), [untimed])) as { candidates: { key: string }[] }).candidates[0]!.key).toBe(`${key(2)}-route-red-live`);
+    // Green CI is never a triage subject.
+    const green = loopCandidates(round1(set({ enabled: true }, { enabled: true }), [pull(1, { ...ok, mergeState: "blocked", ciState: "success", checkSuites: [{ status: "completed", conclusion: "success", updatedAt: "2026-12-29T01:00:00Z" }] })])) as { candidates: { key: string }[] };
+    expect(green.candidates.map((c) => c.key)).toEqual([`${key(1)}-route-ok-live`]);
+  });
+
   it("lists the maintainer's pull requests like everybody else's with loop.includeAuthor", () => {
     const all = profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] } });
     const reply = loopCandidates(round1(all, [

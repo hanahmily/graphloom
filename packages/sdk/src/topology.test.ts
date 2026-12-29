@@ -287,7 +287,7 @@ describe("the shipped plugins as implicit chains", () => {
     "ci-failure-scan": ["scan", "extract", "cluster", "summarize"],
     "pr-review": ["fetch", "report", "review", "draft", "publish"],
     "pr-intake-review": ["fetch", "report", "answers", "publish"],
-    "pr-maintain": ["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "rereview", "reapprove", "hold"],
+    "pr-maintain": ["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "rereview", "reapprove", "triage", "hold"],
   };
 
   it("covers every shipped graph plugin", () => {

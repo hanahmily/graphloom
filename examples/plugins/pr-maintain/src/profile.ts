@@ -69,7 +69,7 @@ export interface MaintainSection {
    * optional) replaces the fix profile's `protectedPaths` for condition 4 (the diff check) only; unset, that list is
    * used. `.github/` and what the trusted workflows run hold the pull request whatever it says.
    */
-  ci?: { autoApprove: boolean; trustedWorkflows: string[]; protectedPaths?: string[]; /** 0.17.0 (§17.3): approve a waiting pull request's runs under the trust policy without the maintainer's approval of the head, so CI runs before any review. */ approveBeforeReview?: boolean };
+  ci?: { autoApprove: boolean; trustedWorkflows: string[]; protectedPaths?: string[]; /** 0.17.0 (§17.3): approve a waiting pull request's runs under the trust policy without the maintainer's approval of the head, so CI runs before any review. */ approveBeforeReview?: boolean; /** 0.19.0 (§18): rerun the failed jobs of a failed check that is unrelated to the pull request, once per head and failure fingerprint. */ triage?: TriageConfig };
   /**
    * Describe's classifier (§13.3): a read-only agent job that picks the kind label a pull request lacks, among the labels
    * `routing` names, from its title, description and a bounded diff. Off unless this section is present.
@@ -88,6 +88,13 @@ export interface MaintainSection {
    * "would move it to ..." without writing a label or a comment.
    */
   route?: { enabled: boolean; dryRun: boolean; /** 0.17.0 (§17): a fix goes to `gl:intake-review` first too. */ intakeFirst?: boolean; /** 0.17.0 (§17.2): a clean review of the head advances the pull request to the next stage. */ advance?: AdvanceConfig; reReview?: ReReviewConfig };
+}
+
+/** `ci.triage` (§18): off unless `enabled`; `dryRun` classifies and records "would rerun" without writing; at most `maxRerunsPerDay` reruns per pull request per 24 hours. */
+export interface TriageConfig {
+  enabled: boolean;
+  dryRun: boolean;
+  maxRerunsPerDay: number;
 }
 
 /** `route.advance` (§17.2): off unless `enabled`; `dryRun` records "would move it to ..." without writing. */
@@ -161,6 +168,7 @@ function section(config: Record<string, unknown>): MaintainSection {
   describing(s, out);
   if (s.merge !== undefined) merging(s, out);
   if (s.route !== undefined) routing(s, out);
+  need(out.ci?.triage?.enabled !== true || out.route?.enabled === true, `graphs["pr-maintain"].ci.triage needs graphs["pr-maintain"].route enabled: a rerun happens in place of Route's red-CI path, and an unrelated failure is judged where Route would label it`);
   if (s.loop === undefined) {
     need(out.holds !== "label", 'graphs["pr-maintain"].holds "label" needs loop.author: the maintainer\'s login, whose pull requests the contributor loop leaves to the author loop');
     return out;
@@ -263,7 +271,7 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
   if (s.ci !== undefined) {
     need(isObject(s.ci), `${where("ci")} must be { "autoApprove": true, "trustedWorkflows": [".github/workflows/<file>.yml", ...] }`);
     const c = s.ci as Record<string, unknown>;
-    onlyKeys(c, where("ci"), ["autoApprove", "trustedWorkflows", "protectedPaths", "approveBeforeReview"]);
+    onlyKeys(c, where("ci"), ["autoApprove", "trustedWorkflows", "protectedPaths", "approveBeforeReview", "triage"]);
     need(c.approveBeforeReview === undefined || typeof c.approveBeforeReview === "boolean", `${where("ci.approveBeforeReview")} must be true or false (false, the default: with update.scope "all" the maintainer's approval of the head comes before CI is approved)`);
     need(c.autoApprove === undefined || typeof c.autoApprove === "boolean", `${where("ci.autoApprove")} must be true or false (false, the default: the maintainer approves contributors' workflow runs)`);
     const list = c.trustedWorkflows ?? [];
@@ -272,6 +280,16 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
       `${where("ci.trustedWorkflows")} must list at most 64 workflow files as .github/workflows/<file>.yml (or .yaml)`,
     );
     out.ci = { autoApprove: c.autoApprove === true, trustedWorkflows: [...new Set(list as string[])], ...(c.approveBeforeReview === true ? { approveBeforeReview: true } : {}) };
+    if (c.triage !== undefined) {
+      need(isObject(c.triage), `${where("ci.triage")} must be { "enabled": true, "dryRun": true, "maxRerunsPerDay": 5 }`);
+      const t = c.triage as Record<string, unknown>;
+      onlyKeys(t, where("ci.triage"), ["enabled", "dryRun", "maxRerunsPerDay"]);
+      need(t.enabled === undefined || typeof t.enabled === "boolean", `${where("ci.triage.enabled")} must be true or false (false, the default: a red check goes to gl:awaiting-author as before)`);
+      need(t.dryRun === undefined || typeof t.dryRun === "boolean", `${where("ci.triage.dryRun")} must be true or false (true: classify a failed check and record it, rerun nothing)`);
+      need(t.maxRerunsPerDay === undefined || (Number.isSafeInteger(t.maxRerunsPerDay) && (t.maxRerunsPerDay as number) >= 1 && (t.maxRerunsPerDay as number) <= 50), `${where("ci.triage.maxRerunsPerDay")} must be a whole number from 1 to 50 (default 5): the most reruns one pull request gets in 24 hours`);
+      need(t.enabled !== true || out.holds === "label", `${where("ci.triage")} needs holds "label": only the contributor loop triages a failed check`);
+      out.ci.triage = { enabled: t.enabled === true, dryRun: t.dryRun === true, maxRerunsPerDay: (t.maxRerunsPerDay as number | undefined) ?? 5 };
+    }
     if (c.protectedPaths !== undefined) {
       const pp = c.protectedPaths;
       need(

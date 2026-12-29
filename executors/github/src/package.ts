@@ -46,6 +46,7 @@ export const GITHUB_EXECUTOR_IDS = [
   "graphloom.github/transition-stage-label",
   "graphloom.github/update-issue",
   "graphloom.github/approve-workflow-run",
+  "graphloom.github/rerun-failed-jobs",
 ] as const;
 
 /** Host-facing declaration; the host runs `entryModule` in an executor process and never imports it. */
