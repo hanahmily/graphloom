@@ -87,6 +87,12 @@ describe("Already covered?", () => {
     expect(stopOf(merged).blocker).toContain(`${FP}: uncovered`);
   });
 
+  it("enforces maxPulls exactly: pulls past it are dropped and the list is not complete", () => {
+    const many = Array.from({ length: 5 }, (_, i) => open(100 + i, `Unrelated ${i}`));
+    const r = run(many, { config: sampleConfig({ analyze: { enabled: true }, covered: { maxPulls: 3 } }) });
+    expect(stopOf(r).blocker).toContain("list was cut at 3");
+  });
+
   it("reports a stale open pull request and still opens nothing", () => {
     const r = run([open(15, "ci: fix", { headRef: `graphloom/ci-fix/${FP}`, updatedAt: "2026-12-10T10:00:00Z" })]);
     expect(stopOf(r).blocker).toContain("stale: #15 is open and was last updated 2026-12-10T10:00:00Z");

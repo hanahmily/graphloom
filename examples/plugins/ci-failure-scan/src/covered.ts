@@ -91,12 +91,14 @@ interface Listing {
   complete: boolean;
 }
 
-const listingOf = (evidence: readonly EvidenceRecord[], state: "open" | "closed"): Listing | undefined => {
+const listingOf = (evidence: readonly EvidenceRecord[], state: "open" | "closed", max: number): Listing | undefined => {
   const read = githubReads(evidence, LIST_PULLS.id, COVERED_STAGE).filter((r) => r.query["state"] === state).at(-1);
   if (read === undefined) return undefined;
   const items = Array.isArray(read.github["items"]) ? read.github["items"] : [];
   const page = isObject(read.github["page"]) ? read.github["page"] : {};
-  return { pulls: items.flatMap((i) => pullOf(i) ?? []), complete: page["complete"] === true };
+  // The bound is exact: pulls past `max` are dropped and the list is then not complete.
+  const pulls = items.flatMap((i) => pullOf(i) ?? []);
+  return { pulls: pulls.slice(0, max), complete: page["complete"] === true && pulls.length <= max };
 };
 
 /** The files each read `list-pull-files` returned, by pull request number, and the pull requests whose listing was cut. */
@@ -155,8 +157,8 @@ export function coverageState(profile: Profile, w: Window, est: readonly Establi
     const f = executorFailureOf(r);
     return f !== undefined && f.stageId === COVERED_STAGE && !stale(r);
   });
-  const open = listingOf(evidence, "open");
-  const closed = listingOf(evidence, "closed");
+  const open = listingOf(evidence, "open", profile.covered.maxPulls);
+  const closed = listingOf(evidence, "closed", profile.covered.maxPulls);
   const pagesFor = Math.ceil(profile.covered.maxPulls / 100);
   const listing = (state: "open" | "closed"): PlannedRead => ({ executor: LIST_PULLS, input: { owner: profile.owner, repo: profile.repo, state, perPage: Math.min(100, profile.covered.maxPulls), maxPages: pagesFor }, label: `list the ${state} pull requests of ${profile.project} (at most ${profile.covered.maxPulls})` });
   if (!failed) {
