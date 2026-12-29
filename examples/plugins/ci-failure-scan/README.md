@@ -35,7 +35,9 @@ Read the repository's `.github/workflows` once and list the workflows to watch.
 | `ledger.retainDays` | 14 | |
 | `loop` | absent | `{}` marks the profile loopable (the schedule is the loop file's) |
 
-The later phases' sections (`report`, `analyze`, `covered`, `fix`, `deliver`) are accepted only in their off state.
+`report` (0.2.0, off): `publish` (default false), `repo` (`owner/name` of the pages repository, required when publishing), `branch`, `keep` (1..10, default 10), `pagesBaseUrl` (https). When on and the runner grants `graphloom.github/publish-report` (`github.reportTokenEnv`), Summarize publishes the day's page `ci/<owner>-<repo>/<yyyy-mm-dd>/index.html` after the summary and before the ledger write; the link ends the run's result. A failed publication is tried twice and is never a stop. Each cluster carries its recurrence (windows, failures and runs of the same fingerprint in the retained windows before this one, from the ledger's `hist/` tree).
+
+The later phases' sections (`analyze`, `covered`, `fix`, `deliver`) are accepted only in their off state.
 
 ## The loop
 

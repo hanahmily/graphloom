@@ -27,7 +27,7 @@ export const MAX_SEEN = 1_500;
 /** Characters of entries per argument of the write command. */
 const ENTRY_CHUNK = 3_500;
 
-const READ = String.raw`set -eu; ref="$1"; win="$2"; since="$3"; max="$4"; until="$5"; seenSince="$6"
+const READ = String.raw`set -eu; ref="$1"; win="$2"; since="$3"; max="$4"; until="$5"; seenSince="$6"; histSince="$7"; dayStart="$8"
 ${GIT}
 body() {
 if ! cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then echo "ledger absent"; echo end; return 0; fi
@@ -38,6 +38,12 @@ n=$(printf '%s' "$all" | grep -c . || true)
 if [ "$n" -gt "$max" ]; then echo "limit $n"; elif [ "$n" -gt 0 ]; then printf '%s\n' "$all" | sed 's/^/seen /'; fi
 fi
 if t=$(g rev-parse --verify --quiet "$cur:windows"); then g ls-tree --name-only "$t" | awk -v s="$since" '$0 >= s' | head -n 48 | sed 's/^/window /'; fi
+if h=$(g rev-parse --verify --quiet "$cur:hist"); then
+for d in $(g ls-tree --name-only "$h" | awk -v a="$histSince" -v b="$win" '$0 >= a && $0 < b'); do g ls-tree --name-only "$h:$d" | sed "s/^/hist $d /"; done | head -n 4000
+fi
+if t=$(g rev-parse --verify --quiet "$cur:windows"); then
+for d in $(g ls-tree --name-only "$t" | awk -v a="$dayStart" -v b="$win" '$0 >= a && $0 < b'); do printf 'headline %s %s\n' "$d" "$(g cat-file -p "$t:$d" | head -n 1 | tr -d '\r' | cut -c1-400)"; done
+fi
 echo end
 }
 out=$(body)
@@ -49,18 +55,24 @@ ${IDENTITY}
 ${GIT}
 ents=""; while [ "$n" -gt 0 ]; do ents="$ents$1
 "; shift; n=$((n - 1)); done
+m="$1"; shift; hents=""; while [ "$m" -gt 0 ]; do hents="$hents$1
+"; shift; m=$((m - 1)); done
 tab=$(printf '\t'); try=0
 empty=$(printf '' | g hash-object -w --stdin)
 hl=$(printf '%s\n' "$headline" | g hash-object -w --stdin)
 wt=$(printf '%s' "$ents" | while IFS= read -r e; do if [ -n "$e" ]; then printf '100644 blob %s\t%s\n' "$empty" "$e"; fi; done | g mktree)
+ht=$(printf '%s' "$hents" | while IFS= read -r e; do if [ -n "$e" ]; then printf '100644 blob %s\t%s\n' "$empty" "$e"; fi; done | g mktree)
 zero=$(g hash-object --stdin </dev/null | tr '0-9a-f' '0')
 while :; do
-if cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then seen=$(g rev-parse --verify --quiet "$cur:seen" || true); wins=$(g rev-parse --verify --quiet "$cur:windows" || true); else cur=absent; seen=""; wins=""; fi
+if cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then seen=$(g rev-parse --verify --quiet "$cur:seen" || true); hist=$(g rev-parse --verify --quiet "$cur:hist" || true); wins=$(g rev-parse --verify --quiet "$cur:windows" || true); else cur=absent; seen=""; hist=""; wins=""; fi
 old=""; if [ -n "$seen" ]; then old=$(g rev-parse --verify --quiet "$seen:$win" || true); fi
 mine=$({ if [ -n "$old" ]; then g ls-tree "$old"; fi; g ls-tree "$wt"; } | sort -u | g mktree)
 keep=$({ if [ -n "$seen" ]; then g ls-tree "$seen" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '040000 tree %s\t%s\n' "$mine" "$win"; } | g mktree)
+oldh=""; if [ -n "$hist" ]; then oldh=$(g rev-parse --verify --quiet "$hist:$win" || true); fi
+hmine=$({ if [ -n "$oldh" ]; then g ls-tree --name-only "$oldh"; fi; g ls-tree --name-only "$ht"; } | awk '{ split($0,a,"-"); f[a[1]]+=a[2]; if (a[3]+0 > r[a[1]]+0) r[a[1]]=a[3] } END { for (k in f) print k "-" f[k] "-" r[k] }' | while IFS= read -r e; do printf '100644 blob %s\t%s\n' "$empty" "$e"; done | g mktree)
+hkeep=$({ if [ -n "$hist" ]; then g ls-tree "$hist" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '040000 tree %s\t%s\n' "$hmine" "$win"; } | g mktree)
 wk=$({ if [ -n "$wins" ]; then g ls-tree "$wins" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '100644 blob %s\t%s\n' "$hl" "$win"; } | g mktree)
-tree=$(printf '040000 tree %s\tseen\n040000 tree %s\twindows\n' "$keep" "$wk" | g mktree)
+tree=$(printf '040000 tree %s\thist\n040000 tree %s\tseen\n040000 tree %s\twindows\n' "$hkeep" "$keep" "$wk" | g mktree)
 if [ "$cur" = absent ]; then expect="$zero"; new=$(g commit-tree "$tree" -m "$msg"); else expect="$cur"; new=$(g commit-tree "$tree" -p "$cur" -m "$msg"); fi
 if g update-ref "$ref" "$new" "$expect" 2>/dev/null; then echo "advanced $new"; echo "cur $cur"; exit 0; fi
 try=$((try + 1)); if [ "$try" -gt 3 ]; then echo "ledger moved: the compare-and-swap lost $try races" >&2; exit ${LEDGER_MOVED}; fi
@@ -77,28 +89,33 @@ export const GAP_HOURS = 12;
  * windows around it, as far as a deferred failure can reach (`marginHours`, the profile's `ci.scan.createdMarginHours`): a job that
  * completed before a window and was taken by the window its run ended in is held there, up to the margin away.
  */
-export function ledgerReadCommand(w: Window, marginHours = GAP_HOURS): EnvironmentCommand {
+export function ledgerReadCommand(w: Window, marginHours = GAP_HOURS, retainDays = 14): EnvironmentCommand {
   const since = nameOf(w.startMs - GAP_HOURS * HOUR_MS);
   const reach = Math.max(GAP_HOURS, marginHours) * HOUR_MS;
-  return { id: COMMAND.ledgerRead, argv: ["sh", "-c", READ, COMMAND.ledgerRead, LEDGER_REF, w.name, since, String(MAX_SEEN), nameOf(w.startMs + reach), nameOf(w.startMs - reach)], timeoutMs: 60_000 };
+  return { id: COMMAND.ledgerRead, argv: ["sh", "-c", READ, COMMAND.ledgerRead, LEDGER_REF, w.name, since, String(MAX_SEEN), nameOf(w.startMs + reach), nameOf(w.startMs - reach), nameOf(w.startMs - retainDays * DAY_MS), nameOf(Math.floor(w.startMs / DAY_MS) * DAY_MS)], timeoutMs: 60_000 };
 }
 
-export function ledgerWriteCommand(w: Window, entries: readonly string[], headline: string, retainDays: number): EnvironmentCommand {
+export function ledgerWriteCommand(w: Window, entries: readonly string[], hist: readonly string[], headline: string, retainDays: number): EnvironmentCommand {
   const cutoff = nameOf(Math.floor((w.startMs - retainDays * DAY_MS) / HOUR_MS) * HOUR_MS);
   // The command executor takes at most 64 arguments of 4,096 characters: the entries travel packed, one per line, in a few chunks.
-  const chunks: string[] = [];
-  let chunk = "";
-  for (const entry of entries) {
-    if (chunk !== "" && chunk.length + entry.length + 1 > ENTRY_CHUNK) {
-      chunks.push(chunk);
-      chunk = "";
+  const pack = (list: readonly string[]): string[] => {
+    const out: string[] = [];
+    let chunk = "";
+    for (const entry of list) {
+      if (chunk !== "" && chunk.length + entry.length + 1 > ENTRY_CHUNK) {
+        out.push(chunk);
+        chunk = "";
+      }
+      chunk = chunk === "" ? entry : `${chunk}\n${entry}`;
     }
-    chunk = chunk === "" ? entry : `${chunk}\n${entry}`;
-  }
-  if (chunk !== "") chunks.push(chunk);
+    if (chunk !== "") out.push(chunk);
+    return out;
+  };
+  const chunks = pack(entries);
+  const histChunks = pack(hist);
   return {
     id: COMMAND.ledgerWrite,
-    argv: ["sh", "-c", WRITE, COMMAND.ledgerWrite, LEDGER_REF, `ci-failure-scan ${w.name}: ${entries.length} failed job(s)`, w.name, cutoff, headline.replace(/[\r\n\0]+/g, " ").slice(0, 500), String(chunks.length), ...chunks],
+    argv: ["sh", "-c", WRITE, COMMAND.ledgerWrite, LEDGER_REF, `ci-failure-scan ${w.name}: ${entries.length} failed job(s)`, w.name, cutoff, headline.replace(/[\r\n\0]+/g, " ").slice(0, 500), String(chunks.length), ...chunks, String(histChunks.length), ...histChunks],
     timeoutMs: 60_000,
   };
 }
@@ -116,6 +133,12 @@ export function recordCommand(id: string, text: string): EnvironmentCommand {
   return { id, argv: ["sh", "-c", RECORD, id, String(chunks.length), ...chunks], timeoutMs: 60_000 };
 }
 
+export interface ClusterHistory {
+  windows: string[];
+  failures: number;
+  runs: number;
+}
+
 export interface LedgerState {
   /** The ref's commit, or `absent`. */
   baseline: string;
@@ -123,6 +146,10 @@ export interface LedgerState {
   seen: ReadonlySet<string>;
   /** Windows the ledger names within `GAP_HOURS` before the scanned one. */
   windows: ReadonlySet<string>;
+  /** Per cluster fingerprint, what the windows before this one (within `ledger.retainDays`) held: the recurrence. */
+  history: ReadonlyMap<string, ClusterHistory>;
+  /** The headlines of the scans earlier the same UTC day, by window. */
+  headlines: ReadonlyMap<string, string>;
 }
 
 export type Ledger = { ok: true; value: LedgerState; record: EvidenceRecord } | { ok: false; reason: string; failed: boolean };
@@ -138,12 +165,28 @@ export function readLedger(evidence: readonly EvidenceRecord[]): Ledger {
   if (head === null) return { ok: false, reason: `the ledger read printed no ledger line: ${lines[0] ?? ""}`, failed: true };
   const seen = new Set<string>();
   const windows = new Set<string>();
+  const history = new Map<string, ClusterHistory>();
+  const headlines = new Map<string, string>();
   for (const line of lines.slice(1, -1)) {
+    const hist = /^hist ([0-9A-Za-z._-]{1,64}) ([0-9a-f]{12})-(\d{1,9})-(\d{1,9})$/.exec(line);
+    if (hist !== null) {
+      const h = history.get(hist[2]!) ?? { windows: [], failures: 0, runs: 0 };
+      h.windows.push(hist[1]!);
+      h.failures += Number(hist[3]);
+      h.runs += Number(hist[4]);
+      history.set(hist[2]!, h);
+      continue;
+    }
+    const headline = /^headline ([0-9A-Za-z._-]{1,64}) (.*)$/.exec(line);
+    if (headline !== null) {
+      headlines.set(headline[1]!, headline[2]!);
+      continue;
+    }
     const limit = /^limit (\d+)$/.exec(line);
     if (limit !== null) return { ok: false, reason: `the ledger holds ${limit[1]} failed jobs of the last hours, more than the ${MAX_SEEN} a read prints: the seen-set cannot be read whole`, failed: true };
     const m = /^(seen|window) ([0-9A-Za-z._-]{1,64})$/.exec(line);
     if (m === null) return { ok: false, reason: `the ledger read printed an unexpected line: ${line.slice(0, 80)}`, failed: true };
     (m[1] === "seen" ? seen : windows).add(m[2]!);
   }
-  return { ok: true, value: { baseline: head[1]!, seen, windows }, record: run.record };
+  return { ok: true, value: { baseline: head[1]!, seen, windows, history, headlines }, record: run.record };
 }

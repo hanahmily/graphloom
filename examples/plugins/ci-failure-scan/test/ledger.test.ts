@@ -21,7 +21,7 @@ afterEach(() => rmSync(repo, { recursive: true, force: true }));
 const w = (iso: string) => windowAt(Date.parse(iso));
 const run = (argv: string[], env: Record<string, string> = {}) => spawnSync(argv[0]!, argv.slice(1), { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", ...env } });
 const read = (win: ReturnType<typeof w>) => run(ledgerReadCommand(win).argv);
-const write = (win: ReturnType<typeof w>, entries: string[], retainDays = 14) => run(ledgerWriteCommand(win, entries, `headline of ${win.name}`, retainDays).argv);
+const write = (win: ReturnType<typeof w>, entries: string[], retainDays = 14, hist: string[] = []) => run(ledgerWriteCommand(win, entries, hist, `headline of ${win.name}`, retainDays).argv);
 const ledgerOf = (win: ReturnType<typeof w>) => {
   const r = read(win);
   return readLedger([commandEvidence("e1", "ledger-read", { exitCode: r.status ?? 1, stdout: r.stdout })]);
@@ -129,7 +129,7 @@ describe("the write command's arguments", () => {
   it("stay within the command executor's 64 arguments of 4,096 characters for the most a scan may read, and write every entry", () => {
     const win = w("2026-12-28T14:00:00Z");
     const entries = Array.from({ length: 200 }, (_, i) => `${100000000000 + i}-12-${90000000000 + i}`);
-    const argv = ledgerWriteCommand(win, entries, "h".repeat(900), 14).argv;
+    const argv = ledgerWriteCommand(win, entries, [], "h".repeat(900), 14).argv;
     expect(argv.length).toBeLessThanOrEqual(64);
     expect(Math.max(...argv.map((a) => a.length))).toBeLessThanOrEqual(4096);
     expect(run(argv).status).toBe(0);

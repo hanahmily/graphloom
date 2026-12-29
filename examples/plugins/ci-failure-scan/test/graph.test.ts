@@ -28,7 +28,7 @@ describe("a quiet window", () => {
     const argv = (write.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
     // sh -c <script> <id> <ref> <message> <window> <cutoff> <headline> then the entries: none.
     expect(argv[6]).toBe(WINDOW.name);
-    expect(argv.slice(9)).toEqual(["0"]);
+    expect(argv.slice(9)).toEqual(["0", "0"]);
   });
 
   it("hands a ledger write that did not advance to the supervisor and retries nothing silently", () => {
@@ -260,7 +260,10 @@ describe("a window is never scanned twice", () => {
     const write = r.jobs.find((j) => (j.input as { commands?: Array<{ id: string; argv: string[] }> }).commands?.[0]?.id === COMMAND.ledgerWrite)!;
     const argv = (write.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
     // sh -c <script> <id> <ref> <message> <window> <cutoff> <headline> <chunks> <chunk>...: the entries are one chunk, a line each.
-    expect(argv.slice(9)).toEqual(["1", "300-1-3001\n301-1-3002\n302-1-3003"]);
+    expect(argv.slice(9, 11)).toEqual(["1", "300-1-3001\n301-1-3002\n302-1-3003"]);
+    // then the history chunks: one per cluster entry set, `<fingerprint>-<failures>-<runs>` a line each.
+    expect(argv[11]).toBe("1");
+    expect(argv[12]!.split("\n").every((l) => /^[0-9a-f]{12}-\d+-\d+$/.test(l))).toBe(true);
   });
 });
 
