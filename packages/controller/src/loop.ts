@@ -44,6 +44,7 @@ import {
   type EnvironmentDeclaration,
 } from "@graphloom/sdk";
 import { launchMemoryPressure, sweepJobLeftovers, usableLaunchCgroup, type ExecutorSourceOverride, type JobConfinement, type JobContext, type LaunchMemoryPressure, type Runner } from "@graphloom/runner";
+import { dropScratch, scratchDirOf } from "./scratch.js";
 import { runEndTrigger, runTeardown, saveTeardownRecord, teardownOwed } from "./teardown.js";
 import type { PluginHost } from "@graphloom/plugin-host";
 import {
@@ -251,6 +252,8 @@ export async function runNormalLoop(
     if (final !== undefined && deps.managed !== true) {
       const ended = final;
       final = await teardownAtRunEnd(ended, deps.runner).catch(() => ended);
+      // §22: a succeeded run's temporary files and caches go with it. What cannot be removed stays for the delete, which says why.
+      await dropScratch(final).catch(() => false);
     }
     await clearOwnerClaim(state.stateDir);
   }
@@ -3683,11 +3686,6 @@ export function supervisorAdmissionRefusal(
 }
 
 const execFileAsync = promisify(execFile);
-
-/** Run-scoped temp and cache directory every confined job of the run shares. */
-function scratchDirOf(state: DurableRunState): string {
-  return path.join(state.stateDir, "scratch");
-}
 
 /**
  * Where a supervisor-originated job may write: the run's worktree (and the git

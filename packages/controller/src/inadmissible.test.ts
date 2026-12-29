@@ -1341,7 +1341,7 @@ describe.skipIf(confinementUnavailable !== undefined)("supervisor jobs stay insi
     ...writeFileJob("unused", ""),
     input: {
       commands: [
-        { id: "inside", argv: ["sh", "-c", 'echo inside > inside.txt && cat inside.txt && rm inside.txt && echo "$TMPDIR" && echo scratch > "$TMPDIR/t.txt"'] },
+        { id: "inside", argv: ["sh", "-c", 'echo inside > inside.txt && cat inside.txt && rm inside.txt && echo "$TMPDIR" && echo scratch > "$TMPDIR/t.txt" && cat "$TMPDIR/t.txt"'] },
       ],
     },
   });
@@ -1405,7 +1405,8 @@ describe.skipIf(confinementUnavailable !== undefined)("supervisor jobs stay insi
     // The run-scoped temp dir is writable too.
     const scratchTmp = outcome!.stdoutTail.split("\n")[1]!;
     expect(scratchTmp.startsWith(path.join(report.stateDir, "scratch"))).toBe(true);
-    expect(await readFile(path.join(scratchTmp, "t.txt"), "utf8")).toBe("scratch\n");
+    // Read back by the command: a succeeded run keeps no scratch directory.
+    expect(outcome!.stdoutTail.split("\n")[2]).toBe("scratch");
     expect(state.hostChanges).toBeUndefined();
   });
 
@@ -1426,7 +1427,7 @@ describe.skipIf(confinementUnavailable !== undefined)("supervisor jobs stay insi
                 "sh",
                 "-c",
                 // What `go env -w` does: append to the file GOENV names. Also record where state points.
-                'echo GOFLAGS=-x >> "$GOENV"; echo "$GOENV|$GOCACHE|$GOTMPDIR|$TMPDIR|$npm_config_cache|$XDG_CONFIG_HOME"',
+                'echo GOFLAGS=-x >> "$GOENV"; echo "$GOENV|$GOCACHE|$GOTMPDIR|$TMPDIR|$npm_config_cache|$XDG_CONFIG_HOME"; cat "$GOENV"',
               ],
             },
           ],
@@ -1436,12 +1437,11 @@ describe.skipIf(confinementUnavailable !== undefined)("supervisor jobs stay insi
       expect(report.status, report.blocker).toBe("succeeded");
       expect(await readFile(operatorGoEnv, "utf8")).toBe("GOPROXY=https://operator.example\n");
       const scratch = path.join(report.stateDir, "scratch");
-      const [goenv, ...others] = outcomeOf(state)[0]!.stdoutTail.trim().split("|");
-      for (const value of [goenv, ...others]) expect(value!.startsWith(`${scratch}${path.sep}`), value).toBe(true);
+      const [paths, ...goEnvLines] = outcomeOf(state)[0]!.stdoutTail.trim().split("\n");
+      for (const value of paths!.split("|")) expect(value!.startsWith(`${scratch}${path.sep}`), value).toBe(true);
       // The operator's setting carried over once; the write landed in the run.
-      const scoped = await readFile(goenv!, "utf8");
-      expect(scoped).toContain("GOPROXY=https://operator.example");
-      expect(scoped).toContain("GOFLAGS=-x");
+      expect(goEnvLines).toContain("GOPROXY=https://operator.example");
+      expect(goEnvLines).toContain("GOFLAGS=-x");
     } finally {
       if (previous === undefined) delete process.env.GOENV;
       else process.env.GOENV = previous;

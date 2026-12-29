@@ -3104,7 +3104,8 @@ docker run --rm --pull never --name graphloom-<run>-<op> --label graphloom.run=<
 - **Mounts.** Only two mounts are writable: the disposable
   `{ from: "candidate" }` checkout and a per-run build-cache directory under
   the run's scratch. The build cache is reused by the coverage and mutation
-  jobs of one run. Dependency inputs are mounted read-only: the Go module
+  jobs of one run, and goes with the scratch directory once the run succeeded
+  ([core design §22](design-typescript-core.md#22-how-long-a-runs-scratch-directory-lives)). Dependency inputs are mounted read-only: the Go module
   cache, and for npm the operator's cache, installed inside the container
   with `--offline --ignore-scripts`. P1 verifies an offline npm install from
   a read-only cache; if npm needs a writable cache, it gets a per-run copy in

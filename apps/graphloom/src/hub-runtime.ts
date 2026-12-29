@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { access, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { describeTeardownFailure, isClaimStale, readOwnerClaim, releaseManagedRun, teardownEndedRun } from "@graphloom/controller";
+import { describeTeardownFailure, dropEndedRunScratch, isClaimStale, readOwnerClaim, releaseManagedRun, teardownEndedRun } from "@graphloom/controller";
 import { createLinuxHubDriver, formatBytes, launchCgroup, parseCgroupLimit, parseMemoryEvents, type HubDriver } from "@graphloom/hub";
 import type { HubLaunch, HubSubmission, HubObservation, MonitorSnapshot, MonitorSeries, TeardownTrigger } from "@graphloom/sdk";
 import type { HubServiceConfig } from "./hub-config.js";
@@ -72,8 +72,8 @@ export function createHubRuntime(config: HubServiceConfig, wake: () => void): { 
     directory: config.directory, cgroupRoot: config.cgroupRoot, onWake: wake, observe, cleanup,
     memory: { high: config.launchMemoryHigh ?? null, max: config.launchMemoryMax ?? null },
     settleInput: settlePluginLink,
-    // §20: once a launch drained, the run's owed teardown runs through its pinned GraphLoom, outside the launch (and its
-    // watchdog). A runtime older than the teardown has no `__hub-teardown`, and its runs declare none: the hub ignores that.
+    // §20, §22: once a launch drained, the run's owed teardown runs through its pinned GraphLoom, outside the launch (and
+    // its watchdog), and a succeeded run's scratch directory goes. A runtime older than the teardown has no `__hub-teardown`, and its runs declare none: the hub ignores that.
     async settled(submission) {
       // A canceled submission's run has ended; otherwise the run's own state says whether it ended (succeeded, a final stop).
       const trigger = submission.state === "canceled" ? "canceled" : "run-end";
@@ -235,10 +235,24 @@ export async function cleanupOwnedRun(stateDir: string, runId: string, runnerCon
 /**
  * The run-end teardown a drained run still owes (docs/design-typescript-core.md §20), run by the run's pinned
  * GraphLoom for the hub once a launch drained or its submission was canceled. Nothing runs while a controller owns
- * the run; a rehearsal's runs through `rehearsal`, the runner its launches ran on.
+ * the run; a rehearsal's runs through `rehearsal`, the runner its launches ran on. Then a succeeded run's scratch
+ * directory goes (§22), whether or not a teardown was declared, unless one is still owed.
  */
-export async function teardownOwnedRun(stateDir: string, runId: string, runnerConfigFile: string, trigger: TeardownTrigger | "run-end", rehearsal?: Runner): Promise<{ ran: boolean; status?: "ok" | "failed"; detail?: string }> {
+export async function teardownOwnedRun(stateDir: string, runId: string, runnerConfigFile: string, trigger: TeardownTrigger | "run-end", rehearsal?: Runner): Promise<{ ran: boolean; status?: "ok" | "failed"; detail?: string; scratchRemoved?: true }> {
   if (path.basename(stateDir) !== runId) throw new Error("teardown run identity mismatch");
+  const owned = async () => { const owner = await readOwnerClaim(stateDir); return owner !== undefined && !isClaimStale(owner); };
+  let scratchRemoved = false;
+  let result: Awaited<ReturnType<typeof runOwedTeardown>>;
+  try {
+    result = await runOwedTeardown(stateDir, runnerConfigFile, trigger, rehearsal, owned);
+  } finally {
+    // Needs no runner, so a runner config that cannot be read is no reason to keep it.
+    scratchRemoved = await dropEndedRunScratch(stateDir, owned);
+  }
+  return { ...result, ...(scratchRemoved ? { scratchRemoved: true as const } : {}) };
+}
+
+async function runOwedTeardown(stateDir: string, runnerConfigFile: string, trigger: TeardownTrigger | "run-end", rehearsal: Runner | undefined, owned: () => Promise<boolean>): Promise<{ ran: boolean; status?: "ok" | "failed"; detail?: string }> {
   // A rehearsal's teardown runs through the runner its launches ran on (stand-ins, or with --commands run the real
   // command executor), never the operator's.
   let runner = rehearsal;
@@ -247,7 +261,6 @@ export async function teardownOwnedRun(stateDir: string, runId: string, runnerCo
     if (!config) return { ran: false, detail: "runner configuration unavailable for the teardown" };
     runner = createCliRunner(config);
   }
-  const owned = async () => { const owner = await readOwnerClaim(stateDir); return owner !== undefined && !isClaimStale(owner); };
   const record = await teardownEndedRun(stateDir, runner, trigger, owned);
   if (record === undefined) return { ran: false };
   return { ran: true, status: record.status, ...(record.status === "failed" ? { detail: describeTeardownFailure(record) } : {}) };

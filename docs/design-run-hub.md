@@ -658,13 +658,16 @@ in the background through the run's pinned GraphLoom (`__hub-teardown`), outside
 launch and its watchdog: for a canceled submission always, otherwise when the run's
 own state says it ended (it succeeded, or a final stop). A hub launch's controller
 leaves it to the hub, since the owner-exit watchdog would stop a launch whose final
-run is still tearing down. A teardown it could not run stays owed for the purge.
+run is still tearing down. A teardown it could not run stays owed for the purge. The same
+call then removes the scratch directory of a run that succeeded
+([core design §22](design-typescript-core.md#22-how-long-a-runs-scratch-directory-lives)).
 
 ### 4.3 Purging an archived submission's run files
 
 Archiving keeps the run's files: its state directory `<hub directory>/runs/<runId>`
-(state, evidence, scratch, agent sessions), its worktree `<repo>/graphloom/<runId>`
-and its branch. They stay until the operator purges them; nothing removes them
+(state, evidence, agent sessions, and the scratch directory unless the run succeeded:
+[core design §22](design-typescript-core.md#22-how-long-a-runs-scratch-directory-lives)), its worktree
+`<repo>/graphloom/<runId>` and its branch. They stay until the operator purges them; nothing removes them
 automatically. Plain `graphloom delete` refuses a managed run, archived or not, and
 names `hub purge`.
 
