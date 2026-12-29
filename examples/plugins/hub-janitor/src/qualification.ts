@@ -7,7 +7,7 @@ import { createGraph } from "./graph.js";
 import { maintenanceOf } from "./observations.js";
 import { parseProfile } from "./profile.js";
 import {
-  BACKLOG_WORLD, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, fullEvidence, inspectEvidence, inspectPayloads, recordEvidence, runOf,
+  ARCHIVE_BACKLOG_WORLD, BACKLOG_WORLD, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, fullEvidence, inspectEvidence, inspectPayloads, recordEvidence, runOf,
   type ItemOutcome, type Run,
 } from "./samples.js";
 
@@ -81,6 +81,16 @@ const BACKLOG = { name: "hub-janitor", apply: false, history: { maxPurgesPerRun:
 const backlog = runOf(BACKLOG_WORLD, parseProfile(BACKLOG));
 const backlogPayloads = inspectPayloads(BACKLOG_WORLD, parseProfile(BACKLOG));
 const firstPreview = backlogPayloads.findIndex((p) => p["operation"] === "hub-purge-preview");
+const LARGE = { ...APPLYING, history: { maxArchivesPerRun: 500, highWaterSubmissions: 500 } };
+const archiveBacklog = runOf(ARCHIVE_BACKLOG_WORLD, parseProfile(LARGE));
+const archivePages = archiveBacklog.payloads.filter((p) => p["operation"] === "run-inventory" && p["notBefore"] !== undefined).length;
+const firstArchivePage = archiveBacklog.payloads.findIndex((p) => p["operation"] === "run-inventory" && p["notBefore"] !== undefined);
+const planParts = full(archiveBacklog).filter(isPlanRecord).length;
+/** The evidence with the `index`-th plan record left out. */
+const withoutPlanPart = (evidence: EvidenceRecord[], index: number): EvidenceRecord[] => {
+  let seen = -1;
+  return evidence.filter((e) => !isPlanRecord(e) || (seen += 1) !== index);
+};
 const hubDownApplying = runOf(HUB_DOWN_WORLD, parseProfile(APPLYING));
 const planOf = (run: Run) => run.plan as unknown as Record<string, unknown>;
 const swapped = (() => {
@@ -111,6 +121,9 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   observed("a backlog of refused purges is paged through: previews and further inventory pages as the evidence decides", inspectEvidence(backlogPayloads), "passed", BACKLOG),
   observed("paging still owed: every preview so far was refused and the hub listed more", inspectEvidence(backlogPayloads.slice(0, firstPreview + 1)), "inconclusive", BACKLOG),
   observed("a preview where the next page of candidates is due", inspectEvidence([...backlogPayloads.slice(0, firstPreview + 2), backlogPayloads[firstPreview]!]), "failed", BACKLOG),
+  observed(`a backlog of runs to archive is paged through: ${archivePages} further inventory pages before the lookups`, inspectEvidence(archiveBacklog.payloads), "passed", LARGE),
+  observed("an archive backlog of which only the first page was read", inspectEvidence(archiveBacklog.payloads.slice(0, firstArchivePage)), "inconclusive", LARGE),
+  observed("a preview where the next page of runs to archive is due", inspectEvidence([...archiveBacklog.payloads.slice(0, firstArchivePage), backlogPayloads[firstPreview]!]), "failed", LARGE),
   observed("a hub that refuses every purge and cannot answer the lookups is an observation", inspectEvidence(inspectPayloads({ ...HAPPY_WORLD, previewHubProblem: "hub answered 503", lookupHubProblem: "hub answered 503" })), "passed"),
   observed("hub-health without a clock", inspectEvidence(unreachableHealth), "failed"),
   observed("a profile the plugin refuses", inspectEvidence(inspectPayloads(HAPPY_WORLD)), "failed", { name: "x", docker: { minAgeHour: 1 } }),
@@ -131,6 +144,11 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   planned("a container of an archived run the lookup found (it is in no inventory)", full(runOf({ ...HAPPY_WORLD, runStates: { ...HAPPY_WORLD.runStates, "run-succ-1": "purged" } }, parseProfile(REPORT_ONLY))), "passed"),
   planned("a purge cutoff moved, which would let the executor purge younger runs", rewrite(full(reportOnly), "plan", (d) => ({ ...d, purgeBefore: "2099-01-01T00:00:00.000Z" })), "failed"),
   planned("a plan over the cap", rewrite(full(reportOnly), "plan", (d) => ({ ...d, purge: [...(d["purge"] as unknown[]), ...(d["purge"] as unknown[])] })), "failed"),
+  planned(`a long plan recorded in ${planParts} parts`, full(archiveBacklog), "passed", LARGE),
+  planned("a long plan whose last part is not recorded yet", withoutPlanPart(full(archiveBacklog), planParts - 1), "inconclusive", LARGE),
+  planned("a long plan with a part missing in the middle", withoutPlanPart(full(archiveBacklog), 0), "failed", LARGE),
+  planned("a long plan with a part recorded twice", [...full(archiveBacklog), full(archiveBacklog).filter(isPlanRecord).at(-1)!], "failed", LARGE),
+  planned("runs planned before their age by a profile that sets no mark", full(archiveBacklog), "failed", { ...LARGE, history: { maxArchivesPerRun: 500 } }),
   planned("the plan not recorded", without(full(reportOnly), "plan"), "inconclusive"),
   planned("no observations to recompute it from", [recordEvidence("plan", planOf(reportOnly))], "inconclusive"),
 
@@ -148,6 +166,8 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   apply("an outcome the executor does not have", withWrite(applying, 1, (p) => ({ ...p, items: (p["items"] as Record<string, unknown>[]).map((i, n) => (n === 0 ? { ...i, outcome: "deleted" } : i)) })), "failed"),
   apply("a write job beyond the plan", [...full(applying), ...full(applying).filter((e) => operationOf(e) === "hub-purge")], "failed"),
   apply("a planned batch with no result", full(applying).filter((e) => (isRead(e) || isPlanRecord(e) || WRITES.has(operationOf(e))) && operationOf(e) !== "hub-purge"), "inconclusive"),
+  apply("a backlog archived in several batches", full(archiveBacklog), "passed", LARGE),
+  apply("a batch of a backlog that never ran", full(archiveBacklog).filter((e) => isRead(e) || isPlanRecord(e) || operationOf(e) === "hub-archive").slice(0, -1), "inconclusive", LARGE),
   apply("an apply record that hides a refusal", rewrite(full(mixed(applying)), "apply", (d) => ({ ...d, batches: [] })), "failed"),
 
   reported("the report recomputed from the evidence", full(reportOnly), "passed", REPORT_ONLY),
@@ -156,6 +176,8 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   reported("a report that hides the purge the hub refused", rewrite(full(reportOnly), "report", (d) => { const { purgeBlocked: _p, ...rest } = d; void _p; return rest; }), "failed", REPORT_ONLY),
   reported("a report whose headline says nothing was blocked", rewrite(full(reportOnly), "report", (d) => ({ ...d, headline: "report-only: would archive 7, purge 2 and remove 2 container(s); no findings" })), "failed", REPORT_ONLY),
   reported("a backlog report that hides how many purges the hub refused", rewrite(full(backlog), "report", (d) => ({ ...d, purgeBlocked: { ...(d["purgeBlocked"] as Record<string, unknown>), total: 1 } })), "failed", BACKLOG),
+  reported("a report of runs archived early", full(archiveBacklog), "passed", LARGE),
+  reported("a report that hides that the hub was over the high-water mark", rewrite(full(archiveBacklog), "report", (d) => ({ ...d, findings: [] })), "failed", LARGE),
   reported("the report not recorded", without(full(reportOnly), "report"), "inconclusive"),
   reported("a report that says nothing was archived when the executor did", rewrite(full(mixed(applying)), "report", (d) => ({ ...d, result: { ...(d["result"] as Record<string, unknown>), archived: [] } })), "failed", APPLYING),
   reported("a report missing its findings", rewrite(full(reportOnly), "report", (d) => { const { findings: _f, ...rest } = d; void _f; return rest; }), "failed", REPORT_ONLY),

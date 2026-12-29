@@ -8,7 +8,10 @@
  * `observedAt` of `hub-health`.
  */
 import { evidenceOriginOf, type EvidenceRecord } from "@graphloom/sdk";
-import { DAY_MS, EXECUTOR_PREFIX, HOUR_MS, LOOKUP_FACTOR, MAX_LOOKUP_BATCH, MAX_PREVIEW_BATCH, MAX_PURGE_PAGES, SAFE_RUN_ID, WRITE_OPERATIONS, type ReadOperation } from "./constants.js";
+import {
+  DAY_MS, EARLY_MIN_AGE_DAYS, EXECUTOR_PREFIX, HOUR_MS, LOOKUP_FACTOR, MAX_ARCHIVE_PAGES, MAX_INVENTORY_LIMIT, MAX_LOOKUP_BATCH, MAX_PREVIEW_BATCH, MAX_PURGE_PAGES,
+  SAFE_RUN_ID, WRITE_OPERATIONS, type ReadOperation,
+} from "./constants.js";
 import type { Profile } from "./profile.js";
 
 export type Payload = Record<string, unknown>;
@@ -67,6 +70,18 @@ const ISO = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?Z$/;
 /** Milliseconds of an ISO UTC instant as the executors write one, or undefined. */
 export function instantMs(value: unknown): number | undefined {
   if (typeof value !== "string") return undefined;
+  if (instants.has(value)) return instants.get(value);
+  if (instants.size >= MAX_INSTANTS) instants.clear();
+  const ms = parseInstant(value);
+  instants.set(value, ms);
+  return ms;
+}
+
+/** Instants read before: every decision replays the inventories, thousands of rows, from the evidence. */
+const instants = new Map<string, number | undefined>();
+const MAX_INSTANTS = 20_000;
+
+function parseInstant(value: string): number | undefined {
   const parts = ISO.exec(value);
   const ms = Date.parse(value);
   if (parts === null || !Number.isFinite(ms)) return undefined;
@@ -91,6 +106,8 @@ export const isoOf = (ms: number): string => new Date(ms).toISOString();
 
 export type CandidateCategory = "succeeded" | "canceled" | "failed" | "rehearsal" | "janitor" | "purge";
 
+/** The categories a run is archived from; the last of `CANDIDATE_CATEGORIES` is the purge. */
+export const ARCHIVE_CATEGORIES: readonly CandidateCategory[] = ["succeeded", "canceled", "failed", "rehearsal", "janitor"];
 export const CANDIDATE_CATEGORIES: readonly CandidateCategory[] = ["succeeded", "canceled", "failed", "rehearsal", "janitor", "purge"];
 
 export interface CategoryDef {
@@ -102,30 +119,42 @@ export interface CategoryDef {
   notGraph?: string;
   /** The age in days a record must exceed. */
   ageDays(profile: Profile): number;
-  /** Most entries the inventory asks for: the caps for archives, and for the purge inventory the number of candidates previewed. */
+  /** Most entries one inventory call asks for: for archives the per-run cap, within what one call may ask for, and for the purge inventory the number of candidates previewed. */
   limit(profile: Profile): number;
   label: string;
 }
 
+const archiveLimit = (p: Profile): number => Math.min(p.history.maxArchivesPerRun, MAX_INVENTORY_LIMIT);
+
 export const CATEGORIES: Record<CandidateCategory, CategoryDef> = {
-  succeeded: { id: "succeeded", scope: "live", states: ["succeeded"], rehearsal: false, notGraph: JANITOR_GRAPH, ageDays: (p) => p.history.archiveSucceededAfterDays, limit: (p) => p.history.maxArchivesPerRun, label: "succeeded runs to archive" },
-  canceled: { id: "canceled", scope: "live", states: ["canceled"], rehearsal: false, notGraph: JANITOR_GRAPH, ageDays: (p) => p.history.archiveCanceledAfterDays, limit: (p) => p.history.maxArchivesPerRun, label: "canceled runs to archive" },
-  failed: { id: "failed", scope: "live", states: ["failed"], rehearsal: false, ageDays: (p) => p.history.archiveFailedAfterDays, limit: (p) => p.history.maxArchivesPerRun, label: "failed runs to archive" },
-  rehearsal: { id: "rehearsal", scope: "live", states: TERMINAL, rehearsal: true, ageDays: (p) => p.history.archiveRehearsalsAfterDays, limit: (p) => p.history.maxArchivesPerRun, label: "rehearsal runs to archive" },
-  janitor: { id: "janitor", scope: "live", states: ["succeeded", "canceled"], rehearsal: false, graph: JANITOR_GRAPH, ageDays: (p) => p.history.archiveJanitorRunsAfterDays, limit: (p) => p.history.maxArchivesPerRun, label: "the janitor's own succeeded and canceled runs to archive" },
+  succeeded: { id: "succeeded", scope: "live", states: ["succeeded"], rehearsal: false, notGraph: JANITOR_GRAPH, ageDays: (p) => p.history.archiveSucceededAfterDays, limit: archiveLimit, label: "succeeded runs to archive" },
+  canceled: { id: "canceled", scope: "live", states: ["canceled"], rehearsal: false, notGraph: JANITOR_GRAPH, ageDays: (p) => p.history.archiveCanceledAfterDays, limit: archiveLimit, label: "canceled runs to archive" },
+  failed: { id: "failed", scope: "live", states: ["failed"], rehearsal: false, ageDays: (p) => p.history.archiveFailedAfterDays, limit: archiveLimit, label: "failed runs to archive" },
+  rehearsal: { id: "rehearsal", scope: "live", states: TERMINAL, rehearsal: true, ageDays: (p) => p.history.archiveRehearsalsAfterDays, limit: archiveLimit, label: "rehearsal runs to archive" },
+  janitor: { id: "janitor", scope: "live", states: ["succeeded", "canceled"], rehearsal: false, graph: JANITOR_GRAPH, ageDays: (p) => p.history.archiveJanitorRunsAfterDays, limit: archiveLimit, label: "the janitor's own succeeded and canceled runs to archive" },
   purge: { id: "purge", scope: "archived", states: TERMINAL, ageDays: (p) => p.history.purgeAfterDays, limit: (p) => previewLimit(p), label: "archived runs to purge" },
 };
 
-/** The `before` cutoff a category's inventory is asked for, from the hub's own clock. */
-export function cutoffOf(def: CategoryDef, profile: Profile, observedMs: number): string {
-  return isoOf(observedMs - def.ageDays(profile) * DAY_MS);
+/** How many submissions the hub retains, by its own counts per state; undefined when it gave none. */
+export const retainedOf = (hub: Pick<HubObs, "counts">): number | undefined => (hub.counts === undefined ? undefined : Object.values(hub.counts).reduce((a, b) => a + b, 0));
+
+/** Does the hub retain more submissions than the profile's `history.highWaterSubmissions`, if it sets one? Then succeeded runs may be archived before their age. */
+export const overHighWater = (hub: Pick<HubObs, "counts">, profile: Profile): boolean => (retainedOf(hub) ?? 0) > (profile.history.highWaterSubmissions ?? Infinity);
+
+/**
+ * The `before` cutoff a category's inventory is asked for, from the hub's own clock. Over the high-water mark (`over`) the
+ * succeeded runs are asked for from a day old, whatever their configured age.
+ */
+export function cutoffOf(def: CategoryDef, profile: Profile, observedMs: number, over = false): string {
+  const age = def.ageDays(profile);
+  return isoOf(observedMs - (over && def.id === "succeeded" ? Math.min(age, EARLY_MIN_AGE_DAYS) : age) * DAY_MS);
 }
 
 /** The run-inventory input for a category. */
-export function inventoryInput(def: CategoryDef, profile: Profile, observedMs: number): Payload {
+export function inventoryInput(def: CategoryDef, profile: Profile, observedMs: number, over = false): Payload {
   return {
     scope: def.scope,
-    before: cutoffOf(def, profile, observedMs),
+    before: cutoffOf(def, profile, observedMs, over),
     states: [...def.states],
     ...(def.rehearsal !== undefined ? { rehearsal: def.rehearsal } : {}),
     ...(def.graph !== undefined ? { graph: def.graph } : {}),
@@ -147,13 +176,62 @@ export function belongs(def: CategoryDef, entry: InventoryEntry, beforeMs: numbe
 }
 
 /** The inventory as the plan may use it: it answered, it answered the question that was asked, and (the caller's own check) the clock exists. */
-export function usableInventory(def: CategoryDef, inv: InventoryObs | undefined, profile: Profile, observedMs: number): InventoryObs | undefined {
+export function usableInventory(def: CategoryDef, inv: InventoryObs | undefined, profile: Profile, observedMs: number, over = false): InventoryObs | undefined {
   if (inv === undefined || !inv.reachable) return undefined;
-  if (inv.before !== cutoffOf(def, profile, observedMs) || (inv.scope !== undefined && inv.scope !== def.scope)) return undefined;
+  if (inv.before !== cutoffOf(def, profile, observedMs, over) || (inv.scope !== undefined && inv.scope !== def.scope)) return undefined;
   return inv;
 }
 
 export const byAt = (a: { at: number; id: string }, b: { at: number; id: string }): number => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** A run the plan may archive. `early`: a succeeded run younger than its configured age, a candidate only over the high-water mark. */
+export interface ArchiveCandidate { id: string; at: number; early: boolean; entry: InventoryEntry }
+
+/** Runs past their configured age before early ones, each oldest first (then by id, as the executor lists them). */
+const byArchiveOrder = (a: Omit<ArchiveCandidate, "entry">, b: Omit<ArchiveCandidate, "entry">): number => Number(a.early) - Number(b.early) || byAt(a, b);
+
+export interface ArchiveSelection {
+  /** The runs to archive, in order: at most `maxArchivesPerRun`, the early ones last. */
+  chosen: ArchiveCandidate[];
+  /** How many of `chosen` are early. */
+  early: number;
+  /** Every listed run past its configured age, in order. */
+  due: ArchiveCandidate[];
+  /** Every listed succeeded run that may be archived early, in order. */
+  mayBeEarly: ArchiveCandidate[];
+}
+
+/**
+ * What to archive of what the live inventories list so far. Runs past their configured age go first. Over the high-water mark,
+ * succeeded runs from a day old follow, only as many as bring the hub back to the mark.
+ */
+export function selectArchives(inventories: Observations["inventories"], hub: Pick<HubObs, "counts">, profile: Profile, observedMs: number): ArchiveSelection {
+  const over = overHighWater(hub, profile);
+  const due: ArchiveCandidate[] = [];
+  const mayBeEarly: ArchiveCandidate[] = [];
+  const seen = new Set<string>();
+  for (const category of ARCHIVE_CATEGORIES) {
+    const def = CATEGORIES[category];
+    const inv = usableInventory(def, inventories[category], profile, observedMs, over);
+    if (inv === undefined) continue;
+    const dueBefore = instantMs(cutoffOf(def, profile, observedMs))!;
+    const beforeMs = instantMs(inv.before)!;
+    for (const entry of inv.entries) {
+      if (!belongs(def, entry, beforeMs) || seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      const at = instantMs(entry.at)!;
+      const early = at >= dueBefore;
+      (early ? mayBeEarly : due).push({ id: entry.id, at, early, entry });
+    }
+  }
+  due.sort(byAt);
+  mayBeEarly.sort(byAt);
+  const cap = profile.history.maxArchivesPerRun;
+  const taken = due.slice(0, cap);
+  const excess = over ? Math.max(0, retainedOf(hub)! - taken.length - profile.history.highWaterSubmissions!) : 0;
+  const early = mayBeEarly.slice(0, Math.min(excess, cap - taken.length));
+  return { chosen: [...taken, ...early], early: early.length, due, mayBeEarly };
+}
 
 /** The purge candidates the purge inventory lists and the plan accepts, oldest first (by archive time, then id), each once. */
 export function purgeCandidates(inv: InventoryObs | undefined, profile: Profile, observedMs: number): InventoryEntry[] {
@@ -388,7 +466,7 @@ export function parseInventory(payload: Payload | undefined, label: string, prob
 // ---------------------------------------------------------------------------
 // The inspect sequence
 
-export type InspectKey = "hub-health" | "docker-health" | "disk-usage" | "docker-list" | CandidateCategory | `purge-page-${number}` | `purge-preview-${number}` | `run-lookup-${number}`;
+export type InspectKey = "hub-health" | "docker-health" | "disk-usage" | "docker-list" | CandidateCategory | `archive-page-${number}` | `purge-page-${number}` | `purge-preview-${number}` | `run-lookup-${number}`;
 
 export interface InspectStep {
   key: InspectKey;
@@ -402,13 +480,80 @@ const BASE_KEYS: readonly InspectKey[] = ["hub-health", "docker-health", "disk-u
 export function operationOf(key: InspectKey): ReadOperation {
   if (key === "hub-health" || key === "docker-health" || key === "disk-usage" || key === "docker-list") return key;
   if (key.startsWith("purge-preview-")) return "hub-purge-preview";
-  if (key.startsWith("purge-page-")) return "run-inventory";
   if (key.startsWith("run-lookup-")) return "run-lookup";
   return "run-inventory";
 }
 
 /** Where the purge inventory's first page sits among the payloads: after the four probes and the five other inventories. */
 const PURGE_INDEX = BASE_KEYS.length + CANDIDATE_CATEGORIES.indexOf("purge");
+
+/**
+ * The further pages of the archive inventories, replayed from the payloads. One call lists what fits 16 KiB, about 75 entries, so
+ * a backlog needs more: the next page is read from the category whose unlisted entries could still be among the runs the plan
+ * takes, the one with the oldest of them first, until none could, a category is listed whole or `MAX_ARCHIVE_PAGES` were read.
+ * A page starts at the category's newest entry so far (`notBefore`, inclusive). Like the purge phase, the validator replays it.
+ */
+export interface ArchiveWalk {
+  /** The page keys so far, with the next step's key last when its payload is not in yet. */
+  keys: InspectKey[];
+  inputs: Record<string, Payload>;
+  /** The category each page lists. */
+  categories: Record<string, CandidateCategory>;
+  done: boolean;
+  /** The first page of each category as the plan reads it, with the entries of every valid further page merged in. */
+  merged: Partial<Record<CandidateCategory, InventoryObs>>;
+}
+
+export function walkArchive(profile: Profile, payloads: readonly Payload[], problems: string[] = []): ArchiveWalk {
+  const walk: ArchiveWalk = { keys: [], inputs: {}, categories: {}, done: false, merged: {} };
+  const observedMs = instantMs(payloads[0]?.["observedAt"]);
+  for (const [i, category] of ARCHIVE_CATEGORIES.entries()) {
+    const payload = payloads[BASE_KEYS.length + i];
+    if (payload !== undefined) walk.merged[category] = parseInventory(payload, category, problems);
+  }
+  if (observedMs === undefined || payloads.length <= PURGE_INDEX) return walk;
+  const hub = parseHub(payloads[0], []);
+  const over = overHighWater(hub, profile);
+  const cap = profile.history.maxArchivesPerRun;
+  /** Categories with entries the hub has not listed yet, and the last entry listed of each. */
+  const open = new Map<CandidateCategory, Omit<ArchiveCandidate, "entry">>();
+  const lastOf = (category: CandidateCategory): Omit<ArchiveCandidate, "entry"> | undefined => {
+    const def = CATEGORIES[category];
+    const dueBefore = instantMs(cutoffOf(def, profile, observedMs))!;
+    return walk.merged[category]!.entries.map((e) => ({ id: e.id, at: instantMs(e.at)!, early: instantMs(e.at)! >= dueBefore })).sort(byAt).at(-1);
+  };
+  for (const category of ARCHIVE_CATEGORIES) {
+    const inv = usableInventory(CATEGORIES[category], walk.merged[category], profile, observedMs, over);
+    const last = inv?.cut === true ? lastOf(category) : undefined;
+    if (last !== undefined) open.set(category, last);
+  }
+  for (let page = 1; page <= MAX_ARCHIVE_PAGES; page += 1) {
+    const selected = selectArchives(walk.merged, hub, profile, observedMs);
+    // What a category has not listed comes after its last entry: it matters while the plan does not have all it takes from before that.
+    const matters = (last: Omit<ArchiveCandidate, "entry">): boolean => (last.early
+      ? selected.early === selected.mayBeEarly.length && selected.chosen.length < cap && retainedOf(hub)! - selected.chosen.length > profile.history.highWaterSubmissions!
+      : selected.due.filter((c) => byAt(c, last) <= 0).length < cap);
+    const next = [...open].filter(([, last]) => matters(last)).sort(([, a], [, b]) => byArchiveOrder(a, b))[0];
+    if (next === undefined) break;
+    const [category, last] = next;
+    const key: InspectKey = `archive-page-${page}`;
+    walk.keys.push(key);
+    walk.categories[key] = category;
+    walk.inputs[key] = { ...inventoryInput(CATEGORIES[category], profile, observedMs, over), notBefore: isoOf(last.at) };
+    const payload = payloads[PURGE_INDEX + page];
+    if (payload === undefined) return walk;
+    const pageInv = usableInventory(CATEGORIES[category], parseInventory(payload, category, problems), profile, observedMs, over);
+    const inv = walk.merged[category]!;
+    const known = new Set(inv.entries.map((e) => e.id));
+    const added = (pageInv?.entries ?? []).filter((e) => !known.has(e.id));
+    const entries = [...inv.entries, ...added];
+    walk.merged[category] = { ...inv, entries, returned: entries.length, cut: inv.matched > entries.length };
+    // A page that adds nothing new, or is not a usable answer, ends the category's paging (no loop on a hub that repeats itself).
+    if (pageInv?.cut === true && added.length > 0) open.set(category, lastOf(category)!);
+    else open.delete(category);
+  }
+  return { ...walk, done: true };
+}
 
 /**
  * The purge phase of the inspect stage, replayed from the payloads. The oldest purge candidates are previewed (the hub's
@@ -432,11 +577,11 @@ export interface PurgeWalk {
   problem?: string;
 }
 
-export function walkPurge(profile: Profile, payloads: readonly Payload[]): PurgeWalk {
+export function walkPurge(profile: Profile, payloads: readonly Payload[], archive: ArchiveWalk = walkArchive(profile, payloads)): PurgeWalk {
   const walk: PurgeWalk = { keys: [], inputs: {}, done: false, merged: undefined, asked: [], verdicts: {} };
   const observedMs = instantMs(payloads[0]?.["observedAt"]);
   const first = payloads[PURGE_INDEX];
-  if (observedMs === undefined || first === undefined) return walk;
+  if (observedMs === undefined || first === undefined || !archive.done) return walk;
   const ignore: string[] = [];
   const firstInv = parseInventory(first, "purge", ignore);
   const def = CATEGORIES.purge;
@@ -452,7 +597,7 @@ export function walkPurge(profile: Profile, payloads: readonly Payload[]): Purge
   let previewN = 0;
   let found = 0;
   const previewed = new Set<string>();
-  let index = PURGE_INDEX + 1;
+  let index = PURGE_INDEX + 1 + archive.keys.length;
   for (;;) {
     walk.merged = mergedOf();
     if (found >= cap || previewed.size >= limit) return { ...walk, done: true };
@@ -510,10 +655,10 @@ export function lookupBatches(profile: Profile, payloads: readonly Payload[]): s
 
 /**
  * The jobs the inspect stage runs, in order, as far as the payloads so far decide them: the four host probes, then
- * (hub reachable) the six candidate inventories, then the purge phase (`walkPurge`: previews of the oldest purge
+ * (hub reachable) the six candidate inventories, then the further pages of the archive inventories (`walkArchive`), then the purge phase (`walkPurge`: previews of the oldest purge
  * candidates, and further inventory pages) and the lookups of the runs of the containers that could go (batches of 50).
  * The sequence is a function of the payloads and the profile alone, so the validator recomputes it. At most
- * 4 + 5 + 10 pages + about 34 previews (a partial batch per page) + 2 lookups = about 55 jobs.
+ * 4 + 6 + 30 archive pages + 9 purge pages + about 34 previews (a partial batch per page) + 2 lookups = about 85 jobs.
  */
 export function expectedKeys(profile: Profile, payloads: readonly Payload[]): InspectKey[] {
   const keys: InspectKey[] = [...BASE_KEYS];
@@ -523,7 +668,10 @@ export function expectedKeys(profile: Profile, payloads: readonly Payload[]): In
   keys.push(...CANDIDATE_CATEGORIES);
   // What the previews, pages and lookups ask about is decided by the payloads before them: wait until they are in.
   if (payloads.length < keys.length) return keys;
-  const purge = walkPurge(profile, payloads);
+  const archive = walkArchive(profile, payloads);
+  keys.push(...archive.keys);
+  if (!archive.done) return keys;
+  const purge = walkPurge(profile, payloads, archive);
   keys.push(...purge.keys);
   if (!purge.done) return keys;
   keys.push(...lookupBatches(profile, payloads).map((_, i): InspectKey => `run-lookup-${i + 1}`));
@@ -564,6 +712,10 @@ export function inspectState(profile: Profile, payloads: readonly Payload[]): In
     const ids = walkPurge(profile, payloads).inputs[key]!["ids"] as string[];
     return { kind: "next", step: { key, operation, input: { ids }, instruction: `Ask the hub, as a dry run, whether it would purge ${ids.length} archived run(s) (preview ${key.slice("purge-preview-".length)})` } };
   }
+  if (key.startsWith("archive-page-")) {
+    const { inputs, categories } = walkArchive(profile, payloads);
+    return { kind: "next", step: { key, operation, input: inputs[key]!, instruction: `List the next page of ${CATEGORIES[categories[key]!].label} (page ${key.slice("archive-page-".length)} after the first of each kind)` } };
+  }
   if (key.startsWith("purge-page-")) {
     return { kind: "next", step: { key, operation, input: walkPurge(profile, payloads).inputs[key]!, instruction: `List the next page of archived runs old enough to purge (page ${Number(key.slice("purge-page-".length)) + 1})` } };
   }
@@ -574,7 +726,7 @@ export function inspectState(profile: Profile, payloads: readonly Payload[]): In
   if (operation !== "run-inventory") return { kind: "next", step: { key, operation, input: {}, instruction: INSTRUCTIONS[key as keyof typeof INSTRUCTIONS] } };
   const observedMs = instantMs(payloads[0]?.["observedAt"]);
   if (observedMs === undefined) return { kind: "problem", problem: "hub-health reported no usable observedAt" };
-  return { kind: "next", step: { key, operation, input: inventoryInput(CATEGORIES[key as CandidateCategory], profile, observedMs), instruction: INSTRUCTIONS[key as CandidateCategory] } };
+  return { kind: "next", step: { key, operation, input: inventoryInput(CATEGORIES[key as CandidateCategory], profile, observedMs, overHighWater(parseHub(payloads[0], []), profile)), instruction: INSTRUCTIONS[key as CandidateCategory] } };
 }
 
 // ---------------------------------------------------------------------------
@@ -637,13 +789,12 @@ export function parseObservations(payloads: readonly Payload[], profile: Profile
     if (key !== undefined && payload["operation"] === operationOf(key)) byKey.set(key, payload);
   }
   const health = byKey.get("hub-health");
-  const inventories: Partial<Record<CandidateCategory, InventoryObs>> = {};
-  for (const category of CANDIDATE_CATEGORIES) {
-    const payload = byKey.get(category);
-    if (payload !== undefined) inventories[category] = parseInventory(payload, category, problems);
-  }
-  // The purge phase is replayed from the payloads; its pages are merged into the purge inventory.
-  const purge = walkPurge(profile, payloads);
+  // The pages of the archive inventories and the purge phase are replayed from the payloads and merged into the first pages.
+  const archive = byKey.has("succeeded") ? walkArchive(profile, payloads, problems) : undefined;
+  const inventories: Partial<Record<CandidateCategory, InventoryObs>> = { ...archive?.merged };
+  const purgeFirst = byKey.get("purge");
+  if (purgeFirst !== undefined) inventories.purge = parseInventory(purgeFirst, "purge", problems);
+  const purge = walkPurge(profile, payloads, archive);
   if (purge.merged !== undefined) inventories.purge = purge.merged;
   const previews: PreviewObs = { asked: purge.asked, verdicts: purge.verdicts, ...(purge.problem !== undefined ? { problem: purge.problem } : {}) };
   const lookups: LookupObs = { asked: [], states: {} };

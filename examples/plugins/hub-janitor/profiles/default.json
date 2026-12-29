@@ -11,7 +11,8 @@
     "archiveRehearsalsAfterDays": 1,
     "archiveJanitorRunsAfterDays": 7,
     "purgeAfterDays": 90,
-    "maxArchivesPerRun": 50,
+    "maxArchivesPerRun": 500,
+    "highWaterSubmissions": 2000,
     "maxPurgesPerRun": 20,
     "purgePreviewLimit": 200
   },

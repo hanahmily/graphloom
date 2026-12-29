@@ -1,6 +1,6 @@
 {
   "name": "@graphloom/plugin-hub-janitor",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Hub housekeeping graph: one node that inspects, plans, applies and reports, with no model and no repository",
   "license": "Apache-2.0",
   "type": "module",

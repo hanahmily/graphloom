@@ -39,7 +39,8 @@ import { loopCandidates } from "./loop.js";
 import { inspectState, maintenanceOf, observationPayloads, type Payload } from "./observations.js";
 import { parseProfile, type Profile } from "./profile.js";
 import { applyRecord, buildReport } from "./report.js";
-import { asRecorded, hasRecord, loadApplied, loadInspected, loadProfile } from "./run-data.js";
+import { planRecords } from "./plan.js";
+import { asRecorded, hasRecord, loadApplied, loadInspected, loadProfile, recordedParts } from "./run-data.js";
 import { outcomesOf } from "./writes.js";
 import { applyMatchesPlanValidator, observationsCompleteValidator, planRecordedValidator, reportValidator } from "./validators.js";
 import type { Batch } from "./writes.js";
@@ -63,7 +64,7 @@ const definition: GraphDefinition = {
     },
     {
       id: REQUIREMENT_PLAN,
-      statement: "The recorded plan is exactly the plan recomputed from the inspect evidence and the profile: archive and purge candidates only from the per-category inventories, containers only for terminal runs, every per-run cap applied.",
+      statement: "The recorded plan is exactly the plan recomputed from the inspect evidence and the profile: archive and purge candidates only from the per-category inventories, containers only for terminal runs, every per-run cap applied, and a succeeded run archived before its configured age only over the high-water mark and never younger than a day.",
       evidenceSchema: "hub-plan-v1",
       prerequisiteRequirementIds: [REQUIREMENT_OBSERVATIONS],
     },
@@ -75,7 +76,7 @@ const definition: GraphDefinition = {
     },
     {
       id: REQUIREMENT_REPORT,
-      statement: "The recorded report is the one recomputed from the evidence, within the record's size bound: findings, candidates by category, what was or would be archived, purged and removed, unknown outcomes, refusals and queue headroom.",
+      statement: "The recorded report is the one recomputed from the evidence, within the record's size bound: findings, candidates by category, what was or would be archived, purged and removed, unknown outcomes, refusals and how many submissions the hub retains against the high-water mark.",
       evidenceSchema: "hub-report-v1",
       prerequisiteRequirementIds: [REQUIREMENT_APPLY],
     },
@@ -87,11 +88,11 @@ const definition: GraphDefinition = {
     { requirementId: REQUIREMENT_REPORT, validatorId: "report", version: "1" },
   ],
   // No agent job exists, so the allowance is the smallest legal declaration (every budget is positive and the
-  // reserve is below the allowance). The jobs budget covers the longest run: at most about 55 inspect jobs (4 probes, 5 inventories,
-  // up to 10 pages of purge candidates, about 34 purge previews at the largest `purgePreviewLimit` of 500 (25 full batches and up to 9 partial ones, one per later page), 2 run lookups;
-  // 30 at the default limit of 200), the plan record, up to three write batches, the apply record and the report record:
-  // about 61 jobs at the worst, with room for retries after a resume.
-  defaultBudgets: { agentInvocations: 2, recoveryReserve: 1, jobs: 96 },
+  // reserve is below the allowance). The jobs budget covers the longest run a profile allows, about 121 jobs: 85 inspect jobs (4 probes,
+  // 6 inventories, up to 30 further pages of archive and 9 of purge candidates, about 34 purge previews at the largest `purgePreviewLimit`
+  // (25 full batches and up to 9 partial ones, one per later page), 2 run lookups), up to 12 parts of a plan of 1,000 archives, 22 write
+  // batches (20 of archives), the apply record and the report record; about 45 clear 500 due runs. The rest is room for retries.
+  defaultBudgets: { agentInvocations: 2, recoveryReserve: 1, jobs: 160 },
 };
 
 export function createGraph(): GraphPlugin {
@@ -170,11 +171,15 @@ function advanceInspect(view: RunView, profile: Profile): GraphDecision | undefi
 function advancePlan(view: RunView): GraphDecision | undefined {
   const inspected = loadInspected(view.evidence, view.config);
   if (!inspected.ok) return supervise({ reason: `cannot plan: ${inspected.reason}`, evidenceRefs: refs(view) }, "escalate a plan with no usable observations");
-  if (!hasRecord(view.evidence, "plan")) {
-    const p = inspected.value.plan;
+  const p = inspected.value.plan;
+  // One record, or one per part of a plan with more archives than a record carries.
+  const records = planRecords(p);
+  const recorded = recordedParts(view.evidence, "plan").length;
+  if (recorded < records.length) {
     const blocked = p.candidates.purge?.blocked ?? 0;
-    const what = `${p.archive.length} archive, ${p.purge.length} purge${blocked > 0 ? ` (${blocked} more blocked by the hub)` : ""}, ${p.dockerRemove.length} container removal(s), ${p.findings.length} finding(s)`;
-    return send(view, readJob("record", `Record the plan: ${what}`, { label: "plan", data: asRecorded(p) }), `record the plan: ${what}`);
+    const part = records.length > 1 ? ` (part ${recorded + 1} of ${records.length})` : "";
+    const what = `${p.archive.length} archive${p.archiveEarly !== undefined ? ` (${p.archiveEarly} early)` : ""}, ${p.purge.length} purge${blocked > 0 ? ` (${blocked} more blocked by the hub)` : ""}, ${p.dockerRemove.length} container removal(s), ${p.findings.length} finding(s)`;
+    return send(view, readJob("record", `Record the plan${part}: ${what}`, { label: "plan", data: asRecorded(records[recorded]) }), `record the plan${part}: ${what}`);
   }
   return hold(view, REQUIREMENT_PLAN);
 }

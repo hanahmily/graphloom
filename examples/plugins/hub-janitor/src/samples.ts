@@ -9,7 +9,7 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { EXECUTOR_PREFIX, GIB, HOUSEKEEPING_STAGE, type WriteOperation } from "./constants.js";
 import { inspectState, type CandidateCategory, type Payload, type RunState, type State } from "./observations.js";
-import { plan as makePlan, type Plan } from "./plan.js";
+import { plan as makePlan, planRecords, type Plan } from "./plan.js";
 import { applyRecord, buildReport } from "./report.js";
 import { parseProfile, type Profile } from "./profile.js";
 import { batchesOf, OUTCOMES, parseWrite, type Batch, type WriteResult } from "./writes.js";
@@ -34,6 +34,8 @@ export interface World {
   incompleteWindows?: CandidateCategory[];
   /** Categories the executor cut (what matched is more than what is listed). */
   cut?: Partial<Record<CandidateCategory, number>>;
+  /** The inventories leave out what is not older than their `before`, as the hub's do; absent: they list it, and the plan must leave it out itself. */
+  honourCutoff?: boolean;
   /** Most entries one inventory call lists (the executor cuts a list to what fits 16 KiB); absent: all of them. */
   pageSize?: number;
   /** A hub that ignores the cursor: every further page of the purge candidates is the first page again. */
@@ -106,6 +108,19 @@ export const BACKLOG_WORLD: World = (() => {
   };
 })();
 
+/**
+ * A hub over the high-water mark: 620 submissions retained, 100 succeeded runs past their 14 days and 60 younger ones, listed 60
+ * to a call. With a mark of 500 and room for 500 archives the plan takes the 100 due ones and the 20 oldest of the younger, in three
+ * batches; a profile without the mark takes only due ones.
+ */
+export const ARCHIVE_BACKLOG_WORLD: World = (() => {
+  const entry = (i: number, ageHours: number): LiveEntry => ({ id: `s-${String(i).padStart(8, "0")}-1111-2222-3333-444455556666`, runId: `hub-${String(i).padStart(8, "0")}-1111-2222-3333-444455556666`, state: "succeeded", updatedAt: new Date(Date.parse(OBSERVED_AT) - ageHours * 3_600_000).toISOString(), graph: "release" });
+  return {
+    hub: { reachable: true, counts: { succeeded: 600, failed: 15, running: 5 } }, docker: { up: true, containers: [] }, freeGiB: 120, pageSize: 60, honourCutoff: true,
+    inventories: { succeeded: [...Array.from({ length: 100 }, (_, i) => entry(i, 24 * 14 + 100 - i)), ...Array.from({ length: 60 }, (_, i) => entry(100 + i, 24 * 13 - i * 4))] },
+  };
+})();
+
 /** Docker down, a hub window that hides older runs, a low disk, and a hub that warns. */
 export const DEGRADED_WORLD: World = {
   hub: { reachable: true, counts: { succeeded: 9_300, failed: 400, running: 2 }, warnings: ["the hub's archive index is 90% full"] },
@@ -136,15 +151,15 @@ const hubOf = (world: World): Payload => {
     : { reachable: false, problem: hub.problem ?? "the hub did not answer" };
 };
 
-function inventoryPayload(world: World, key: string, input: Payload): Payload {
+function inventoryPayload(world: World, input: Payload): Payload {
   const at = world.observedAt ?? OBSERVED_AT;
   const scope = input["scope"] as string;
-  const category = (key.startsWith("purge-page-") ? "purge" : key) as CandidateCategory;
+  const category: CandidateCategory = scope === "archived" ? "purge" : input["rehearsal"] === true ? "rehearsal" : input["graph"] !== undefined ? "janitor" : (input["states"] as CandidateCategory[])[0]!;
   const stamp = (e: LiveEntry | ArchivedEntry): string => ("archivedAt" in e ? e.archivedAt : e.updatedAt);
   const cursor = typeof input["notBefore"] === "string" ? Date.parse(input["notBefore"]) : undefined;
   const notBefore = world.repeatFirstPage === true ? undefined : cursor;
   // As the executor lists them: oldest first, from the cursor (inclusive), cut to the limit and to what fits.
-  const all = (world.inventories?.[category] ?? []).filter((e) => notBefore === undefined || Date.parse(stamp(e)) >= notBefore).sort((a, b) => Date.parse(stamp(a)) - Date.parse(stamp(b)) || (a.id < b.id ? -1 : 1));
+  const all = (world.inventories?.[category] ?? []).filter((e) => (notBefore === undefined || Date.parse(stamp(e)) >= notBefore) && (world.honourCutoff !== true || Date.parse(stamp(e)) < Date.parse(input["before"] as string))).sort((a, b) => Date.parse(stamp(a)) - Date.parse(stamp(b)) || (a.id < b.id ? -1 : 1));
   const cutExtra = notBefore === undefined ? (world.cut?.[category] ?? 0) : 0;
   // The sample lists everything unless the world sets a page size (the real executor also honours `limit`; worlds do not need it).
   const listed = all.slice(0, world.pageSize ?? Infinity);
@@ -222,7 +237,7 @@ export function inspectPayloads(world: World, profile: Profile = DEFAULT_PROFILE
       default:
         if (key.startsWith("purge-preview-")) out.push(previewPayload(world, input["ids"] as string[]));
         else if (key.startsWith("run-lookup-")) out.push(lookupPayload(world, input["runIds"] as string[]));
-        else out.push(inventoryPayload(world, key, input));
+        else out.push(inventoryPayload(world, input));
     }
   }
 }
@@ -299,7 +314,7 @@ export function fullEvidence(run: Run): EvidenceRecord[] {
   const observations = parseObservations(run.payloads, run.profile);
   return [
     ...inspectEvidence(run.payloads),
-    recordEvidence("plan", run.plan),
+    ...planRecords(run.plan).map((part) => recordEvidence("plan", part)),
     ...run.writes.map((w) => evidenceOf(HOUSEKEEPING_STAGE, String(w["operation"]), w)),
     recordEvidence("apply", applyRecord(run.plan, run.profile, run.batches, run.results)),
     recordEvidence("report", buildReport(observations, run.plan, run.profile, run.results)),

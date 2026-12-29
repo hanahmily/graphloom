@@ -4,9 +4,9 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
 import { MAX_RECORD_BYTES } from "./constants.js";
-import { bytesOf } from "./plan.js";
+import { bytesOf, planRecords } from "./plan.js";
 import { REPORT_ONLY_NOTE, applyRecord, buildReport } from "./report.js";
-import { asRecorded, firstDifference, hasRecord, loadApplied, loadInspected, recordedData } from "./run-data.js";
+import { asRecorded, firstDifference, hasRecord, loadApplied, loadInspected, recordedData, recordedParts } from "./run-data.js";
 import { batchProblem } from "./writes.js";
 
 const refer = (input: ValidationInput): string[] => input.evidence.map((e) => e.ref);
@@ -28,17 +28,21 @@ export const observationsCompleteValidator: Validator = {
   },
 };
 
-/** The recorded plan is the plan recomputed from the inspect evidence and the profile. */
+/** The recorded plan, all its parts in order, is the plan recomputed from the inspect evidence and the profile. */
 export const planRecordedValidator: Validator = {
   evaluate(input: ValidationInput): ValidationResult {
     const loaded = loadInspected(input.evidence, input.config);
     if (!loaded.ok) return { status: loaded.status, reason: loaded.reason };
-    if (!hasRecord(input.evidence, "plan")) return { status: "inconclusive", reason: "the plan has not been recorded" };
-    const recorded = recordedData(input.evidence, "plan");
-    const expected = asRecorded(loaded.value.plan);
-    if (!isDeepStrictEqual(expected, recorded)) {
-      return { status: "failed", reason: `the recorded plan differs from the plan recomputed from the inspect evidence (first difference: ${firstDifference(expected, recorded)})`, evidenceRefs: refer(input) };
+    const recorded = recordedParts(input.evidence, "plan");
+    if (recorded.length === 0) return { status: "inconclusive", reason: "the plan has not been recorded" };
+    const expected = planRecords(loaded.value.plan).map(asRecorded);
+    for (const [i, data] of recorded.entries()) {
+      if (i >= expected.length) return { status: "failed", reason: `the plan is recorded in ${recorded.length} parts, and the plan recomputed from the inspect evidence has ${expected.length}`, evidenceRefs: refer(input) };
+      if (!isDeepStrictEqual(expected[i], data)) {
+        return { status: "failed", reason: `the recorded plan${expected.length > 1 ? ` (part ${i + 1})` : ""} differs from the plan recomputed from the inspect evidence (first difference: ${firstDifference(expected[i], data)})`, evidenceRefs: refer(input) };
+      }
     }
+    if (recorded.length < expected.length) return { status: "inconclusive", reason: `${recorded.length} of the plan's ${expected.length} parts are recorded` };
     const p = loaded.value.plan;
     return { status: "passed", reason: `plan recorded: ${p.archive.length} archive, ${p.purge.length} purge, ${p.dockerRemove.length} container removal(s), ${p.findings.length} finding(s)`, evidenceRefs: refer(input) };
   },

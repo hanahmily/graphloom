@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { buildReport, parseObservations, parseProfile } from "../src/index.js";
+import { applyRecord, buildReport, parseObservations, parseProfile } from "../src/index.js";
 import { MAX_RECORD_BYTES } from "../src/constants.js";
 import { bytesOf } from "../src/plan.js";
 import { DEGRADED_WORLD, HAPPY_WORLD, runOf } from "../src/samples.js";
@@ -40,9 +40,9 @@ describe("the report", () => {
     expect(report(runOf(DEGRADED_WORLD)).headline).toBe("report-only: would archive 1, purge 1 and remove 0 container(s); findings: hub-warning, docker-unavailable, disk-low, hub-window-incomplete, more-remains");
   });
 
-  it("reports queue headroom against the hub's cap, before and after", () => {
-    expect(report(runOf(HAPPY_WORLD)).queue).toEqual({ retained: 48, cap: 10_000, headroom: 9_952, afterwards: 41 });
-    expect(report(runOf(DEGRADED_WORLD)).queue).toMatchObject({ retained: 9_702, headroom: 298 });
+  it("reports how many submissions the hub retains against the high-water mark, before and after", () => {
+    expect(report(runOf(HAPPY_WORLD)).queue).toEqual({ retained: 48, afterwards: 41 });
+    expect(report(runOf(DEGRADED_WORLD, parseProfile({ name: "x", history: { highWaterSubmissions: 500 } }))).queue).toEqual({ retained: 9_702, highWater: 500, afterwards: 9_701 });
   });
 
   it("lists what was archived, purged and removed once applied, by the executors' own lists", () => {
@@ -133,6 +133,17 @@ describe("the report", () => {
     expect(bytesOf(r)).toBeLessThanOrEqual(MAX_RECORD_BYTES);
     expect(r.actedCut).toMatch(/acted/i);
     expect(r.cut["result.archived"]).toBeGreaterThan(0);
+  });
+
+  it("keeps the apply record within its bound when every batch of the largest run met a problem whose text escapes to six bytes a character", () => {
+    const run = runOf(HAPPY_WORLD, parseProfile({ name: "x", apply: true }));
+    const one = run.results.find((x) => x.operation === "hub-archive")!;
+    const record = (problem: string, n: number) => applyRecord(run.plan, run.profile, [], Array.from({ length: n }, () => ({ ...one, unreliable: problem }))) as { batches: { unreliable: string }[] };
+    for (const text of ["\u0001".repeat(300), "é".repeat(300), "x".repeat(300)]) {
+      expect(bytesOf(record(text, 22))).toBeLessThanOrEqual(MAX_RECORD_BYTES);
+      expect(record(text, 22).batches).toHaveLength(22);
+      expect(record(text, 2).batches[0]!.unreliable).toBe(text);
+    }
   });
 
   it("is deterministic and JSON-clean", () => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { MAX_ARCHIVE_BATCH, MAX_PREVIEW_LIMIT, MAX_PURGE_BATCH, MAX_REMOVE_BATCH } from "./constants.js";
+import { MAX_ARCHIVE_BATCH, MAX_ARCHIVES_PER_RUN, MAX_HIGH_WATER, MAX_PREVIEW_LIMIT, MAX_PURGE_BATCH, MAX_REMOVE_BATCH } from "./constants.js";
 
 /** The janitor's profile (the task's config), checked and with its defaults applied. */
 export interface Profile {
@@ -18,7 +18,10 @@ export interface Profile {
     archiveRehearsalsAfterDays: number;
     archiveJanitorRunsAfterDays: number;
     purgeAfterDays: number;
+    /** Most runs archived in one run of the janitor, in batches of what one executor call takes. */
     maxArchivesPerRun: number;
+    /** With more submissions retained than this, succeeded runs are archived before their age, oldest first, until the hub is back at it. Absent: never. */
+    highWaterSubmissions?: number;
     maxPurgesPerRun: number;
     /** Most oldest-first purge candidates previewed (the hub's dry run) while looking for `maxPurgesPerRun` purgeable ones. */
     purgePreviewLimit: number;
@@ -79,7 +82,7 @@ export function parseProfile(config: unknown): Profile {
   const limits = section(config, "limits", ["maxRemovalsPerRun"]);
   const history = section(config, "history", [
     "archiveSucceededAfterDays", "archiveCanceledAfterDays", "archiveFailedAfterDays", "archiveRehearsalsAfterDays",
-    "archiveJanitorRunsAfterDays", "purgeAfterDays", "maxArchivesPerRun", "maxPurgesPerRun", "purgePreviewLimit",
+    "archiveJanitorRunsAfterDays", "purgeAfterDays", "maxArchivesPerRun", "highWaterSubmissions", "maxPurgesPerRun", "purgePreviewLimit",
   ]);
 
   if (health.minFreeDiskGiB !== undefined) {
@@ -101,7 +104,8 @@ export function parseProfile(config: unknown): Profile {
       archiveRehearsalsAfterDays: integer("history.archiveRehearsalsAfterDays", history.archiveRehearsalsAfterDays, 1, 1, MAX_DAYS),
       archiveJanitorRunsAfterDays: integer("history.archiveJanitorRunsAfterDays", history.archiveJanitorRunsAfterDays, 7, 1, MAX_DAYS),
       purgeAfterDays: integer("history.purgeAfterDays", history.purgeAfterDays, 90, 2, MAX_DAYS),
-      maxArchivesPerRun: integer("history.maxArchivesPerRun", history.maxArchivesPerRun, MAX_ARCHIVE_BATCH, 1, MAX_ARCHIVE_BATCH),
+      maxArchivesPerRun: integer("history.maxArchivesPerRun", history.maxArchivesPerRun, MAX_ARCHIVE_BATCH, 1, MAX_ARCHIVES_PER_RUN),
+      ...(history.highWaterSubmissions !== undefined ? { highWaterSubmissions: integer("history.highWaterSubmissions", history.highWaterSubmissions, 0, 1, MAX_HIGH_WATER) } : {}),
       maxPurgesPerRun: integer("history.maxPurgesPerRun", history.maxPurgesPerRun, MAX_PURGE_BATCH, 1, MAX_PURGE_BATCH),
       purgePreviewLimit: integer("history.purgePreviewLimit", history.purgePreviewLimit, 200, 1, MAX_PREVIEW_LIMIT),
     },

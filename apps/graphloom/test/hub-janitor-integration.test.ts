@@ -21,7 +21,7 @@ afterEach(async () => { vi.unstubAllEnvs(); await scope.dispose(); });
 const dist = (file: string): string => path.join(exampleBundle("hub-janitor"), "dist", file);
 interface Job { stageId: string; effect?: string; executor: { id: string }; input: unknown }
 interface Decision { action: { type: string; job?: Job; validate?: { stageId: string; requirementIds: string[] }; stop?: { reason: string } }; reason?: string; summary?: string }
-const { advanceJanitor, createGraph } = (await import(dist("graph.js"))) as { advanceJanitor: (view: unknown) => Decision; createGraph: () => { describe(config: unknown): { defaultValidators: unknown } } };
+const { advanceJanitor, createGraph } = (await import(dist("graph.js"))) as { advanceJanitor: (view: unknown) => Decision; createGraph: () => { describe(config: unknown): { defaultValidators: unknown; defaultBudgets: { jobs: number } } } };
 const { validatorById } = (await import(dist("validators.js"))) as { validatorById: (id: string) => { evaluate(input: unknown): ValidationResult } | undefined };
 const { loadInspected } = (await import(dist("run-data.js"))) as { loadInspected: (evidence: EvidenceRecord[], config: unknown) => { ok: boolean; value: { plan: { archive: { id: string }[]; purge: { id: string }[]; dockerRemove: string[]; notes: string[] } } } };
 const { MAX_RECORD_BYTES, SAFE_RUN_ID, SAFE_RUN_ID_SOURCE } = (await import(dist("constants.js"))) as { MAX_RECORD_BYTES: number; SAFE_RUN_ID: RegExp; SAFE_RUN_ID_SOURCE: string };
@@ -242,13 +242,15 @@ describe("the hub-janitor graph with the real hub-maintenance executors", () => 
     const plan = loadInspected(o.evidence, o.config).value.plan;
     expect([plan.archive.length, plan.purge.length, plan.dockerRemove.length]).toEqual([50, 20, 50]);
     const recordedPlan = o.records["plan"];
-    // Measured: 11,143 bytes of the plugin's 11,500 (the record executor takes 12,000); fitPlan cuts items before it could pass.
-    expect(Buffer.byteLength(JSON.stringify(recordedPlan))).toBeLessThanOrEqual(MAX_RECORD_BYTES - 300);
+    // Measured: 11,220 bytes of the plugin's 11,500 (the record executor takes 12,000); a longer plan goes on in further records.
+    expect(recordedPlan.parts).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(recordedPlan))).toBeLessThanOrEqual(MAX_RECORD_BYTES);
     expect(Buffer.byteLength(JSON.stringify(o.records["report"]))).toBeLessThanOrEqual(MAX_RECORD_BYTES);
     for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
     // Nothing the record carried was cut. The executor lists at most the per-run cap of archives, so that inventory says
     // more remains (a finding); the purge inventory is asked for 60 (3 x the cap) and lists all 30, the container list has no limit.
     expect(recordedPlan.notes).toEqual([
+      "archive cap reached: 50 planned, 10 more candidate(s) wait for a later run",
       "container runs by hub lookup: 60 live-terminal-drained",
       "purge cap reached: 20 planned, 10 more candidate(s) wait for a later run",
       "removal cap reached: 50 planned, 10 more container(s) wait for a later run",
@@ -259,6 +261,36 @@ describe("the hub-janitor graph with the real hub-maintenance executors", () => 
     expect(o.jobs.filter((j) => j.executor.id.endsWith("/run-lookup")).map((j) => (j.input as { runIds: string[] }).runIds.length)).toEqual([50, 10]);
     expect(o.records["report"].cut).toBeUndefined();
   });
+
+  it("clears a backlog of 500 due runs in one run, within the declared job budget, though one inventory call lists about 75", async () => {
+    const live = Array.from({ length: 500 }, (_, i) => fakeSubmission({ id: submissionId(i), state: i % 5 === 0 ? "canceled" : "succeeded", updatedAt: ago(20, i), acceptedAt: ago(21, i) }));
+    const world: World = { data: { submissions: [...live, fakeSubmission({ id: "s-running", state: "running", updatedAt: ago(30), acceptedAt: ago(31) })], archive: [] }, containers: [] };
+    const profile = { ...APPLYING, history: { maxArchivesPerRun: 500 } };
+    const o = await runJanitor(world, profile);
+    expect(o.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
+    expect(world.data.submissions.map((s) => s.id)).toEqual(["s-running"]);
+    expect(world.data.archive).toHaveLength(500);
+    expect(o.jobs.filter((j) => j.executor.id.endsWith("/hub-archive")).map((j) => (j.input as { items: unknown[] }).items.length)).toEqual(Array(10).fill(50));
+    expect(o.jobs.length).toBeLessThan(60);
+    expect(createGraph().describe(profile).defaultBudgets.jobs).toBeGreaterThan(2 * o.jobs.length);
+    expect(o.records["report"].headline).toMatch(/^applied: archived 500, /);
+  }, 120_000);
+
+  it("over the high-water mark, archives the oldest succeeded runs before their age until the hub is back at it, none younger than a day", async () => {
+    // Two an hour: the newest 48 are a day old or younger. None is past its 14 days.
+    const live = Array.from({ length: 200 }, (_, i) => fakeSubmission({ id: submissionId(i), state: "succeeded", updatedAt: ago(0, (i + 1) / 2), acceptedAt: ago(1, (i + 1) / 2) }));
+    const failed = fakeSubmission({ id: "s-failed", state: "failed", updatedAt: ago(20), acceptedAt: ago(21) });
+    const world: World = { data: { submissions: [...live, failed], archive: [] }, containers: [] };
+    const o = await runJanitor(world, { ...APPLYING, history: { maxArchivesPerRun: 500, highWaterSubmissions: 120 } });
+    for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
+    expect(world.data.submissions.map((s) => s.id)).toEqual([...live.slice(0, 119).map((s) => s.id), "s-failed"]);
+    expect(o.records["report"].headline).toMatch(/^applied: archived 81 \(81 early\), /);
+    expect(o.records["report"].findings.map((f: { code: string }) => f.code)).toEqual(["over-high-water"]);
+    // However low the mark, the runs of the last day stay.
+    await runJanitor(world, { ...APPLYING, history: { maxArchivesPerRun: 500, highWaterSubmissions: 1 } });
+    expect(world.data.submissions.map((s) => s.id)).toEqual([...live.slice(0, 47).map((s) => s.id), "s-failed"]);
+  }, 120_000);
 
   it("a refused purge never takes a slot: with one purge per run, the oldest candidate the hub refuses is skipped, run after run", async () => {
     const archived = [
