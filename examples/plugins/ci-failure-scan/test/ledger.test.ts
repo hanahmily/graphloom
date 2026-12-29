@@ -104,6 +104,19 @@ describe("the ledger ref", () => {
   });
 });
 
+describe("the write command's arguments", () => {
+  it("stay within the command executor's 64 arguments of 4,096 characters for the most a scan may read, and write every entry", () => {
+    const win = w("2026-12-28T14:00:00Z");
+    const entries = Array.from({ length: 200 }, (_, i) => `${100000000000 + i}-12-${90000000000 + i}`);
+    const argv = ledgerWriteCommand(win, entries, "h".repeat(900), 14).argv;
+    expect(argv.length).toBeLessThanOrEqual(64);
+    expect(Math.max(...argv.map((a) => a.length))).toBeLessThanOrEqual(4096);
+    expect(run(argv).status).toBe(0);
+    const l = ledgerOf(win);
+    expect(l.ok && l.value.seen.size).toBe(200);
+  });
+});
+
 describe("a large seen-set", () => {
   it("is read whole up to the bound, and refused beyond it instead of cut", () => {
     const win = w("2026-12-28T14:00:00Z");

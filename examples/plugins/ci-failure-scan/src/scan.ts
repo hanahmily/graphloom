@@ -88,13 +88,17 @@ interface Run {
  * workflow that also runs on pull requests) classifies each run by the event it ran on, so a push failure is never taken for a
  * pull request author's. A push that belongs to a pull request counts as the pull request's. Scheduled and flaky workflows keep theirs.
  */
-export function kindOf(run: { event: string | null; pullNumbers: number[]; workflow: Workflow }): WorkflowKind {
+export function kindOf(run: { event: string | null; headBranch: string | null; pullNumbers: number[]; workflow: Workflow }, baseBranches: ReadonlySet<string>): WorkflowKind {
   const configured = run.workflow.kind;
   if (configured !== "pull_request" && configured !== "base") return configured;
   if (run.event === "pull_request" || run.event === "pull_request_target") return "pull_request";
-  if (run.event === "push" || run.event === "merge_group") return run.pullNumbers.length > 0 ? "pull_request" : "base";
+  // A push is a base failure only on a base branch the profile names; a push to any other branch is its author's.
+  if (run.event === "push" || run.event === "merge_group") return run.pullNumbers.length === 0 && run.headBranch !== null && baseBranches.has(run.headBranch) ? "base" : configured === "base" ? "base" : "pull_request";
   return configured;
 }
+
+/** The branches the profile's base workflows watch. */
+export const baseBranchesOf = (profile: Profile): Set<string> => new Set(profile.scan.workflows.flatMap((w) => (w.kind === "base" ? w.branches : [])));
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
@@ -194,6 +198,7 @@ export function scanState(profile: Profile, w: Window, evidence: readonly Eviden
   const active = all.filter((r) => r.updatedMs === undefined || r.updatedMs >= w.startMs);
   const runsBeforeWindow = all.length - active.length;
   active.sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0) || b.id - a.id);
+  const baseBranches = baseBranchesOf(profile);
   const considered: Run[] = [];
   const plan: { run: Run; attempts: number[] }[] = [];
   let reads = 0;
@@ -232,7 +237,7 @@ export function scanState(profile: Profile, w: Window, evidence: readonly Eviden
     const base = {
       runId: run.id,
       workflowPath: run.workflow.path,
-      kind: kindOf(run),
+      kind: kindOf(run, baseBranches),
       event: run.event,
       headSha: run.headSha,
       headBranch: run.headBranch,
@@ -254,7 +259,9 @@ export function scanState(profile: Profile, w: Window, evidence: readonly Eviden
         if (job.conclusion === null || !FAILED.has(job.conclusion) || doneMs === undefined || !inWindow(w, doneMs)) continue;
         const same = (b: number): Job[] => (jobsOf.get(`${run.id}:${b}`) ?? []).filter((j) => j.name === job.name);
         const laterPassed = attempts.some((b) => b > attempt && same(b).some((j) => j.conclusion === "success"));
-        const repeated = attempts.some((b) => b !== attempt && same(b).some((j) => j.conclusion !== null && FAILED.has(j.conclusion)));
+        // Consistent: every other attempt that ran this job failed it too (an attempt that passed it makes it flaky, not consistent).
+        const others = attempts.filter((b) => b !== attempt && same(b).length > 0);
+        const repeated = others.length > 0 && others.every((b) => same(b).every((j) => j.conclusion !== null && FAILED.has(j.conclusion)));
         failures.push({ ...base, attempt, jobId: job.id, jobName: job.name, conclusion: job.conclusion, startedAt: job.startedAt, completedAt: job.completedAt!, failedStep: job.failedStep, jobUrl: job.url, laterPassed, repeated });
       }
     }

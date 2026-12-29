@@ -23,6 +23,9 @@ const IDENTITY = "export GIT_AUTHOR_NAME=graphloom GIT_AUTHOR_EMAIL=graphloom@lo
 /** The most failed jobs of one window a read prints; more is a refusal (the supervisor's), never a silent cut. */
 export const MAX_SEEN = 1_500;
 
+/** Characters of entries per argument of the write command. */
+const ENTRY_CHUNK = 3_500;
+
 const READ = String.raw`set -eu; ref="$1"; win="$2"; since="$3"; max="$4"
 ${GIT}
 body() {
@@ -39,13 +42,15 @@ out=$(body)
 printf '%s\n' "$out" > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
 printf '%s\n' "$out"`;
 
-const WRITE = String.raw`set -eu; ref="$1"; msg="$2"; win="$3"; cutoff="$4"; headline="$5"; shift 5
+const WRITE = String.raw`set -eu; ref="$1"; msg="$2"; win="$3"; cutoff="$4"; headline="$5"; n="$6"; shift 6
 ${IDENTITY}
 ${GIT}
+ents=""; while [ "$n" -gt 0 ]; do ents="$ents$1
+"; shift; n=$((n - 1)); done
 tab=$(printf '\t'); try=0
 empty=$(printf '' | g hash-object -w --stdin)
 hl=$(printf '%s\n' "$headline" | g hash-object -w --stdin)
-wt=$(for e in "$@"; do printf '100644 blob %s\t%s\n' "$empty" "$e"; done | g mktree)
+wt=$(printf '%s' "$ents" | while IFS= read -r e; do if [ -n "$e" ]; then printf '100644 blob %s\t%s\n' "$empty" "$e"; fi; done | g mktree)
 zero=$(g hash-object --stdin </dev/null | tr '0-9a-f' '0')
 while :; do
 if cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then seen=$(g rev-parse --verify --quiet "$cur:seen" || true); wins=$(g rev-parse --verify --quiet "$cur:windows" || true); else cur=absent; seen=""; wins=""; fi
@@ -72,9 +77,20 @@ export function ledgerReadCommand(w: Window): EnvironmentCommand {
 
 export function ledgerWriteCommand(w: Window, entries: readonly string[], headline: string, retainDays: number): EnvironmentCommand {
   const cutoff = nameOf(Math.floor((w.startMs - retainDays * DAY_MS) / HOUR_MS) * HOUR_MS);
+  // The command executor takes at most 64 arguments of 4,096 characters: the entries travel packed, one per line, in a few chunks.
+  const chunks: string[] = [];
+  let chunk = "";
+  for (const entry of entries) {
+    if (chunk !== "" && chunk.length + entry.length + 1 > ENTRY_CHUNK) {
+      chunks.push(chunk);
+      chunk = "";
+    }
+    chunk = chunk === "" ? entry : `${chunk}\n${entry}`;
+  }
+  if (chunk !== "") chunks.push(chunk);
   return {
     id: COMMAND.ledgerWrite,
-    argv: ["sh", "-c", WRITE, COMMAND.ledgerWrite, LEDGER_REF, `ci-failure-scan ${w.name}: ${entries.length} failed job(s)`, w.name, cutoff, headline.replace(/[\r\n\0]+/g, " ").slice(0, 500), ...entries],
+    argv: ["sh", "-c", WRITE, COMMAND.ledgerWrite, LEDGER_REF, `ci-failure-scan ${w.name}: ${entries.length} failed job(s)`, w.name, cutoff, headline.replace(/[\r\n\0]+/g, " ").slice(0, 500), String(chunks.length), ...chunks],
     timeoutMs: 60_000,
   };
 }

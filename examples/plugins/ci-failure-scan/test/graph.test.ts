@@ -28,7 +28,7 @@ describe("a quiet window", () => {
     const argv = (write.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
     // sh -c <script> <id> <ref> <message> <window> <cutoff> <headline> then the entries: none.
     expect(argv[6]).toBe(WINDOW.name);
-    expect(argv).toHaveLength(9);
+    expect(argv.slice(9)).toEqual(["0"]);
   });
 
   it("hands a ledger write that did not advance to the supervisor and retries nothing silently", () => {
@@ -118,6 +118,40 @@ describe("a window with failures", () => {
     expect(clusters[0]).toMatchObject({ owner: "repo", byKind: { pull_request: 1, base: 1 } });
   });
 
+  it("takes a push to a branch that is not a base branch for its author's, and a push to the base branch for the repository's", () => {
+    const run = (id: number, branch: string, actor: string) => ({ id, workflow: WORKFLOWS.pull, conclusion: "failure", event: "push", actor, createdAt: "2026-12-28T13:40:00Z", updatedAt: "2026-12-28T14:20:00Z", headBranch: branch, headRepository: "acme/app" });
+    const world: World = {
+      runs: [run(910, "feature/x", "dana"), run(911, "main", "erin")],
+      jobs: [
+        { id: 9101, runId: 910, name: "lint", conclusion: "failure", completedAt: "2026-12-28T14:20:00Z", failedStep: "Run lint" },
+        { id: 9102, runId: 911, name: "build", conclusion: "failure", completedAt: "2026-12-28T14:20:00Z", failedStep: "Run build" },
+      ],
+      logs: { 9101: LOGS.lint(), 9102: LOGS.build() },
+    };
+    const byKind = Object.fromEntries(summaryOf(simulate({ config, world })).clusters.map((c) => [String(c["kind"]), c["owner"]]));
+    expect(byKind).toEqual({ lint: "author", build: "repo" });
+  });
+
+  it("calls a failure consistent only when every other attempt of the job failed too: an attempt that passed it is not consistency", () => {
+    const failed = (id: number, attempt: number, conclusion: string) => ({ id, runId: 920, attempt, name: "unit", conclusion, completedAt: attempt === 3 ? "2026-12-28T14:20:00Z" : "2026-12-28T13:30:00Z", failedStep: "Run tests" });
+    const world = (conclusions: string[]): World => ({
+      runs: [{ id: 920, workflow: WORKFLOWS.base, conclusion: "failure", event: "push", attempt: 3, actor: "a", createdAt: "2026-12-28T13:00:00Z", updatedAt: "2026-12-28T14:20:00Z", headBranch: "main", headRepository: "acme/app" }],
+      jobs: conclusions.map((c, i) => failed(9200 + i, i + 1, c)),
+      logs: { 9202: LOGS.goTest() },
+    });
+    const cls = (w: World) => summaryOf(simulate({ config, world: w })).clusters[0]!["class"];
+    expect(cls(world(["failure", "failure", "failure"]))).toBe("consistent");
+    expect(cls(world(["success", "failure", "failure"]))).not.toBe("consistent");
+  });
+
+  it("packs the ledger entries inside the command executor's limits: 64 arguments of 4,096 characters", () => {
+    const r = simulate({ config, world: PR_CAUSED_WORLD });
+    const write = r.jobs.find((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === COMMAND.ledgerWrite)!;
+    const argv = (write.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
+    expect(argv.length).toBeLessThanOrEqual(64);
+    expect(Math.max(...argv.map((a) => a.length))).toBeLessThanOrEqual(4096);
+  });
+
   it("calls one test failing on three authors' pull requests the repository's, one cluster across matrix cells", () => {
     const clusters = summaryOf(simulate({ config, world: REPO_WIDE_WORLD })).clusters;
     expect(clusters).toHaveLength(1);
@@ -162,7 +196,8 @@ describe("a window is never scanned twice", () => {
     const r = simulate({ config, world: PR_CAUSED_WORLD });
     const write = r.jobs.find((j) => (j.input as { commands?: Array<{ id: string; argv: string[] }> }).commands?.[0]?.id === COMMAND.ledgerWrite)!;
     const argv = (write.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
-    expect(argv.slice(-3)).toEqual(["300-1-3001", "301-1-3002", "302-1-3003"]);
+    // sh -c <script> <id> <ref> <message> <window> <cutoff> <headline> <chunks> <chunk>...: the entries are one chunk, a line each.
+    expect(argv.slice(9)).toEqual(["1", "300-1-3001\n301-1-3002\n302-1-3003"]);
   });
 });
 
