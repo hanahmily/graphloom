@@ -197,12 +197,14 @@ describe("the scripts, in a real repository", () => {
     const out = sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "fix(ci): x\n\nbody", "BODY <!-- m -->", tree, base).stdout;
     expect(out).toMatch(/^branch graphloom\/ci-fix\/abc [0-9a-f]{40}\n$/);
     expect(readFileSync(path.join(repo, "..", "report.txt"), "utf8")).toContain("BODY <!-- m -->");
-    const files = execFileSync("git", ["show", "--name-only", "--format=%s", "HEAD"], { cwd: repo, encoding: "utf8" }).trim().split("\n");
+    const files = execFileSync("git", ["show", "--name-only", "--format=%s", "graphloom/ci-fix/abc"], { cwd: repo, encoding: "utf8" }).trim().split("\n");
     expect(files[0]).toBe("fix(ci): x");
     expect(files.slice(1).filter((f) => f !== "")).toEqual(["a.txt", "t_test.go"]);
     expect(sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "m", "b", tree, base).stdout).toMatch(/^branch graphloom\/ci-fix\/abc [0-9a-f]{40}\n$/);
     writeFileSync(path.join(repo, "a.txt"), "other\n");
     expect(sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "m", "b", tree, base).status).not.toBe(0);
-    expect(execFileSync("git", ["rev-list", "--count", "HEAD"], { cwd: repo, encoding: "utf8" }).trim()).toBe("2");
+    expect(execFileSync("git", ["rev-list", "--count", "HEAD"], { cwd: repo, encoding: "utf8" }).trim()).toBe("1");
+    expect(execFileSync("git", ["rev-list", "--count", "graphloom/ci-fix/abc"], { cwd: repo, encoding: "utf8" }).trim()).toBe("2");
+    expect(execFileSync("git", ["branch", "--show-current"], { cwd: repo, encoding: "utf8" }).trim()).toBe("main");
   });
 });

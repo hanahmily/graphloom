@@ -145,7 +145,7 @@ tail -n 8 "$out" | sed 's/^/  /'; rm -f "$out"
 printf 'check %s %s\n' "$id" "$code"`;
 
 /**
- * Commits the staged change on the branch (hooks off, `.graphloom/` left out); the report file holds the branch line and the pull
+ * Commits the staged change as a commit on the base head under the branch ref, without switching the run's worktree off its own branch (hooks off, `.graphloom/` left out); the report file holds the branch line and the pull
  * request text. A branch that exists is reused only when its tree is the change's: an interrupted or foreign branch is refused.
  */
 export const DELIVER_SCRIPT = String.raw`set -eu
@@ -157,11 +157,11 @@ tree=$(g write-tree)
 if [ "$tree" != "$want" ]; then echo "the staged tree is not the one verified and reviewed" >&2; exit 4; fi
 if g show-ref --verify --quiet "refs/heads/$branch"; then
 if [ "$(g rev-parse "$branch^{tree}")" != "$tree" ]; then echo "the branch $branch exists with a different change" >&2; exit 3; fi
-g checkout -q "$branch"
 else
-g reset -q --soft "$base"; g checkout -q -b "$branch"; g commit -q -m "$msg"
+commit=$(printf '%s\n' "$msg" | g commit-tree "$tree" -p "$base")
+g update-ref "refs/heads/$branch" "$commit"
 fi
-sha=$(g rev-parse HEAD)
+sha=$(g rev-parse "refs/heads/$branch")
 { printf 'branch %s %s\n' "$branch" "$sha"; printf '%s\n' "$body"; } > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
 printf 'branch %s %s\n' "$branch" "$sha"`;
 
@@ -226,7 +226,7 @@ export function fixAssignment(profile: Profile, w: Window, t: Target, excerpts: 
 export function reviewAssignment(profile: Profile, t: Target, fix: FixResult, diff: { text: string; cut: boolean }, checks: readonly string[], reproduction: string): string {
   const { cluster: c, analysis: a } = t;
   return [
-    `You review a proposed fix of a recurring CI failure of ${profile.project}, read-only, in a checkout of the base head (the change is not applied in it; read the diff below). Do not change files.`,
+    `You review a proposed fix of a recurring CI failure of ${profile.project}, read-only, in a checkout where the change is already applied (the diff below is the change against the base head; judge the diff, not the files you see). Do not change files.`,
     "",
     `Cluster ${c.fingerprint}: ${c.kind} ${c.unit}. Signature: ${oneLine(c.signature)}`,
     `Established root cause: ${a.rootCause ?? ""}`,
