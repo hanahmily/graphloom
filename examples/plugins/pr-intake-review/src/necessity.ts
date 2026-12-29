@@ -444,17 +444,20 @@ export const UNCHECKED_FINDING = "unchecked (no answer checker ran)";
 
 const quoted = (c: Cite): string => `${spot(c)}: "${oneLineText(c.quote).slice(0, 160)}"`;
 const MAX_QUOTED = 3;
-const MAX_FINDING_DETAIL = 1400;
+const MAX_PROSE = 300;
+const prose = (t: string): string => (oneLineText(t).length <= MAX_PROSE ? oneLineText(t) : `${oneLineText(t).slice(0, MAX_PROSE - 1)}…`);
 
 /**
- * One finding with its citations' quotes inline, bounded, for the stop's question: the trigger condition and its citations, or the
- * design statement and the changed lines, so the maintainer can judge from the inbox without opening a file.
+ * One finding with its citations' quotes inline, bounded, for the stop's question: the trigger condition and its cited quotes, or
+ * the design statement (or the broken principle's citations) and the changed lines, so the maintainer can judge from the inbox
+ * without opening a file. The prose is cut first and each list holds at most three quotes, so the citations are never what is lost.
  */
-export function findingDetail(f: NecessityFinding): string {
+export function findingDetail(f: NecessityFinding, principles: readonly PrincipleVerdict[] = []): string {
   const l = findingLabel[f.kind];
   const lines = (title: string, cites: readonly Cite[]): string[] => (cites.length === 0 ? [] : [`  ${title}:`, ...cites.slice(0, MAX_QUOTED).map((c) => `    ${quoted(c)}`), ...(cites.length > MAX_QUOTED ? [`    (and ${cites.length - MAX_QUOTED} more in the report)`] : [])]);
-  const text = [`${f.kind}. ${l.claim}: ${oneLineText(f.claim)}`, `  ${l.explanation}: ${oneLineText(f.explanation)}`, ...lines(f.kind === "rare-edge-case" ? "Evidence in the base" : "Design statement", f.evidence), ...lines("Changed lines", f.changed)].join("\n");
-  return text.length <= MAX_FINDING_DETAIL ? text : `${text.slice(0, MAX_FINDING_DETAIL - 1)}…`;
+  const principle = f.evidence.length === 0 && f.principle !== "" ? principles.find((p) => p.id === f.principle && p.verdict === "breaks") : undefined;
+  const design = principle !== undefined ? lines(`Design principle ${principle.id} (broken)`, principle.citations as unknown as Cite[]) : lines(f.kind === "rare-edge-case" ? "Evidence in the base" : "Design statement", f.evidence);
+  return [`${f.kind}. ${l.claim}: ${prose(f.claim)}`, `  ${l.explanation}: ${prose(f.explanation)}`, ...design, ...lines("Changed lines", f.changed)].join("\n");
 }
 
 /**
@@ -464,7 +467,7 @@ export function findingDetail(f: NecessityFinding): string {
 export function supportedFindingTexts(a: Judged, detail = false): string[] {
   const kinds = new Set<string>(supportedFindings(a));
   const note = a.check.verdict === "unchecked" ? ` [${UNCHECKED_FINDING}]` : "";
-  return (a.necessity?.findings ?? []).filter((f) => kinds.has(f.kind)).map((f) => `${detail ? findingDetail(f) : findingText(f)}${note}`);
+  return (a.necessity?.findings ?? []).filter((f) => kinds.has(f.kind)).map((f) => `${detail ? findingDetail(f, a.necessity?.principles ?? []) : findingText(f)}${note}`);
 }
 
 /** The sentence that names the principles a supported break rests on, or empty. */

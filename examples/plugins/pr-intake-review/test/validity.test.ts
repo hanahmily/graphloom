@@ -5,7 +5,7 @@ import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { parseNecessity } from "../src/answers.js";
 import { defaultNecessity } from "../src/rehearsal-qa.js";
-import { supportedFindings } from "../src/necessity.js";
+import { findingDetail, supportedFindings } from "../src/necessity.js";
 import { parseStageLabels, TRANSITION_STAGE_LABEL } from "../src/kit/stagelabels.js";
 import { CLOSE_PULL, CLOSING_NOT_ENABLED, INVALID_CLOSED_OUTCOME, VALIDITY_APPROVAL, VALIDITY_STOP_REASON } from "../src/validity.js";
 import { validatorById } from "../src/validators.js";
@@ -164,6 +164,21 @@ describe("the necessity result", () => {
     expect((read.answers[0] as unknown as { necessity: { findings: unknown[] } }).necessity.findings).toEqual([]);
     expect(supportedFindings({ necessity: { conclusion: "necessary", findings: [] }, check: { verdict: "unchecked" } })).toEqual([]);
     expect([...read.notes.values()].flat().join(" ")).toMatch(/citation|finding/);
+  });
+});
+
+describe("the stop's inline evidence", () => {
+  const cite = (path: string, quote: string) => ({ path, tree: "base" as const, start: 3, end: 4, quote });
+  const finding = { kind: "over-strict-scope" as const, claim: "c".repeat(800), explanation: "e".repeat(800), evidence: [], changed: [{ ...cite("a/b.go", "func Changed"), tree: "head" as const }], principle: "P1" };
+
+  it("keeps the citations when the prose is at its limit, and bounds the prose", () => {
+    const text = findingDetail(finding, [{ id: "P1", verdict: "breaks", explanation: "x", citations: [cite("docs/p.md", "one thing per change")] }]);
+    expect(text).toContain('`a/b.go:3-4` (head): "func Changed"');
+    expect(text.length).toBeLessThan(1500);
+  });
+
+  it("shows a broken principle's citations when the finding cites no design statement itself", () => {
+    expect(findingDetail(finding, [{ id: "P1", verdict: "breaks", explanation: "x", citations: [cite("docs/p.md", "one thing per change")] }])).toContain('Design principle P1 (broken):\n    `docs/p.md:3-4` (base): "one thing per change"');
   });
 });
 
