@@ -17,13 +17,17 @@ export const REPORT_ONLY_NOTE = "report-only: nothing archived, purged or remove
 /** Said once in the report beside the blocked purges: the janitor never forces, an operator may, deliberately. */
 export const PURGE_BLOCKED_NOTE = "the hub refuses these purges and the janitor never forces; an operator who has looked can run `graphloom hub purge <id> --force` deliberately";
 
+/** No cut: what was acted on, and what has an unknown outcome, is never left out of the report while it fits. */
+const WHOLE = Number.POSITIVE_INFINITY;
+
 export interface PlannedCounts { archive: number; purge: number; dockerRemove: number }
 const plannedOf = (plan: Plan): PlannedCounts => ({ archive: plan.archive.length, purge: plan.purge.length, dockerRemove: plan.dockerRemove.length });
 
 /** What the apply stage records (label `apply`). */
 export function applyRecord(plan: Plan, profile: Profile, batches: readonly Batch[], results: readonly WriteResult[]): Record<string, unknown> {
   if (!profile.apply) return { mode: "report-only", note: REPORT_ONLY_NOTE, wouldDo: plannedOf(plan) };
-  return {
+  // The problem's text is whole while the record fits: a run may have 22 batches, all with the same long one. The report carries it too.
+  const build = (chars: number): Record<string, unknown> => ({
     mode: "applied",
     planned: plannedOf(plan),
     batches: results.map((result, i) => ({
@@ -32,10 +36,10 @@ export function applyRecord(plan: Plan, profile: Profile, batches: readonly Batc
       counts: result.counts,
       acted: result.acted.length,
       unknown: result.unknown.length,
-      // Clipped: a run may have 22 batches, all with the same problem, and the report carries the text.
-      ...(result.unreliable !== undefined ? { unreliable: result.unreliable.length > 120 ? `${result.unreliable.slice(0, 119)}…` : result.unreliable } : {}),
+      ...(result.unreliable !== undefined ? { unreliable: result.unreliable.length > chars ? `${result.unreliable.slice(0, chars)}…` : result.unreliable } : {}),
     })),
-  };
+  });
+  return [WHOLE, 120, 40].map(build).find((record) => bytesOf(record) <= MAX_RECORD_BYTES) ?? build(0);
 }
 
 export interface QueueFigures { retained: number; highWater?: number; afterwards: number }
@@ -51,9 +55,6 @@ export function queueOf(obs: Observations, profile: Profile, removed: number): Q
 const LIST_LIMITS = [200, 50, 25, 10, 5, 0] as const;
 /** How many archived ids the report keeps when a large run's do not all fit. */
 const ARCHIVED_LIMITS = [250, 200, 150, 100, 50, 25, 10, 0] as const;
-
-/** No cut: what was acted on, and what has an unknown outcome, is never left out of the report while it fits. */
-const WHOLE = Number.POSITIVE_INFINITY;
 
 function limited<T>(list: readonly T[], limit: number, cut: Record<string, number>, name: string): T[] {
   if (list.length > limit) cut[name] = list.length - limit;

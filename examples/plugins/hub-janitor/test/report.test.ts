@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { buildReport, parseObservations, parseProfile } from "../src/index.js";
+import { applyRecord, buildReport, parseObservations, parseProfile } from "../src/index.js";
 import { MAX_RECORD_BYTES } from "../src/constants.js";
 import { bytesOf } from "../src/plan.js";
 import { DEGRADED_WORLD, HAPPY_WORLD, runOf } from "../src/samples.js";
@@ -133,6 +133,17 @@ describe("the report", () => {
     expect(bytesOf(r)).toBeLessThanOrEqual(MAX_RECORD_BYTES);
     expect(r.actedCut).toMatch(/acted/i);
     expect(r.cut["result.archived"]).toBeGreaterThan(0);
+  });
+
+  it("keeps the apply record within its bound when every batch of the largest run met a problem whose text escapes to six bytes a character", () => {
+    const run = runOf(HAPPY_WORLD, parseProfile({ name: "x", apply: true }));
+    const one = run.results.find((x) => x.operation === "hub-archive")!;
+    const record = (problem: string, n: number) => applyRecord(run.plan, run.profile, [], Array.from({ length: n }, () => ({ ...one, unreliable: problem }))) as { batches: { unreliable: string }[] };
+    for (const text of ["\u0001".repeat(300), "é".repeat(300), "x".repeat(300)]) {
+      expect(bytesOf(record(text, 22))).toBeLessThanOrEqual(MAX_RECORD_BYTES);
+      expect(record(text, 22).batches).toHaveLength(22);
+      expect(record(text, 2).batches[0]!.unreliable).toBe(text);
+    }
   });
 
   it("is deterministic and JSON-clean", () => {
