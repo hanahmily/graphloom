@@ -49,6 +49,15 @@ describe("the ledger ref", () => {
     expect(next.ok && next.value.windows.has("2026-12-28T14Z")).toBe(true);
   });
 
+  it("adds to a window's entries when it is scanned again: a rescan's new failures join the ones already held", () => {
+    const win = w("2026-12-28T14:00:00Z");
+    write(win, ["1-1-1"]);
+    write(win, ["2-1-2"]);
+    write(win, []);
+    const l = ledgerOf(win);
+    expect(l.ok && [...l.value.seen].sort()).toEqual(["1-1-1", "2-1-2"]);
+  });
+
   it("keeps earlier windows when a later one is written, and writes a window again without duplicating it", () => {
     write(w("2026-12-28T13:00:00Z"), ["1-1-1"]);
     write(w("2026-12-28T14:00:00Z"), ["2-1-2"]);

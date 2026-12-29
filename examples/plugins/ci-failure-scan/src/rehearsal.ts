@@ -27,10 +27,9 @@ export function scenarioOf(world: World, config: unknown, quiet = false): Rehear
   const commands: NonNullable<RehearsalScenario["commands"]> = {
     [COMMAND.ledgerRead]: { exitCode: 0, stdout: world.ledger ?? "ledger absent\nend\n" },
   };
-  if (!quiet) {
-    commands[COMMAND.summaryRecord] = { exitCode: 0, stdout: JSON.stringify(ran.summary) };
-    commands[COMMAND.ledgerWrite] = { exitCode: 0, stdout: `advanced ${"c".repeat(40)}\ncur absent\n` };
-  }
+  // A quiet window is recorded as scanned too (the ledger write), but no summary is.
+  commands[COMMAND.ledgerWrite] = { exitCode: 0, stdout: `advanced ${"c".repeat(40)}\ncur absent\n` };
+  if (!quiet) commands[COMMAND.summaryRecord] = { exitCode: 0, stdout: JSON.stringify(ran.summary) };
   const executorCalls: Record<string, number> = {};
   for (const [id, list] of Object.entries(ran.reads)) executorCalls[id] = list.length;
   return {

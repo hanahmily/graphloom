@@ -10,15 +10,30 @@ const stopOf = (r: ReturnType<typeof simulate>) => (r.last.action as { type: str
 const summaryOf = (r: ReturnType<typeof simulate>) => r.summary as { clusters: Array<Record<string, unknown>>; counts: Record<string, unknown>; headline: string; complete: boolean };
 
 describe("a quiet window", () => {
-  it("ends at Scan with outcome quiet, with only reads and the ledger read: no model, no record, no ledger write", () => {
+  it("ends at Scan with outcome quiet, with only reads and the two ledger commands: no model, no summary, no log read", () => {
     const r = simulate({ config, world: QUIET_WORLD });
     expect(stopOf(r).stop).toMatchObject({ reason: "complete", outcome: "quiet", nothingToDeliver: true });
     expect(r.jobs.every((j) => j.kind === "command" && j.readOnly === true)).toBe(true);
     expect(r.jobs.some((j) => j.kind === "agent" || (j.kind as string) === "work")).toBe(false);
     expect(r.calls).not.toContain(COMMAND.summaryRecord);
-    expect(r.calls).not.toContain(COMMAND.ledgerWrite);
     expect(r.calls).not.toContain("graphloom.github/get-job-log");
+    expect(r.calls.filter((c) => c === COMMAND.ledgerWrite)).toHaveLength(1);
+    expect(r.calls.at(-1)).toBe(COMMAND.ledgerWrite);
     expect(r.receipts.map((x) => x.stageId)).toEqual(["scan"]);
+  });
+
+  it("is recorded in the ledger as a scanned window with no entries, so the gap check does not read it as missed", () => {
+    const r = simulate({ config, world: QUIET_WORLD });
+    const write = r.jobs.find((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === COMMAND.ledgerWrite)!;
+    const argv = (write.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
+    // sh -c <script> <id> <ref> <message> <window> <cutoff> <headline> then the entries: none.
+    expect(argv[6]).toBe(WINDOW.name);
+    expect(argv).toHaveLength(9);
+  });
+
+  it("hands a ledger write that did not advance to the supervisor and retries nothing silently", () => {
+    const r = simulate({ config, world: QUIET_WORLD, override: (job) => ((job.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === COMMAND.ledgerWrite ? { exitCode: 75, stdout: "" } : undefined) });
+    expect(r.last.action.type).toBe("supervise");
   });
 
   it("lists every workflow's failing conclusions, and reads the jobs only of runs still active in the window", () => {

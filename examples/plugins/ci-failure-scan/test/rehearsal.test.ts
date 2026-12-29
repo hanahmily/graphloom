@@ -20,8 +20,8 @@ describe("the rehearsal scenarios", () => {
     }
   });
 
-  it("a quiet scenario stubs only the ledger read; a scanned one also the summary and the ledger write", () => {
-    expect(Object.keys(scenarios["quiet"]!.commands!)).toEqual(["ledger-read"]);
+  it("a quiet scenario stubs the two ledger commands and no summary; a scanned one also the summary", () => {
+    expect(Object.keys(scenarios["quiet"]!.commands!).sort()).toEqual(["ledger-read", "ledger-write"]);
     expect(Object.keys(scenarios["happy"]!.commands!).sort()).toEqual(["ledger-read", "ledger-write", "summary-record"]);
     expect(scenarios["quiet"]!.expect.receipts).toEqual(["scan"]);
     expect(scenarios["no-run-twice"]!.reads!["graphloom.github/get-job-log"]).toBeUndefined();

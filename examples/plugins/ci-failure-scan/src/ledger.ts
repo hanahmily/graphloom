@@ -38,7 +38,9 @@ wt=$(for e in "$@"; do printf '100644 blob %s\t%s\n' "$empty" "$e"; done | g mkt
 zero=$(g hash-object --stdin </dev/null | tr '0-9a-f' '0')
 while :; do
 if cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then seen=$(g rev-parse --verify --quiet "$cur:seen" || true); wins=$(g rev-parse --verify --quiet "$cur:windows" || true); else cur=absent; seen=""; wins=""; fi
-keep=$({ if [ -n "$seen" ]; then g ls-tree "$seen" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '040000 tree %s\t%s\n' "$wt" "$win"; } | g mktree)
+old=""; if [ -n "$seen" ]; then old=$(g rev-parse --verify --quiet "$seen:$win" || true); fi
+mine=$({ if [ -n "$old" ]; then g ls-tree "$old"; fi; g ls-tree "$wt"; } | sort -u | g mktree)
+keep=$({ if [ -n "$seen" ]; then g ls-tree "$seen" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '040000 tree %s\t%s\n' "$mine" "$win"; } | g mktree)
 wk=$({ if [ -n "$wins" ]; then g ls-tree "$wins" | awk -F"$tab" -v c="$cutoff" -v w="$win" '$2 >= c && $2 != w'; fi; printf '100644 blob %s\t%s\n' "$hl" "$win"; } | g mktree)
 tree=$(printf '040000 tree %s\tseen\n040000 tree %s\twindows\n' "$keep" "$wk" | g mktree)
 if [ "$cur" = absent ]; then expect="$zero"; new=$(g commit-tree "$tree" -m "$msg"); else expect="$cur"; new=$(g commit-tree "$tree" -p "$cur" -m "$msg"); fi

@@ -164,8 +164,15 @@ export function advanceScanGraph(view: RunView): GraphDecision {
   if (!scanned.ok) return supervise({ reason: `Scan was accepted but its evidence does not complete the scan: ${scanned.reason}`, evidenceRefs: refs(view) }, "escalate a scan that no longer holds");
   const scan = scanned.value.scan;
   if (scan.failures.length === 0 && scan.complete) {
-    const headline = loadClustered({ ...scanned.value, excerpts: new Map() }).summary.headline;
-    return stop({ reason: "complete", blocker: headline, outcome: QUIET_OUTCOME, nothingToDeliver: true }, headline);
+    const quiet = loadClustered({ ...scanned.value, excerpts: new Map() }).summary;
+    // The window is recorded as scanned (no entries: the ledger's gap check must not read a quiet hour as a missed one), by a
+    // command in the clone; still no model and no GitHub call.
+    const ledger = commandRuns(view.evidence, COMMAND.ledgerWrite).at(-1);
+    if (ledger === undefined || (!ledger.ok && staleCommand(view, COMMAND.ledgerWrite))) {
+      return commandJob(view, SCAN_STAGE, `Record ${task.value.window.name} as scanned: nothing failed in it`, ledgerWriteCommand(task.value.window, [], quiet.headline, task.value.profile.ledger.retainDays));
+    }
+    if (!ledger.ok || !/^advanced [0-9a-f]{40,64}$/m.test(ledger.text)) return supervise({ reason: `the ledger write did not advance the ref (exit ${ledger.exitCode ?? "none"}): ${ledger.text.trim().slice(-200)}`, evidenceRefs: [ledger.record.ref] }, "escalate a ledger write that failed");
+    return stop({ reason: "complete", blocker: quiet.headline, outcome: QUIET_OUTCOME, nothingToDeliver: true }, quiet.headline);
   }
   if (!accepted(view, EXTRACT_STAGE)) return advanceExtract(view, scanned.value);
   if (!accepted(view, CLUSTER_STAGE)) return settle(view, CLUSTER_STAGE, REQUIREMENT_CLUSTERS);
