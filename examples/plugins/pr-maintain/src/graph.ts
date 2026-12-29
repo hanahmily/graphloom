@@ -167,7 +167,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_TRIAGED,
-      statement: "CI triage (docs/design-pr-maintain.md §18), with ci.triage on and Route about to take a prepared pull request's red CI to gl:awaiting-author: read again at Triage time, the pull request is open at the head Describe judged with no stage label, and the head's check suites or statuses are red; its workflow runs are all settled and some failed; each failed job's log tail (at most 16 KB, scrubbed) was read, with the pull request's files, and the deterministic signature table judged the failure unrelated to the pull request (an environment failure or a test that also fails on the base) or related (anything else, an unreadable log included). Related, a failure already rerun once at this head with the same fingerprint, a cap reached or a CI that is not red: nothing is written and Route goes on. Unrelated for the first time: one graphloom.github/rerun-failed-jobs per failed run bound to the head and attempt judged, and one comment with the marker; with ci.triage.dryRun: recorded, nothing written.",
+      statement: "CI triage (docs/design-pr-maintain.md §18), with ci.triage on and Route about to take a prepared pull request's red CI to gl:awaiting-author: read again at Triage time, the pull request is open at the head Describe judged with no stage label, and the head's check suites or statuses are red; its workflow runs are all settled and some failed; each failed job's log tail (at most 16 KB, scrubbed) was read, with the pull request's files, and the deterministic signature table judged the failure unrelated to the pull request (an environment failure or a test that also fails on the base) or related (anything else, an unreadable log included). Related, a failure already rerun once at this head with the same fingerprint, a cap reached or a CI that is not red: nothing is written and Route goes on. Unrelated for the first time: one graphloom.github/rerun-failed-jobs per failed run bound to the head and attempt judged, and one comment with the marker; with ci.triage.dryRun: recorded, nothing written. With ci.triage.scope \"approved\" only a head the reviews show approved, read again right before the first rerun, is rerun, whatever stage label it carries; an approved pull request never goes on to Route, and an unrelated failure of one that is not approved ends the run with nothing written.",
       evidenceSchema: "github-write-v1",
     },
     {
@@ -668,7 +668,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
   if (ctx.ref.reApproval === true && reapprovalOn(profile) && (described.route === "approve" || described.route === "end")) return reapprove(ctx, pull, told, staleUnless(REAPPROVE_STAGE));
   switch (described.route) {
     case "end":
-      if (profile.maintain.route?.enabled === true) return route(ctx, pull, true, told, staleUnless(ROUTE_STAGE));
+      if (profile.maintain.route?.enabled === true) return route(ctx, pull, told, staleUnless(ROUTE_STAGE));
       return complete(OUTCOME.documentsOnly, told(`pull request #${pull.number} changes documents only: labelled, nothing else to do`), described.refs);
     case "hold":
       return hold(ctx, pull, described.hold!, told);
@@ -808,13 +808,14 @@ const triageOn = (profile: Profile): boolean => profile.maintain.ci?.triage?.ena
 
 /** Route for a code change; with ci.triage on, Triage first, which goes on to Route unless it reruns an unrelated failure (§18). */
 function routeOrTriage(ctx: Context, pull: PullSnapshot, told: (summary: string) => string, staleUnless: (stageId: string) => (record: EvidenceRecord) => boolean): GraphDecision {
-  if (!triageOn(ctx.profile)) return route(ctx, pull, false, told, staleUnless(ROUTE_STAGE));
+  if (!triageOn(ctx.profile)) return route(ctx, pull, told, staleUnless(ROUTE_STAGE));
   return triage(ctx, pull, told, staleUnless);
 }
 
 /**
  * CI triage (docs/design-pr-maintain.md §18): a red CI whose failure is not the pull request's has its failed jobs rerun once, with
- * one marker comment; anything else, and a failure that came back the same, goes on to Route's red path unchanged.
+ * one marker comment; anything else, and a failure that came back the same, goes on to Route's red path unchanged. With
+ * `ci.triage.scope: "approved"` (§18.7) an approved pull request never goes on to Route: the run ends here with the reason.
  */
 function triage(ctx: Context, pull: PullSnapshot, told: (summary: string) => string, staleUnless: (stageId: string) => (record: EvidenceRecord) => boolean): GraphDecision {
   const { view, profile } = ctx;
@@ -826,7 +827,7 @@ function triage(ctx: Context, pull: PullSnapshot, told: (summary: string) => str
     if (state.kind === "failed") return stop({ needs: "environment", reason: "CI rerun outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the run first, so a rerun that went through is not made twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: a CI rerun's outcome is unknown");
     return validate({ stageId: TRIAGE_STAGE }, `validate Triage: ${state.reason}`);
   }
-  if (state.kind === "route") return route(ctx, pull, false, (summary) => told(`${state.reason}. ${summary}`), staleUnless(ROUTE_STAGE));
+  if (state.kind === "route") return route(ctx, pull, (summary) => told(`${state.reason}. ${summary}`), staleUnless(ROUTE_STAGE));
   if (state.kind === "done") return complete(state.outcome === "ci-rerun" ? OUTCOME.ciRerun : state.outcome === "ci-triage-dry-run" ? OUTCOME.ciTriageDryRun : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.routeWaiting, told(state.reason), state.refs);
   return supervise({ reason: "Triage is accepted, but its evidence no longer reads back" }, "escalate a Triage that does not read back");
 }
@@ -835,9 +836,11 @@ function triage(ctx: Context, pull: PullSnapshot, told: (summary: string) => str
  * Route (docs/design-pr-maintain.md §15): the guarded stage transition for a prepared pull request, after Describe
  * (documents-only) or Approve (nothing waits for approval).
  */
-function route(ctx: Context, pull: PullSnapshot, documentsOnly: boolean, told: (summary: string) => string, stale: (record: EvidenceRecord) => boolean): GraphDecision {
+function route(ctx: Context, pull: PullSnapshot, told: (summary: string) => string, stale: (record: EvidenceRecord) => boolean): GraphDecision {
   const { view, profile } = ctx;
-  const state = routing(view.evidence, pull, profile, documentsOnly, stale);
+  // Describe's verdict, read as Route's validator reads it: an approved documents-only pull request comes here by Approve, not by `end`.
+  const described = describing(view.evidence, pull, profile);
+  const state = routing(view.evidence, pull, profile, described.kind === "done" && described.documentsOnly, stale);
   if (!accepted(view, ROUTE_STAGE)) {
     if (state.kind === "job") return sendJob(view, state.job);
     if (state.kind === "failed") return stop({ needs: "environment", reason: "stage label cannot be moved", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a transition that went through is not made twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: routing failed");

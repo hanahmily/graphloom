@@ -321,7 +321,11 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const behindRed = behind && routeCi === "red";
     const routeShape = m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (!updateWanted && !behindRed && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind || (m.route.unknownKind ?? "wait") !== "wait");
     const triage = m.ci?.triage;
-    const keptTriage = kept && routeCi === "red" && triage?.enabled === true;
+    // `ci.triage.scope: "approved"` (§18.7): an approved head whose CI settled red is listed for triage alone, never for Route, once no
+    // branch work is due on it. One that is not approved is never rerun, so the maintainer's own kept out of Route has nothing to triage.
+    const triageApproved = triage?.enabled === true && triage.scope === "approved";
+    const approvedRed = triageApproved && approved && !conflicting && !updateWanted && !mergeReady && !p.awaitingApproval && (p.ciState === "failure" || p.ciState === "error");
+    const keptTriage = kept && routeCi === "red" && triage?.enabled === true && !triageApproved;
     const routeWork = routeShape && (!kept || keptTriage);
     let routeReady = routeWork && routeCi !== undefined;
     // Re-review (§16): a pull request GraphLoom's reviewer commented on at an older head, with nothing else to do but its labels;
@@ -351,6 +355,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
       } else if (reasons.length === 0 && !routeReady) { skip(head, d.skip); continue; }
     }
     if (rr !== undefined && reReviewShape && !reReviewReady && reasons.length === 0 && !routeWork) { skip(head, `re-review check waits for green CI (GitHub's rollup: ${p.ciState ?? "no checks yet"})`); continue; }
+    if (approvedRed) reasons.push("approved, and its CI is red: ready for CI triage (ci.triage.scope: approved)");
     if (routeReady) reasons.push(keptTriage ? "CI is red: ready for CI triage (route.includeAuthor is false, so it is not routed)" : documentsOnly ? "documents-only, ready to route to the maintainer" : `CI is ${routeCi === "ok" ? "green" : "red"}: ready to route`);
     if (reasons.length === 0 && routeWork && routeCi === undefined) { skip(head, `ready to route, waiting for CI (GitHub's rollup: ${p.ciState ?? "no checks yet"})`); continue; }
     if (reasons.length === 0 && m.merge !== undefined && approved && !conflicting && !documentsOnly && !mergeReady) {
@@ -370,9 +375,11 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const triageSig = routeCi === "red" && triage?.enabled === true && p.suiteStamp !== null ? `-triage-${p.suiteStamp}${triage.dryRun ? "-dry" : ""}` : "";
     const live = keptTriage ? triage?.dryRun !== true : m.route?.dryRun !== true;
     const routeKey = `${head}-route-${routeCi}${keptTriage && triageSig === "" ? "-triage" : ""}${triageSig}${live ? "-live" : ""}`;
+    // An approved head's triage is its own subject: a run that judged the same failure before the approval must not stand for it.
+    const approvedKey = `${head}-triage-approved${p.suiteStamp !== null ? `-${p.suiteStamp}` : ""}${triage?.dryRun === true ? "-dry" : "-live"}`;
     // Branch work paused by a pending review is its own subject: the run ends without the work, and the work is still due once the label is gone.
     const pausedConflict = conflicting && pending !== undefined;
-    const key = routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}${pausedConflict ? "-review-pending" : ""}` : head;
+    const key = approvedRed ? approvedKey : routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}${pausedConflict ? "-review-pending" : ""}` : head;
     // One real merge per tick (docs/design-pr-maintain.md §14.2): every merge moves the base, and a repository that requires
     // up-to-date branches refuses the next one (405). `-merge-live` subjects share an exclusivity group, lowest pull request
     // number first, so the loop starts the first that can start (one the hub already ran does not use the slot) and defers the

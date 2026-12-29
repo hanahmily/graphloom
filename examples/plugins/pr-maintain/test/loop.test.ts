@@ -420,6 +420,40 @@ describe("the contributor loop's selection (holds: label)", () => {
     });
   });
 
+  it('ci.triage.scope "approved" (§18.7): an approved red head is listed for triage alone, with and without gl:review-passed; Merge takes it once green', () => {
+    const set = (triage: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+      profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { scope: "all" }, documents: ["docs/**"], merge: { enabled: true, selfApproval: "committer" }, route: { enabled: true, includeAuthor: false }, ci: { triage: { enabled: true, ...triage } }, ...more });
+    const select = (profile: unknown, ...pulls: unknown[]) => { const r = loopCandidates(round1(profile, pulls)) as { candidates?: { key: string }[]; skipped?: { reason: string }[] }; return { keys: (r.candidates ?? []).map((c) => c.key), skipped: (r.skipped ?? []).map((s) => s.reason) }; };
+    const AT = "2026-12-29T01:05:00Z";
+    const stamp = Math.floor(Date.parse(AT) / 1000).toString(36);
+    const by = (user: string) => [{ user, association: "MEMBER", state: "approved", commit: sha("1") }];
+    const red = { ...ok, mergeState: "blocked", ciState: "failure", checkSuites: [{ status: "completed", conclusion: "failure", updatedAt: AT }] };
+    const approvedRed = { ...red, reviews: by("maintainer") };
+    const scoped = set({ scope: "approved" });
+    const triageKey = `${key(1)}-triage-approved-${stamp}`;
+    for (const labels of [["bug"], ["bug", "gl:review-passed"]]) expect(select(scoped, pull(1, { ...approvedRed, labels })).keys, labels.join()).toEqual([`${triageKey}-live`]);
+    expect(select(scoped, pull(1, { ...approvedRed, ciState: "error" })).keys).toEqual([`${triageKey}-live`]);
+    expect(select(scoped, pull(1, { ...approvedRed, files: ["docs/x.md"] })).keys).toEqual([`${triageKey}-live`]);
+    expect(select(scoped, pull(1, { ...approvedRed, checkSuites: [] })).keys).toEqual([`${key(1)}-triage-approved-live`]);
+    // The maintainer's own, approved by another committer, whatever route.includeAuthor says; not approved, nothing to triage for it.
+    for (const includeAuthor of [false, true]) expect(select(set({ scope: "approved" }, { route: { enabled: true, includeAuthor } }), pull(1, { ...red, author: "maintainer", reviews: by("carol") })).keys).toEqual([`${triageKey}-live`]);
+    expect(select(scoped, pull(1, { ...red, author: "maintainer" }))).toEqual({ keys: [], skipped: [expect.stringContaining("route.includeAuthor is false")] });
+    // Liveness is ci.triage.dryRun's alone.
+    expect(select(set({ scope: "approved", dryRun: true }), pull(1, approvedRed)).keys).toEqual([`${triageKey}-dry`]);
+    expect(select(set({ scope: "approved" }, { route: { enabled: true, dryRun: true } }), pull(1, approvedRed)).keys).toEqual([`${triageKey}-live`]);
+    // An update comes first; CI still going and runs awaiting approval are not triage's.
+    expect(select(scoped, pull(1, { ...approvedRed, mergeState: "behind" })).keys).toEqual([key(1, "b")]);
+    expect(select(scoped, pull(1, { ...approvedRed, ciState: "pending" })).keys).toEqual([]);
+    expect(select(scoped, pull(1, { ...approvedRed, checkSuites: [{ status: "completed", conclusion: "action_required" }] })).keys).toEqual([key(1)]);
+    // Green after the rerun: Merge's subject.
+    expect(select(scoped, pull(1, { ...ok, ciState: "success", checkSuites: [{ status: "completed", conclusion: "success", updatedAt: AT }], reviews: by("maintainer") })).keys).toEqual([`${key(1)}-merge-live`]);
+    // One that is not approved keeps its key; unset and "all" are the same, and list no approved one.
+    for (const profile of [scoped, set({}), set({ scope: "all" })]) expect(select(profile, pull(1, red)).keys).toEqual([`${key(1)}-route-red-triage-${stamp}-live`]);
+    for (const profile of [set({}), set({ scope: "all" }), set({ scope: "approved", enabled: false })]) {
+      expect(select(profile, pull(1, approvedRed))).toEqual({ keys: [], skipped: [expect.stringContaining("not merge-ready")] });
+    }
+  });
+
   it("ci.triage (§18): a red CI's subject names when the head's check suites last changed, so a rerun that fails again lists the head once more; off, the subject is unchanged", () => {
     const set = (route: Record<string, unknown>, triage?: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, route, ...(triage !== undefined ? { ci: { triage } } : {}) });
     const red = (updatedAt: string | null) => pull(2, { ...ok, mergeState: "blocked", ciState: "failure", checkSuites: [{ status: "completed", conclusion: "success", updatedAt: "2026-12-29T01:00:00Z" }, { status: "completed", conclusion: "failure", updatedAt }] });
