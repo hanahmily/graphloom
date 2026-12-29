@@ -90,6 +90,7 @@ async function fixture(pull: Partial<FakePull> = {}, repositories?: FakeReposito
 interface Output {
   status: "ok" | "failed" | "conflict";
   summary: string;
+  effects?: string;
   evidence?: { kind: string; payload: { github: Record<string, unknown> } }[];
 }
 
@@ -295,6 +296,8 @@ describe("publish-branch", () => {
     expect(bare.status).toBe("failed");
     expect(outcome(bare)).toBe("refused");
     expect(bare.summary).toMatch(/not the run's own earlier delivery/);
+    // A refusal changed nothing: it is a definite failure a graph may take back with onFailure "return".
+    expect(bare.effects).toBe("none");
     const wrong = await published(f, { branch: "fix/7", replaces: "1".repeat(40) });
     expect(outcome(wrong)).toBe("refused");
     expect(git(f.worktree, "ls-remote", f.remote, "refs/heads/fix/7").split("\t")[0]).toBe(f.head);

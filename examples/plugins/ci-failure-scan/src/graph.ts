@@ -45,6 +45,10 @@ import {
   GRAPH_ID,
   GRAPH_VERSION,
   PUBLISH_REPORT,
+  PUBLISH_BRANCH,
+  CREATE_PULL,
+  PUSH_GRANT,
+  WRITE_GRANT,
   PRIVATE_STATE_SCHEMA,
   QUIET_OUTCOME,
   READ_EXECUTORS,
@@ -59,6 +63,7 @@ import {
   SUMMARIZE_STAGE,
 } from "./constants.js";
 import { MAX_CANDIDATES_TRIED, agentJobId, agentServed, analysisLines, analysisOf, analysisOutcomeIsAnalyzed, citeCommand, finishedAnalyses, givenFor, ROOT_CAUSE_SCHEMA, type AnalysisView } from "./analyze.js";
+import { publishState } from "./publish-pr.js";
 import { BASE_SCRIPT, CHECK_SCRIPT, DELIVER_ID, DELIVER_SCRIPT, DIFF_ID, DIFF_SCRIPT, FIX_SCHEMA, MAX_DIFF_BYTES, REVIEW_SCHEMA, STATUS_ID, STATUS_SCRIPT, baseCheckId, branchOf, checkId, fixAssignment, fixContext, fixJobId, proposalOf, reviewAssignment, reviewJobId, unfixedLine, type FixContext } from "./fix.js";
 import { coverageLine, coverageState, establishedOf, type CoverageVerdict } from "./covered.js";
 import { commandRuns, isObject } from "./evidence.js";
@@ -159,7 +164,7 @@ export const historyDays = (profile: Profile): number => (profile.analyze.enable
 
 export function jobsBudget(profile: Profile, w = { startMs: 0, endMs: 0, key: "", name: "", start: "", end: "" }): number {
   const reads = listings(profile, w).length + profile.scan.maxRuns + profile.scan.maxJobs + 4;
-  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length : 0) : 0);
+  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length + (profile.deliver.mode === "draft-pr" ? 8 : 0) : 0) : 0);
 }
 
 function definitionFor(profile: Profile): GraphDefinition {
@@ -402,7 +407,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
       return agent(job, `review the fix of cluster ${fp}`);
     }
     if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
-    const proposal = proposalOf(profile, w, target, s.fix, s.review, s.changed, s.passed);
+    const proposal = proposalOf(profile, w, target, s.fix, s.review, s.changed, s.passed, s.base);
     return command(DELIVER_STAGE, `Commit the verified change on the local branch ${branchOf(fp)} (nothing is pushed)`, { id: DELIVER_ID, argv: ["sh", "-c", DELIVER_SCRIPT, DELIVER_ID, branchOf(fp), proposal.message, proposal.body, s.tree, s.base], timeoutMs: 120_000 }, true);
   }
   if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
@@ -413,9 +418,36 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
   }
   if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
   if (!accepted(view, DELIVER_STAGE)) return settle(view, DELIVER_STAGE, REQUIREMENT_DELIVERY);
-  const proposal = proposalOf(profile, w, target, p.fix, p.review, p.changed, p.passed);
-  const text = `${base}. ${fp}: proposed on the local branch ${p.branch!.name} at ${p.branch!.sha.slice(0, 12)} (nothing pushed): ${proposal.title}. Changed: ${p.changed.join(", ")}. Pull request text with its marker is in the delivery evidence.`.slice(0, 1_900);
+  const proposal = proposalOf(profile, w, target, p.fix, p.review, p.changed, p.passed, p.base);
+  let where = "(nothing pushed)";
+  if (profile.deliver.mode === "draft-pr") {
+    const published = draftPullRequest(view, profile, fp, p.branch!, proposal);
+    if ("decision" in published) return published.decision;
+    where = published.text;
+  }
+  const text = `${base}. ${fp}: proposed on the local branch ${p.branch!.name} at ${p.branch!.sha.slice(0, 12)} ${where}: ${proposal.title}. Changed: ${p.changed.join(", ")}. Pull request text with its marker is in the delivery evidence.`.slice(0, 1_900);
   return stop({ reason: "complete", blocker: text, outcome: PROPOSED_OUTCOME, delivery: { branch: p.branch!.name, commit: p.branch!.sha } }, text);
+}
+
+/**
+ * `deliver.mode: "draft-pr"`, after the delivery is accepted: the push of the branch to the fork, then the draft pull request, each
+ * only on the runner's grant. Without both grants nothing is written and the run ends `proposed` with the local branch; a write that
+ * was refused, conflicts with an open pull request or stays unknown ends the same way, saying why. Never a stop for the operator:
+ * the verified change is delivered locally either way.
+ */
+function draftPullRequest(view: RunView, profile: Profile, fp: string, branch: { name: string; sha: string }, proposal: { title: string; body: string }): { decision: GraphDecision } | { text: string } {
+  const granted = (pin: ExecutorPin): boolean => view.executors?.find((e) => e.id === pin.id)?.effectGranted === true;
+  const missing = [...(granted(PUBLISH_BRANCH) ? [] : [`${PUBLISH_BRANCH.id} (set ${PUSH_GRANT})`]), ...(granted(CREATE_PULL) ? [] : [`${CREATE_PULL.id} (set ${WRITE_GRANT})`])];
+  if (missing.length > 0) return { text: `(draft-pr is on but not granted here: ${missing.join(" and ")}; nothing pushed)` };
+  const plan = { pushRepo: profile.deliver.pushRepo!, project: profile.project, baseBranch: profile.deliver.baseBranch!, branch: branch.name, commit: branch.sha, fingerprint: fp, title: proposal.title, body: proposal.body };
+  const state = publishState(plan, view.evidence, (r) => isStaleFailure(r, view));
+  if (state.kind === "done") return { text: `and opened as the draft pull request #${state.pull.number} ${state.pull.url} from ${profile.deliver.pushRepo}`.slice(0, 400) };
+  if (state.kind === "ended") return { text: `(${state.reason}; the local branch stands)` };
+  if (view.budgets.jobs <= 0) return { text: "(no jobs left to publish; the local branch stands)" };
+  const pin = state.kind === "push" ? PUBLISH_BRANCH : CREATE_PULL;
+  const what = state.kind === "push" ? `Push ${branch.name} to ${profile.deliver.pushRepo}` : `Open the draft pull request for ${branch.name} into ${profile.project}:${profile.deliver.baseBranch}`;
+  const job: JobSpec = { stageId: DELIVER_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: what, executor: pin, input: state.input, onFailure: "return" };
+  return { decision: dispatch(job, what) };
 }
 
 /** The coverage check of the established clusters: its next job, or its verdicts once the stage is accepted. */
@@ -576,6 +608,7 @@ function lastFailure(view: RunView): { record: EvidenceRecord; stageId: string; 
     // The page's publication and the analysis agent are optional work whose failure is a recorded result, never a stop.
     if (failure !== undefined && isObject(producer) && (producer["executorId"] === PUBLISH_REPORT.id || producer["executorId"] === CODING_AGENT.id)) continue;
     if (failure !== undefined && failure.stageId === COVERED_STAGE) continue;
+    if (failure !== undefined && isObject(producer) && (producer["executorId"] === PUBLISH_BRANCH.id || producer["executorId"] === CREATE_PULL.id)) continue;
     if (failure !== undefined && isObject(producer) && producer["executorId"] === CODING_AGENT.id && (failure.stageId === FIX_STAGE || failure.stageId === REVIEW_STAGE)) continue;
     if (failure !== undefined && (STAGE_ORDER as readonly string[]).includes(failure.stageId ?? "")) {
       return isStaleFailure(record, view) ? undefined : { record, stageId: failure.stageId!, summary: failure.summary };

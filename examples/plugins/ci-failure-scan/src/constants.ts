@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "ci-failure-scan";
-export const GRAPH_VERSION = "0.5.0";
+export const GRAPH_VERSION = "0.6.0";
 export const PRIVATE_STATE_SCHEMA = "ci-failure-scan-private-v1";
 
 /** The nodes, in order: scan -> extract -> cluster -> summarize (docs/design-ci-failure-graph.md §3.1). Scan and Summarize are terminal. */
@@ -59,6 +59,11 @@ export const READ_EXECUTORS: readonly ExecutorPin[] = [LIST_WORKFLOW_RUNS, LIST_
 /** The runner config key that serves the reads (the GitHub token of `github.tokenEnv`; the plugin never sees it). */
 /** The report executor (the pr-reports pages repository), served on `github.reportTokenEnv`; the only GitHub write this graph has, off by default. */
 export const PUBLISH_REPORT: ExecutorPin = { id: "graphloom.github/publish-report", version: "1" };
+/** `deliver.mode: "draft-pr"` (design §5.1): the push of the fix branch to the operator's fork, and the draft pull request. Served on `github.pushTokenEnv` and `github.writeTokenEnv`. */
+export const PUBLISH_BRANCH: ExecutorPin = { id: "graphloom.github/publish-branch", version: "1" };
+export const CREATE_PULL: ExecutorPin = { id: "graphloom.github/create-pull", version: "1" };
+export const PUSH_GRANT = "github.pushTokenEnv";
+export const WRITE_GRANT = "github.writeTokenEnv";
 export const REPORT_GRANT = "github.reportTokenEnv";
 export const READ_GRANT = "github.tokenEnv";
 

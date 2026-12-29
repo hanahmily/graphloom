@@ -43,6 +43,8 @@ type Outcome = "pushed" | "reconciled" | "lease-lost" | "refused" | "rejected" |
 type JobOutput = {
   status: "ok" | "failed" | "conflict";
   summary: string;
+  /** `none` on a failure that changed nothing on the remote (a refusal, a rejected push): the caller's `onFailure: "return"` takes it as definite. */
+  effects?: "none";
   evidence?: { kind: "other"; payload: { github: Record<string, unknown> } }[];
   retryAfterMs?: number;
 };
@@ -199,7 +201,7 @@ export const publishBranch = defineExecutor<PublishInput, JobOutput>({
     const target = { repository, branch: input.branch, commit: input.commit, ...(input.replaces !== undefined ? { replaces: input.replaces } : {}), idempotencyKey: input.idempotencyKey };
     const result = (status: JobOutput["status"], summary: string, outcome: PublishOutcome, extra: Record<string, unknown> = {}): JobOutput =>
       ({ status, summary, evidence: [{ kind: "other", payload: { github: { operation: "publish-branch", executor: packageIdentity, outcome, ...target, ...extra } } }] });
-    const refuse = (why: string, extra: Record<string, unknown> = {}): JobOutput => result("failed", `publish refused: ${why}; nothing was pushed`, "refused", extra);
+    const refuse = (why: string, extra: Record<string, unknown> = {}): JobOutput => ({ ...result("failed", `publish refused: ${why}; nothing was pushed`, "refused", extra), effects: "none" });
     const token = await ctx.credentials?.get(GITHUB_PUSH_CREDENTIAL);
     if (!token) return { status: "failed", summary: `pushing requires the ${GITHUB_PUSH_CREDENTIAL} credential: set the runner config's github.pushTokenEnv` };
     const client: GitHubClientOptions = { baseUrl: apiUrl(), token, ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}) };
@@ -219,10 +221,10 @@ export const publishBranch = defineExecutor<PublishInput, JobOutput>({
     } catch (err) {
       if (err instanceof GitHubRateLimitError) {
         // A limit is transient, not a refusal: the graph retries it.
-        return { ...result("failed", err.message, "ambiguous"), ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) };
+        return { ...result("failed", err.message, "ambiguous"), effects: "none" as const, ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) };
       }
       if (err instanceof GitHubHttpError && err.status === 404) return refuse(`reading ${repository}: ${err.message}`);
-      return { status: "failed", summary: `reading ${repository} before the push failed: ${message(err)}; nothing was pushed` };
+      return { status: "failed", summary: `reading ${repository} before the push failed: ${message(err)}; nothing was pushed`, effects: "none" };
     }
 
     const timeoutMs = Math.min(GIT_TIMEOUT_MS, ctx.timeoutMs !== undefined ? Math.floor((ctx.timeoutMs * 3) / 4) : GIT_TIMEOUT_MS);
@@ -233,7 +235,7 @@ export const publishBranch = defineExecutor<PublishInput, JobOutput>({
     const url = `${gitUrl()}/${repository}.git`;
     const before = await remoteHead(git, url, input.branch);
     // An unreadable remote is no refusal (a reset or a timeout is transient): nothing was pushed, and a retry reads it again.
-    if ("error" in before) return result("failed", `reading ${repository}:${input.branch} before the push failed: ${before.error}; nothing was pushed`, "ambiguous", { gitError: before.error });
+    if ("error" in before) return { ...result("failed", `reading ${repository}:${input.branch} before the push failed: ${before.error}; nothing was pushed`, "ambiguous", { gitError: before.error }), effects: "none" };
     if (before.sha === input.commit) return result("ok", `${repository}:${input.branch} is already at ${short(input.commit)}`, "reconciled", { remoteHead: before.sha });
     // The lease: absent for a new branch, or the commit the run left there. Anything else is someone else's branch.
     const lease = before.sha === undefined ? "" : before.sha === input.replaces ? before.sha : undefined;
@@ -249,9 +251,9 @@ export const publishBranch = defineExecutor<PublishInput, JobOutput>({
     if ("error" in after) return result("failed", `push outcome unknown: ${gitError}; reading the remote head failed (${after.error}); a retry reads the remote head first`, "ambiguous", { gitError });
     if (after.sha === input.commit) return result("ok", `pushed ${short(input.commit)} to ${repository}:${input.branch} (confirmed by reading the remote head after git reported: ${gitError})`, "reconciled", { remoteHead: after.sha });
     if (after.sha !== (lease === "" ? undefined : lease)) {
-      return result("failed", `publish refused: ${repository}:${input.branch} moved to ${after.sha === undefined ? "nothing (branch deleted)" : short(after.sha)} during the push; nothing of the run was pushed`, "refused", { ...(after.sha !== undefined ? { remoteHead: after.sha } : {}), gitError });
+      return { ...result("failed", `publish refused: ${repository}:${input.branch} moved to ${after.sha === undefined ? "nothing (branch deleted)" : short(after.sha)} during the push; nothing of the run was pushed`, "refused", { ...(after.sha !== undefined ? { remoteHead: after.sha } : {}), gitError }), effects: "none" };
     }
-    return result("failed", `push rejected: ${gitError}; ${repository}:${input.branch} is unchanged`, "rejected", { ...(after.sha !== undefined ? { remoteHead: after.sha } : {}), gitError });
+    return { ...result("failed", `push rejected: ${gitError}; ${repository}:${input.branch} is unchanged`, "rejected", { ...(after.sha !== undefined ? { remoteHead: after.sha } : {}), gitError }), effects: "none" };
   },
 });
 

@@ -6,9 +6,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CODING_AGENT, COVERED_READS, FIX_CONTRACT, GET_JOB_LOG, LIST_JOBS, LIST_WORKFLOW_RUNS, REVIEW_CONTRACT, ROOT_CAUSE_CONTRACT } from "../src/constants.js";
+import { CODING_AGENT, CREATE_PULL, PUBLISH_BRANCH, COVERED_READS, FIX_CONTRACT, GET_JOB_LOG, LIST_JOBS, LIST_WORKFLOW_RUNS, REVIEW_CONTRACT, ROOT_CAUSE_CONTRACT } from "../src/constants.js";
 import { BASE_SCRIPT, CHECK_SCRIPT, DELIVER_SCRIPT, DIFF_SCRIPT, STATUS_SCRIPT, changedFiles, fixTargets, isProtectedPath, isTestPath } from "../src/fix.js";
 import { parseProfile, simulate, validatorById } from "../src/index.js";
+import { publishState } from "../src/publish-pr.js";
 import { CONSISTENT_WORLD, WINDOW, sampleConfig, type FakePull, type World } from "../src/samples.js";
 
 const FP = "fdf026ad633b";
@@ -49,7 +50,7 @@ describe("the fix profile", () => {
     expect(() => parseProfile(config({ checks: [{ id: "BAD", argv: ["go"] }] }))).toThrow(/id/);
     expect(() => parseProfile(config({ checks: [{ id: "u", argv: ["-rf"] }] }))).toThrow(/argv/);
     expect(() => parseProfile(config({ colour: 1 }))).toThrow(/colour/);
-    expect(() => parseProfile(sampleConfig({ deliver: { mode: "draft-pr" } }))).toThrow(/not available/);
+    expect(() => parseProfile(sampleConfig({ deliver: { mode: "pr" } }))).toThrow(/not available/);
   });
 });
 
@@ -206,5 +207,86 @@ describe("the scripts, in a real repository", () => {
     expect(execFileSync("git", ["rev-list", "--count", "HEAD"], { cwd: repo, encoding: "utf8" }).trim()).toBe("1");
     expect(execFileSync("git", ["rev-list", "--count", "graphloom/ci-fix/abc"], { cwd: repo, encoding: "utf8" }).trim()).toBe("2");
     expect(execFileSync("git", ["branch", "--show-current"], { cwd: repo, encoding: "utf8" }).trim()).toBe("main");
+  });
+});
+
+describe("deliver.mode draft-pr", () => {
+  const draft = { mode: "draft-pr", pushRepo: "me/app", baseBranch: "main" };
+  const sample = (deliver: Record<string, unknown>) => sampleConfig({ analyze: { enabled: true }, fix: { enabled: true, checks: [{ id: "unit", argv: ["go", "test", "./..."] }] }, deliver });
+  const granted = [...(executors as unknown as Array<{ id: string; version: string; effectGranted: boolean }>), ...[PUBLISH_BRANCH, CREATE_PULL].map((e) => ({ id: e.id, version: e.version, effectGranted: true }))] as never;
+  const go = (over: Record<string, unknown> = {}, deliver: Record<string, unknown> = draft) => run({ config: sample(deliver), executors: granted, ...over });
+
+  it("is off by default and refuses what could write more than a draft into a fork", () => {
+    expect(parseProfile(sampleConfig()).deliver).toEqual({ mode: "branch", pushRepo: null, baseBranch: null });
+    expect(parseProfile(sample(draft)).deliver).toEqual({ mode: "draft-pr", pushRepo: "me/app", baseBranch: "main" });
+    expect(() => parseProfile(sampleConfig({ deliver: draft }))).toThrow(/needs fix\.enabled/);
+    expect(() => parseProfile(sample({ mode: "draft-pr", baseBranch: "main" }))).toThrow(/pushRepo is required/);
+    expect(() => parseProfile(sample({ ...draft, pushRepo: "acme/app" }))).toThrow(/never the upstream/);
+    expect(() => parseProfile(sample({ mode: "draft-pr", pushRepo: "me/app" }))).toThrow(/baseBranch is required/);
+    expect(() => parseProfile(sample({ ...draft, baseBranch: "release" }))).toThrow(/scanned base branches/);
+    expect(() => parseProfile(sample({ ...draft, allowReady: true }))).toThrow(/allowReady/);
+    expect(() => parseProfile(sample({ ...draft, branchPrefix: "x/" }))).toThrow(/branchPrefix/);
+    expect(() => parseProfile(sample({ mode: "pr" }))).toThrow(/not available/);
+  });
+
+  it("pushes the branch to the fork and opens a draft pull request into the upstream base, once the delivery is accepted", () => {
+    const r = go();
+    const stop = stopOf(r).stop;
+    expect(stop.outcome).toBe("proposed");
+    expect(stop.blocker).toContain("draft pull request #901");
+    expect(r.calls.indexOf("deliver-branch")).toBeLessThan(r.calls.indexOf(PUBLISH_BRANCH.id));
+    expect(r.calls.indexOf(PUBLISH_BRANCH.id)).toBeLessThan(r.calls.indexOf(CREATE_PULL.id));
+    const push = r.jobs.find((j) => j.executor?.id === PUBLISH_BRANCH.id)!;
+    expect(push.input).toMatchObject({ owner: "me", repo: "app", branch: `graphloom/ci-fix/${FP}`, commit: "f".repeat(40) });
+    const pull = r.jobs.find((j) => j.executor?.id === CREATE_PULL.id)!;
+    expect(pull.input).toMatchObject({ owner: "acme", repo: "app", head: `me:graphloom/ci-fix/${FP}`, base: "main", draft: true });
+    expect(String((pull.input as { body: string }).body)).toContain(`graphloom:ci-failure-scan cluster=${FP}`);
+  });
+
+  it("writes nothing without both grants, and ends proposed with the local branch", () => {
+    const onlyPush = [...(executors as unknown as Array<{ id: string; version: string; effectGranted: boolean }>), { id: PUBLISH_BRANCH.id, version: "1", effectGranted: true }, { id: CREATE_PULL.id, version: "1", effectGranted: false }] as never;
+    for (const ex of [executors, onlyPush]) {
+      const r = go({ executors: ex });
+      expect(stopOf(r).stop.outcome).toBe("proposed");
+      expect(stopOf(r).stop.blocker).toContain("not granted");
+      expect(r.calls).not.toContain(PUBLISH_BRANCH.id);
+      expect(r.calls).not.toContain(CREATE_PULL.id);
+    }
+  });
+
+  it("ends proposed, naming why, when the push is refused or an open pull request is not the run's", () => {
+    const refused = go({ override: (job: { executor?: { id: string } }) => (job.executor?.id === PUBLISH_BRANCH.id ? { github: { operation: "publish-branch", outcome: "refused", repository: "me/app", branch: `graphloom/ci-fix/${FP}`, commit: "f".repeat(40) }, fail: undefined } : undefined) });
+    expect(stopOf(refused).stop.blocker).toContain("was refused");
+    // The controller records a failed job twice under one operation id (the report and the failure): one refused attempt, still refused.
+    const plan = { pushRepo: "me/app", project: "acme/app", baseBranch: "main", branch: `graphloom/ci-fix/${FP}`, commit: "f".repeat(40), fingerprint: FP, title: "t", body: "b" };
+    const producer = { stageId: "deliver", purpose: "diagnostic", executorId: PUBLISH_BRANCH.id, operationId: "op-x" };
+    const report = { ref: "w1", kind: "other", generation: 1, payload: { github: { operation: "publish-branch", outcome: "refused", repository: "me/app", branch: plan.branch, commit: plan.commit }, producer } };
+    const failure = { ref: "w2", kind: "other", generation: 1, payload: { executorFailure: { operationId: "op-x", stageId: "deliver", attempt: 1, status: "failed", summary: "push refused: nope" }, producer } };
+    expect(publishState(plan, [report, failure] as never, () => false)).toMatchObject({ kind: "ended", reason: expect.stringContaining("was refused: push refused: nope") });
+    expect(publishState(plan, [failure] as never, () => false)).toMatchObject({ kind: "push" });
+    expect(refused.calls).not.toContain(CREATE_PULL.id);
+    const conflict = go({ override: (job: { executor?: { id: string } }) => (job.executor?.id === CREATE_PULL.id ? { github: { operation: "create-pull", outcome: "conflict", pull: { number: 7, url: "u", draft: false } } } : undefined) });
+    expect(stopOf(conflict).stop.blocker).toContain("already exists");
+    expect(stopOf(conflict).stop.outcome).toBe("proposed");
+    const ready = go({ override: (job: { executor?: { id: string } }) => (job.executor?.id === CREATE_PULL.id ? { github: { operation: "create-pull", outcome: "reconciled", pull: { number: 7, url: "u", draft: false } } } : undefined) });
+    expect(stopOf(ready).stop.blocker).toContain("is not a draft");
+  });
+
+  it("is judged by delivery-whole: a push elsewhere, or a pull request that is not a draft, fails it", () => {
+    const r = go();
+    const validator = validatorById("delivery-whole")!;
+    const input = (evidence: typeof r.evidence) => ({ requirementId: "delivery-whole", statement: "", evidence, config: sample(draft), request: `Scan CI failures for ${WINDOW.key}.` }) as never;
+    expect(validator.evaluate(input(r.evidence))).toMatchObject({ status: "passed" });
+    const tweak = (executor: string, change: (g: Record<string, unknown>) => void) => r.evidence.map((e) => {
+      const payload = e.payload as { producer?: { executorId?: string }; github?: Record<string, unknown> };
+      if (payload.producer?.executorId !== executor) return e;
+      const github = JSON.parse(JSON.stringify(payload.github)) as Record<string, unknown>;
+      change(github);
+      return { ...e, payload: { ...payload, github } };
+    });
+    expect(validator.evaluate(input(tweak(PUBLISH_BRANCH.id, (g) => { g["repository"] = "acme/app"; })))).toMatchObject({ status: "failed" });
+    expect(validator.evaluate(input(tweak(CREATE_PULL.id, (g) => { (g["pull"] as Record<string, unknown>)["draft"] = false; })))).toMatchObject({ status: "failed" });
+    // In branch mode any such write is a defect.
+    expect(validator.evaluate({ ...(input(r.evidence) as object), config: config() } as never)).toMatchObject({ status: "failed" });
   });
 });
