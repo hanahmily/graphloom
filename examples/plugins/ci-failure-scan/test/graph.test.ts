@@ -64,8 +64,8 @@ describe("a quiet window", () => {
 
   it("lists every workflow's failing conclusions, and reads the jobs only of runs still active in the window", () => {
     const r = simulate({ config, world: QUIET_WORLD });
-    // 4 workflows; base has 1 branch; 3 conclusions each: 12 listings. The run last updated before the window is not read for jobs.
-    expect(r.reads["graphloom.github/list-workflow-runs"]).toHaveLength(12);
+    // 4 workflows, 3 conclusions each, and the base workflow once more for its merge queue: 15 listings. The run last updated before the window is not read for jobs.
+    expect(r.reads["graphloom.github/list-workflow-runs"]).toHaveLength(15);
     expect(r.reads["graphloom.github/list-jobs"] ?? []).toHaveLength(0);
   });
 });
@@ -116,6 +116,34 @@ describe("a window with failures", () => {
     // One fingerprint, seen on a pull request and on a push to base: the repository's.
     expect(clusters).toHaveLength(1);
     expect(clusters[0]).toMatchObject({ owner: "repo", byKind: { pull_request: 1, base: 1 } });
+  });
+
+  it("lists a base workflow's merge queue runs, whose head branch is not the base branch's name", () => {
+    const world: World = {
+      runs: [{ id: 960, workflow: WORKFLOWS.base, conclusion: "failure", event: "merge_group", actor: "a", createdAt: "2026-12-28T14:10:00Z", updatedAt: "2026-12-28T14:20:00Z", headBranch: "gh-readonly-queue/main/pr-7-abc", headRepository: "acme/app" }],
+      jobs: [{ id: 9601, runId: 960, name: "unit", conclusion: "failure", completedAt: "2026-12-28T14:20:00Z", failedStep: "Run build" }],
+      logs: { 9601: LOGS.build() },
+    };
+    const clusters = summaryOf(simulate({ config, world })).clusters;
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0]).toMatchObject({ owner: "repo", byKind: { base: 1 } });
+  });
+
+  it("takes a push to the base branch named on a pull request workflow for the repository's: one workflow, both triggers", () => {
+    const mixed = sampleConfig();
+    const section = (mixed["graphs"] as Record<string, Record<string, unknown>>)["ci-failure-scan"]!;
+    ((section["ci"] as Record<string, Record<string, unknown>>)["scan"]!["workflows"] as Array<Record<string, unknown>>)[0]!["branches"] = ["trunk"];
+    const run = (id: number, branch: string) => ({ id, workflow: WORKFLOWS.pull, conclusion: "failure", event: "push", actor: "x", createdAt: "2026-12-28T13:40:00Z", updatedAt: "2026-12-28T14:20:00Z", headBranch: branch, headRepository: "acme/app" });
+    const world: World = {
+      runs: [run(970, "trunk"), run(971, "feature/y")],
+      jobs: [
+        { id: 9701, runId: 970, name: "lint", conclusion: "failure", completedAt: "2026-12-28T14:20:00Z", failedStep: "Run lint" },
+        { id: 9702, runId: 971, name: "build", conclusion: "failure", completedAt: "2026-12-28T14:20:00Z", failedStep: "Run build" },
+      ],
+      logs: { 9701: LOGS.lint(), 9702: LOGS.build() },
+    };
+    const byKind = Object.fromEntries(summaryOf(simulate({ config: mixed, world })).clusters.map((c) => [String(c["kind"]), c["owner"]]));
+    expect(byKind).toEqual({ lint: "repo", build: "author" });
   });
 
   it("takes a push to a branch that is not a base branch for its author's, and a push to the base branch for the repository's", () => {
@@ -240,7 +268,7 @@ describe("failures", () => {
   it("retries a read that failed in a batch whose other reads succeeded, once, and goes on", () => {
     const r = simulate({ config, world: ONE_CLUSTER_WORLD, override: (job, i) => (job.executor !== undefined && i === 3 ? { fail: "GitHub answered 502" } : undefined) });
     expect(stopOf(r).stop).toMatchObject({ outcome: "scanned" });
-    expect(r.calls.filter((c) => c === "graphloom.github/list-workflow-runs")).toHaveLength(13);
+    expect(r.calls.filter((c) => c === "graphloom.github/list-workflow-runs")).toHaveLength(16);
   });
 
   it("stops on a budget it cannot meet, never exceeding it", () => {

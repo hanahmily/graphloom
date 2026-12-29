@@ -44,6 +44,13 @@ describe("the profile", () => {
     expect(refused(section({ ci: { scan: { workflows: [{ path: ".github/workflows/a.yml", kind: "base" }], window: { maxWindows: 99 } } } }))).toMatch(/maxWindows/);
   });
 
+  it("takes branches on a base workflow and on a pull request workflow that also runs on push, and on no other", () => {
+    const wf = (kind: string): unknown => ({ project: "acme/app", graphs: { "ci-failure-scan": { ci: { scan: { workflows: [{ path: ".github/workflows/ci.yml", kind, branches: ["main"] }] } } } } });
+    expect(refused(wf("base"))).toBe("");
+    expect(refused(wf("pull_request"))).toBe("");
+    expect(refused(wf("scheduled"))).toMatch(/branches/);
+  });
+
   it("holds the later phases off: a profile that turns one on is refused until it is built", () => {
     expect(refused(section({ fix: { enabled: true } }))).not.toBe("");
     expect(refused(section({ report: { publish: true } }))).not.toBe("");

@@ -11,7 +11,10 @@ export interface Workflow {
   /** `.github/workflows/<file>.yml`. */
   path: string;
   kind: WorkflowKind;
-  /** Base-branch runs only: the branches whose runs are read (one listing each). */
+  /**
+   * The base branches. A base workflow: the branches whose runs are read (one listing each, default main). A pull request workflow
+   * that also runs on push: the branches whose pushes count as base failures (none given: main, or the base workflows' branches).
+   */
   branches: string[];
 }
 
@@ -126,10 +129,10 @@ export function parseProfile(config: unknown): Profile {
     need(WORKFLOW_KINDS.includes(raw.kind as WorkflowKind), `${at}.kind must be one of ${WORKFLOW_KINDS.join(", ")}`);
     need(!workflows.some((w) => w.path === raw.path), `${at}.path ${raw.path} is listed twice`);
     if (raw.branches !== undefined) {
-      need(raw.kind === "base", `${at}.branches belongs to a base workflow only`);
+      need(raw.kind === "base" || raw.kind === "pull_request", `${at}.branches belongs to a base workflow, or a pull request workflow that also runs on push`);
       need(Array.isArray(raw.branches) && raw.branches.length >= 1 && raw.branches.length <= 4 && raw.branches.every((b) => typeof b === "string" && BRANCH.test(b)), `${at}.branches must list 1 to 4 branch names`);
     }
-    workflows.push({ path: raw.path, kind: raw.kind as WorkflowKind, branches: raw.kind === "base" ? [...new Set((raw.branches as string[] | undefined) ?? ["main"])] : [] });
+    workflows.push({ path: raw.path, kind: raw.kind as WorkflowKind, branches: raw.kind === "base" ? [...new Set((raw.branches as string[] | undefined) ?? ["main"])] : raw.kind === "pull_request" ? [...new Set((raw.branches as string[] | undefined) ?? [])] : [] });
   }
   if (scan.conclusions !== undefined) {
     need(Array.isArray(scan.conclusions) && scan.conclusions.length >= 1 && scan.conclusions.length <= 4 && scan.conclusions.every((c) => typeof c === "string" && CONCLUSION.test(c)), `${scanWhere}conclusions must list 1 to 4 conclusions such as failure, timed_out`);

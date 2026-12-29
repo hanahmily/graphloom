@@ -12,7 +12,7 @@ import { nameOf, type Window } from "./window.js";
  *   seen/<window>/<runId>-<attempt>-<jobId>   one empty file per failed job a scan of that window read
  *   windows/<window>                          the scan's headline, for the digest and the gap check
  *
- * A scan finds its failed jobs among the entries of its own window and of the hours before it (a job that failed while its run was
+ * A scan finds its failed jobs among the entries of its own window and of the hours around it (a job that failed while its run was
  * still going belongs to the window its run ended in, and the earlier scan may have read it) and drops them before Extract. A write adds its
  * window and drops windows older than `ledger.retainDays`, by compare-and-swap: it reloads the ref and merges on top of whatever
  * is there, so two runs of different windows never lose each other's entries, and at most three lost races are retried.
@@ -27,13 +27,13 @@ export const MAX_SEEN = 1_500;
 /** Characters of entries per argument of the write command. */
 const ENTRY_CHUNK = 3_500;
 
-const READ = String.raw`set -eu; ref="$1"; win="$2"; since="$3"; max="$4"
+const READ = String.raw`set -eu; ref="$1"; win="$2"; since="$3"; max="$4"; until="$5"
 ${GIT}
 body() {
 if ! cur=$(g rev-parse --verify --quiet "$ref^{commit}"); then echo "ledger absent"; echo end; return 0; fi
 echo "ledger $cur"
 if s=$(g rev-parse --verify --quiet "$cur:seen"); then
-all=$(for d in $(g ls-tree --name-only "$s" | awk -v a="$since" -v b="$win" '$0 >= a && $0 <= b'); do g ls-tree --name-only "$s:$d"; done)
+all=$(for d in $(g ls-tree --name-only "$s" | awk -v a="$since" -v b="$until" '$0 >= a && $0 <= b'); do g ls-tree --name-only "$s:$d"; done)
 n=$(printf '%s' "$all" | grep -c . || true)
 if [ "$n" -gt "$max" ]; then echo "limit $n"; elif [ "$n" -gt 0 ]; then printf '%s\n' "$all" | sed 's/^/seen /'; fi
 fi
@@ -74,7 +74,9 @@ export const GAP_HOURS = 12;
 
 export function ledgerReadCommand(w: Window): EnvironmentCommand {
   const since = nameOf(w.startMs - GAP_HOURS * HOUR_MS);
-  return { id: COMMAND.ledgerRead, argv: ["sh", "-c", READ, COMMAND.ledgerRead, LEDGER_REF, w.name, since, String(MAX_SEEN)], timeoutMs: 60_000 };
+  // The seen-set spans the hours around the window: an earlier scan may have taken what a later window's run deferred.
+  const until = nameOf(w.startMs + GAP_HOURS * HOUR_MS);
+  return { id: COMMAND.ledgerRead, argv: ["sh", "-c", READ, COMMAND.ledgerRead, LEDGER_REF, w.name, since, String(MAX_SEEN), until], timeoutMs: 60_000 };
 }
 
 export function ledgerWriteCommand(w: Window, entries: readonly string[], headline: string, retainDays: number): EnvironmentCommand {

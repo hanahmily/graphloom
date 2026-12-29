@@ -29,6 +29,8 @@ export type ScanState =
 interface Listing {
   workflow: Workflow;
   branch: string | null;
+  /** The event the listing is restricted to (a merge queue's runs, which have no base branch name). */
+  event: string | null;
   conclusion: string;
   input: Record<string, unknown>;
 }
@@ -37,25 +39,24 @@ interface Listing {
 export function listings(profile: Profile, w: Window): Listing[] {
   const out: Listing[] = [];
   const from = new Date(w.startMs - profile.scan.createdMarginHours * HOUR_MS).toISOString().replace(".000Z", "Z");
+  const input = (workflow: Workflow, conclusion: string, extra: Record<string, unknown>): Record<string, unknown> => ({
+    owner: profile.owner,
+    repo: profile.repo,
+    workflow: workflow.path,
+    conclusion,
+    createdFrom: from,
+    createdBefore: w.end,
+    ...extra,
+    perPage: RUNS_PER_PAGE,
+    maxPages: Math.ceil(profile.scan.maxRuns / RUNS_PER_PAGE),
+  });
   for (const workflow of profile.scan.workflows) {
-    for (const branch of workflow.kind === "base" ? workflow.branches : [null]) {
+    // A base workflow is read per branch, and once more for its merge queue's runs, whose head branches
+    // (`gh-readonly-queue/main/pr-7-...`) are not the base branch's name.
+    const scopes: Array<{ branch: string | null; event: string | null }> = workflow.kind === "base" ? [...workflow.branches.map((branch) => ({ branch, event: null })), { branch: null, event: "merge_group" }] : [{ branch: null, event: null }];
+    for (const { branch, event } of scopes) {
       for (const conclusion of profile.scan.conclusions) {
-        out.push({
-          workflow,
-          branch,
-          conclusion,
-          input: {
-            owner: profile.owner,
-            repo: profile.repo,
-            workflow: workflow.path,
-            conclusion,
-            createdFrom: from,
-            createdBefore: w.end,
-            ...(branch !== null ? { branch } : {}),
-            perPage: RUNS_PER_PAGE,
-            maxPages: Math.ceil(profile.scan.maxRuns / RUNS_PER_PAGE),
-          },
-        });
+        out.push({ workflow, branch, event, conclusion, input: input(workflow, conclusion, { ...(branch !== null ? { branch } : {}), ...(event !== null ? { event } : {}) }) });
       }
     }
   }
@@ -63,7 +64,7 @@ export function listings(profile: Profile, w: Window): Listing[] {
 }
 
 /** What identifies a listing among the run's reads: not the window's times, which the run fixes once (a rehearsal's recorded reads replay under any window). */
-const QUERY_KEYS = ["owner", "repo", "workflow", "conclusion", "branch"] as const;
+const QUERY_KEYS = ["owner", "repo", "workflow", "conclusion", "branch", "event"] as const;
 const sameQuery = (query: Record<string, unknown>, input: Record<string, unknown>): boolean => QUERY_KEYS.every((k) => query[k] === input[k]);
 
 interface Run {
@@ -92,13 +93,19 @@ export function kindOf(run: { event: string | null; headBranch: string | null; p
   const configured = run.workflow.kind;
   if (configured !== "pull_request" && configured !== "base") return configured;
   if (run.event === "pull_request" || run.event === "pull_request_target") return "pull_request";
-  // A push is a base failure only on a base branch the profile names; a push to any other branch is its author's.
-  if (run.event === "push" || run.event === "merge_group") return run.pullNumbers.length === 0 && run.headBranch !== null && baseBranches.has(run.headBranch) ? "base" : configured === "base" ? "base" : "pull_request";
+  // A merge queue's run is the base branch's.
+  if (run.event === "merge_group") return "base";
+  // A push is a base failure on a base branch the profile names (a base workflow's, or a pull request workflow's `branches`), and
+  // the author's anywhere else.
+  if (run.event === "push") return run.pullNumbers.length === 0 && run.headBranch !== null && baseBranches.has(run.headBranch) ? "base" : configured === "base" ? "base" : "pull_request";
   return configured;
 }
 
-/** The branches the profile's base workflows watch. */
-export const baseBranchesOf = (profile: Profile): Set<string> => new Set(profile.scan.workflows.flatMap((w) => (w.kind === "base" ? w.branches : [])));
+/** The branches the profile's workflows name as base branches: main when none does. */
+export const baseBranchesOf = (profile: Profile): Set<string> => {
+  const named = profile.scan.workflows.flatMap((w) => w.branches);
+  return new Set(named.length > 0 ? named : ["main"]);
+};
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
@@ -178,7 +185,7 @@ export function scanState(profile: Profile, w: Window, evidence: readonly Eviden
   for (const l of wanted) {
     const read = latest(listed, (g) => sameQuery(g.query, l.input));
     if (read === undefined) {
-      missing.push({ executor: LIST_WORKFLOW_RUNS, input: l.input, label: `list ${l.workflow.path} ${l.conclusion} runs${l.branch !== null ? ` on ${l.branch}` : ""}` });
+      missing.push({ executor: LIST_WORKFLOW_RUNS, input: l.input, label: `list ${l.workflow.path} ${l.conclusion} runs${l.branch !== null ? ` on ${l.branch}` : ""}${l.event !== null ? ` (${l.event})` : ""}` });
       continue;
     }
     const items = Array.isArray(read.github["items"]) ? read.github["items"] : undefined;

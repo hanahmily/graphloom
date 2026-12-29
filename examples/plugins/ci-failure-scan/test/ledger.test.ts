@@ -50,8 +50,9 @@ describe("the ledger ref", () => {
     expect(next.ok && next.value.windows.has("2026-12-28T14Z")).toBe(true);
     const far = ledgerOf(w("2026-12-29T03:00:00Z"));
     expect(far.ok && far.value.seen.size).toBe(0);
+    // An earlier window scanned after a later one took what the run deferred sees it too, so it is not counted twice.
     const before = ledgerOf(w("2026-12-28T13:00:00Z"));
-    expect(before.ok && before.value.seen.size).toBe(0);
+    expect(before.ok && before.value.seen.size).toBe(2);
   });
 
   it("adds to a window's entries when it is scanned again: a rescan's new failures join the ones already held", () => {

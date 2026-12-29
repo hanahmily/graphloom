@@ -254,9 +254,9 @@ export function answer(world: World, id: string, input: Record<string, unknown>)
     const from = Date.parse(String(input["createdFrom"]));
     const before = Date.parse(String(input["createdBefore"]));
     const items = world.runs
-      .filter((r) => r.workflow === input["workflow"] && r.conclusion === input["conclusion"] && Date.parse(r.createdAt) >= from && Date.parse(r.createdAt) < before && (input["branch"] === undefined || (r.headBranch ?? "main") === input["branch"]))
+      .filter((r) => r.workflow === input["workflow"] && r.conclusion === input["conclusion"] && Date.parse(r.createdAt) >= from && Date.parse(r.createdAt) < before && (input["branch"] === undefined || (r.headBranch ?? "main") === input["branch"]) && (input["event"] === undefined || (r.event ?? "pull_request") === input["event"]))
       .map(itemOf);
-    return { operation: "list-workflow-runs", query: { owner: input["owner"], repo: input["repo"], perPage: input["perPage"], workflow: input["workflow"], conclusion: input["conclusion"], createdFrom: input["createdFrom"], createdBefore: input["createdBefore"], ...(input["branch"] !== undefined ? { branch: input["branch"] } : {}) }, items, totalCount: items.length, page: { complete: true, nextCursor: null, startCursor: "1", pagesFetched: 1, perPage: 100 } };
+    return { operation: "list-workflow-runs", query: { owner: input["owner"], repo: input["repo"], perPage: input["perPage"], workflow: input["workflow"], conclusion: input["conclusion"], createdFrom: input["createdFrom"], createdBefore: input["createdBefore"], ...(input["branch"] !== undefined ? { branch: input["branch"] } : {}), ...(input["event"] !== undefined ? { event: input["event"] } : {}) }, items, totalCount: items.length, page: { complete: true, nextCursor: null, startCursor: "1", pagesFetched: 1, perPage: 100 } };
   }
   if (id === LIST_JOBS.id) {
     const items = world.jobs.filter((j) => j.runId === input["runId"] && (j.attempt ?? 1) === input["attempt"]).map(jobItem);

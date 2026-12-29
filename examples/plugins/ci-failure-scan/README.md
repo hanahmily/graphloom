@@ -23,7 +23,7 @@ Read the repository's `.github/workflows` once and list the workflows to watch.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ci.scan.workflows[]` | required, 1 to 12 | `{ path: ".github/workflows/<file>.yml", kind: pull_request \| base \| scheduled \| flaky, branches?: [..] }` (`branches` for `base` only) |
+| `ci.scan.workflows[]` | required, 1 to 12 | `{ path: ".github/workflows/<file>.yml", kind: pull_request \| base \| scheduled \| flaky, branches?: [..] }` (`branches`: a base workflow's branches, default `main`, one listing each plus one for its merge queue; on a `pull_request` workflow that also runs on push, the branches whose pushes count as base failures) |
 | `ci.scan.conclusions` | `failure`, `timed_out`, `startup_failure` | Conclusions listed |
 | `ci.scan.window.maxWindows` | 3 | The lookback cap: a tick offers at most this many windows |
 | `ci.scan.window.settleMinutes` | 5 | A window is offered when its end plus this has passed |
