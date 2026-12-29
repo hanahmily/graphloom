@@ -310,7 +310,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // A documents-only one with branch work due (behind, under `update.scope: "all"`) is not routed: the route key never names the
     // base, so one routing run would stand for every later update; it is listed under the branch-work key instead.
     const stages = labels.filter((l) => (STAGE_LABELS as readonly string[]).includes(l));
-    const routeWork = m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (p.mergeState !== "behind" && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind);
+    const routeWork = m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (p.mergeState !== "behind" && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind || (m.route.unknownKind ?? "wait") !== "wait");
     const routeCi = documentsOnly ? "docs" : p.ciState === "success" ? "ok" : p.ciState === "failure" || p.ciState === "error" ? "red" : undefined;
     let routeReady = routeWork && routeCi !== undefined;
     // Re-review (§16): a pull request GraphLoom's reviewer commented on at an older head, with nothing else to do but its labels;
