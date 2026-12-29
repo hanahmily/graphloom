@@ -12,6 +12,10 @@
  * comments (the rerun markers), the failed jobs of each failed run, each failed job's log (bounded, scrubbed by the executor), the
  * pull request's files, and, only when a failing test needs it, the base branch's recent failed run of the same workflow. Then the
  * writes: `rerun-failed-jobs` per failed run, bound to the head and attempt judged, and one marker comment.
+ *
+ * With `ci.triage.scope: "approved"` (§18.7) the reviews are read too, after the pull request: only an approved head's failure is
+ * rerun, its approval read once more right before the first rerun; and an approved pull request never goes on to Route, which could
+ * label it or comment on it, but ends the run with the reason.
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
 import {
@@ -23,12 +27,13 @@ import {
   LIST_ISSUE_COMMENTS,
   LIST_JOBS,
   LIST_PULL_FILES,
+  LIST_PULL_REVIEWS,
   LIST_WORKFLOW_RUNS,
   RERUN_FAILED_JOBS,
   STAGE_LABELS,
   TRIAGE_STAGE,
 } from "./constants.js";
-import type { NextJob, Stale } from "./contributor.js";
+import { headApproved, type NextJob, type Stale } from "./contributor.js";
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import type { Profile } from "./profile.js";
 import { ciState } from "./route.js";
@@ -47,6 +52,8 @@ export const MAX_TRIAGE_RUNS = 4;
 export const MAX_TRIAGE_JOBS = 6;
 /** The log tail a classification reads per failed job (§18.1: at most 16 KB, never the whole log). */
 export const LOG_BYTES = 16_384;
+/** Pages of 100 reviews one read returns (`scope: "approved"`); a pull request with more has no approval that can be told. */
+const REVIEW_PAGES = 3;
 /** How far back the base branch's failed runs of the same workflow are looked for. */
 const BASE_DAYS = 7;
 const DAY_MS = 86_400_000;
@@ -120,8 +127,26 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   const head12 = short(p.headSha);
   const refs: string[] = [];
   const read = (executorId: string, input: Record<string, unknown>, summary: string): Triaging => ({ kind: "job", job: { stageId: TRIAGE_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return" } });
-  const route = (reason: string): Triaging => ({ kind: "route", reason, refs });
-  if (config === undefined || !config.enabled) return route("ci.triage is not enabled");
+  // `scope: "approved"`: what the reviews say of the head; until they are read, unknown.
+  let standing: "any" | "unknown" | "approved" | "unapproved" = config?.scope === "approved" ? "unknown" : "any";
+  const waiting = (reason: string): Triaging => ({ kind: "done", outcome: "triage-waiting", refs, reason });
+  // On to Route, but never with a pull request that is approved, or may be: Route's label and comment are for one under review.
+  const route = (reason: string): Triaging =>
+    standing === "approved" ? waiting(`${reason}. Its head is approved, so it is not routed: nothing was written`)
+      : standing === "unknown" ? waiting(`${reason}. Whether its head is approved could not be told, so it is not routed: nothing was written`)
+        : { kind: "route", reason, refs };
+  const reviewReads = resultsOf(evidence, LIST_PULL_REVIEWS.id, stale);
+  const readReviews = (summary: string): Triaging => read(LIST_PULL_REVIEWS.id, { number: p.number, perPage: 100, maxPages: REVIEW_PAGES }, summary);
+  /** Whether the head is approved, as Merge counts it; or why the reviews cannot tell. */
+  const approvedBy = (r: JobResult): boolean | { problem: string } => {
+    refs.push(r.record.ref);
+    const items = itemsOf(r);
+    const maintainer = profile.maintain.loop?.author;
+    if (items === undefined) return { problem: `the reviews could not be read (${clipped(r.failure ?? "no items")})` };
+    if (!completeOf(r)) return { problem: `the reviews were not all read (more than ${REVIEW_PAGES * 100})` };
+    return maintainer !== undefined && headApproved(items, maintainer, p.author, p.headSha, profile.maintain.merge?.selfApproval);
+  };
+  if (config === undefined || !config.enabled) return { kind: "route", reason: "ci.triage is not enabled", refs };
 
   // (1) The pull request, read again: open, at the head, no stage label (only a prepared pull request is triaged).
   const pullRead = latestOf(evidence, GET_PULL.id, stale);
@@ -130,9 +155,17 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   const now = pullRead.failure === undefined ? (pullRead.github?.item as { state?: unknown; draft?: unknown; head?: { sha?: unknown }; labels?: unknown } | undefined) : undefined;
   if (now === undefined) return route(`CI triage skipped: pull request #${p.number} could not be read again (${clipped(pullRead.failure ?? "no item")})`);
   if (now.state !== "open" || now.head?.sha !== p.headSha) return { kind: "done", outcome: "superseded", refs, reason: `pull request #${p.number} is ${now.state !== "open" ? String(now.state ?? "not open") : `at ${short(String(now.head?.sha ?? ""))}`} now, not open at ${head12}: nothing was rerun` };
+  if (standing === "unknown") {
+    const first = reviewReads[0];
+    if (first === undefined) return readReviews(`read the reviews of pull request #${p.number}: is ${head12} approved (ci.triage.scope is "approved")?`);
+    const approved = approvedBy(first);
+    if (typeof approved === "object") return route(`CI triage skipped: ${approved.problem}`);
+    standing = approved ? "approved" : "unapproved";
+  }
   if (now.draft === true) return route(`CI triage skipped: pull request #${p.number} is a draft`);
   const labels = Array.isArray(now.labels) ? now.labels.filter((l): l is string => typeof l === "string") : p.labels;
-  if (labels.some((l) => (STAGE_LABELS as readonly string[]).includes(lower(l)))) return route("CI triage skipped: it carries a stage label, so another stage or the maintainer owns it");
+  // An approved head's rerun touches no label, and it often carries gl:review-passed: its stage label does not stop triage.
+  if (standing !== "approved" && labels.some((l) => (STAGE_LABELS as readonly string[]).includes(lower(l)))) return route("CI triage skipped: it carries a stage label, so another stage or the maintainer owns it");
 
   // (2) CI must be red (Route's own reading of the head's check suites and commit statuses).
   const suitesRead = latestOf(evidence, LIST_CHECK_SUITES.id, stale);
@@ -156,7 +189,7 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   if (!completeOf(runsRead)) return route("CI triage skipped: the head's workflow runs were not all read, so a failure may be missed: the author sees it");
   const runs = runsOf(runItems);
   const running = runs.filter((r) => r.status !== "completed" && r.status !== "action_required" && r.conclusion !== "action_required");
-  if (running.length > 0) return { kind: "done", outcome: "triage-waiting", refs, reason: `CI of ${head12} is red, but ${running.length} workflow run(s) are still going (${running.slice(0, 3).map((r) => r.name).join(", ")}): triaged once they settle` };
+  if (running.length > 0) return waiting(`CI of ${head12} is red, but ${running.length} workflow run(s) are still going (${running.slice(0, 3).map((r) => r.name).join(", ")}): triaged once they settle`);
   if (runs.some((r) => r.conclusion === "startup_failure")) return route("CI triage skipped: a workflow failed to start (startup_failure), which a rerun does not fix: the author sees it");
   const failedRuns = runs.filter((r) => r.conclusion !== null && FAILED_RUN.has(r.conclusion)).sort((a, b) => a.id - b.id);
   if (failedRuns.length === 0) return route("CI triage skipped: CI is red, but no workflow run of the head failed (a commit status or another kind of check): there is nothing to rerun");
@@ -253,17 +286,27 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   if (classification.verdict === "related") return route(`CI triage: the failure looks related to the pull request: ${evidenceText}`);
   const again = markers.find((m) => m.head === head12 && m.fingerprint === classification.fingerprint);
   if (again !== undefined) return route(`CI triage: this head's failure (fingerprint ${classification.fingerprint}) was rerun once and failed the same way: it is real, not rerun again (§18.2): ${classification.reason}`);
+  if (standing === "unapproved") return waiting(`the failure of ${head12} looks unrelated to pull request #${p.number} (${evidenceText}), but its head is not approved and ci.triage.scope is "approved": not rerun, and its author is not asked to fix it; nothing was written`);
   // The cap counts this pull request's reruns in the 24 hours before its failure (the comments carry the times; the run has no clock).
   const lastDay = markers.filter((m) => !Number.isNaN(m.at) && Number.isFinite(anchor) && m.at > anchor - DAY_MS).length;
-  if (lastDay >= config.maxRerunsPerDay) return route(`CI triage: the daily cap is reached (ci.triage.maxRerunsPerDay ${config.maxRerunsPerDay}: ${lastDay} rerun(s) of this pull request in the last 24 hours), so the failure takes the red path: ${evidenceText}`);
+  if (lastDay >= config.maxRerunsPerDay) return route(`CI triage: the daily cap is reached (ci.triage.maxRerunsPerDay ${config.maxRerunsPerDay}: ${lastDay} rerun(s) of this pull request in the last 24 hours), so ${standing === "approved" ? "it is not rerun" : "the failure takes the red path"}: ${evidenceText}`);
   if (config.dryRun) return { kind: "done", outcome: "ci-triage-dry-run", refs, reason: `would rerun the failed jobs of ${failedRuns.map((r) => r.name).join(", ")} at ${head12}: the failure looks unrelated to pull request #${p.number} (${evidenceText}); ci.triage.dryRun is on, nothing was written` };
 
   // (9) The reruns, one per failed run, bound to the head and attempt judged, then the one marker comment.
   const reruns = resultsOf(evidence, RERUN_FAILED_JOBS.id, stale);
+  const notEnabled = (): Triaging => ({ kind: "not-enabled", refs, reason: `the failure of ${head12} looks unrelated (${evidenceText}) and ci.triage would rerun it, but the runner config grants no write (github.writeTokenEnv), so graphloom.github/rerun-failed-jobs may not write` });
+  if (standing === "approved") {
+    // The grant first: a run that stops for it and is resumed later reads the approval then.
+    if (reruns.length === 0 && !granted) return notEnabled();
+    const second = reviewReads[1];
+    if (second === undefined) return readReviews(`read the reviews of pull request #${p.number} again before the rerun: is ${head12} still approved?`);
+    const still = approvedBy(second);
+    if (still !== true) return waiting(`not rerun: ${typeof still === "object" ? still.problem : `the approval of ${head12} is gone`} right before the rerun (ci.triage.scope is "approved"), and nothing was written: ${evidenceText}`);
+  }
   for (const [k, run] of failedRuns.entries()) {
     const r = reruns[k];
     if (r === undefined) {
-      if (!granted) return { kind: "not-enabled", refs, reason: `the failure of ${head12} looks unrelated (${evidenceText}) and ci.triage would rerun it, but the runner config grants no write (github.writeTokenEnv), so graphloom.github/rerun-failed-jobs may not write` };
+      if (!granted) return notEnabled();
       return { kind: "job", job: { stageId: TRIAGE_STAGE, executorId: RERUN_FAILED_JOBS.id, effect: "write", input: { owner, repo, runId: run.id, expectedHead: p.headSha, expectedAttempt: run.attempt, idempotencyKey: `triage-${head12}-${classification.fingerprint}-${run.id}` }, summary: `rerun the failed jobs of ${run.name} (run ${run.id}, attempt ${run.attempt}) at ${head12}: the failure looks unrelated to the pull request`, onFailure: "return" } };
     }
     refs.push(r.record.ref);
@@ -280,7 +323,7 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
       "",
       `Why: ${classification.reason}`,
       "",
-      "It re-runs a failure once. If it fails the same way again it is treated as real and this pull request goes back to its author.",
+      `It re-runs a failure once. If it fails the same way again it is treated as real and ${standing === "approved" ? "is not re-run again" : "this pull request goes back to its author"}.`,
     ].join("\n");
     return { kind: "job", job: { stageId: TRIAGE_STAGE, executorId: CREATE_ISSUE_COMMENT.id, effect: "write", input: { owner, repo, issueNumber: p.number, body, idempotencyKey: `triage-comment-${head12}-${classification.fingerprint}` }, summary: `comment on pull request #${p.number} that its CI was re-run at ${head12}`, onFailure: "return" } };
   }

@@ -1083,6 +1083,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
+| 0.23.0 (built) | `ci.triage.scope: "approved"` (§18.7; default `"all"`, selection, keys and behaviour unchanged): only a pull request whose head is approved, as Merge counts it, has an unrelated failure rerun, with or without `gl:review-passed`, the approval read again right before the rerun; it is listed under its own key `…@<head12>-triage-approved…` and never reaches Route, so nothing is labelled or asked of its author. One that is not approved is never rerun: an unrelated failure ends its run with nothing written, a related one takes Route's red path. No new node or edge. Route also takes Describe's documents-only verdict for an approved documents-only pull request that reaches it through Approve or Triage, as its validator does: it is not routed |
 | 0.22.1 (built) | Carries the review kit change of pr-intake-review 0.20.0 (the rules of a report a newcomer can read, [PR review §6.14](design-pr-review-graph.md#614-a-report-a-newcomer-can-read)); nothing in the graph changed |
 | 0.22.0 (built) | A pull request behind its base with no update due on it is routed when its CI is green (§15.1, §15.4; found on apache/skywalking-banyandb with `update.scope: "approved"`, where none got its first review); red CI on such a head is not routed, by the loop's selection or by the node. Fix: an approval the run's own update or push lost ends the run `updated` or `pushed` with Approve accepted on the reviews it read again (§13.4), where it stopped as a possible defect (found on apache/skywalking-banyandb #1611); the reason names whose approval is gone, another committer's under `merge.selfApproval` included |
 | 0.21.0 (built) | `route.includeAuthor` (§15.8, default `true`): `false` keeps `loop.author`'s own pull requests out of routing, advance and re-review, in the loop hook and in the nodes; CI triage, updates, labels, CI approval, Re-approval and Merge still apply to them |
@@ -1946,7 +1947,7 @@ across pull requests is not pr-maintain's (the separate ci-failure-scan graph ow
 The new node **Triage** sits in front of Route's red path (edges `describe → triage`, `approve → triage`, `triage → route`;
 terminal). With `ci.triage.enabled`, a code change that Describe or Approve has prepared goes to Triage instead of straight to Route;
 Triage ends the run (`ci-rerun`, `ci-triage-dry-run`, waiting, superseded) or hands over to Route, whose behaviour is unchanged. Triage
-judges only a pull request that is open at the head Describe judged, has no stage label, and whose head's check suites or
+judges only a pull request that is open at the head Describe judged, has no stage label (an approved one under `scope: "approved"` may, §18.7), and whose head's check suites or
 statuses are red; anything else goes to Route untouched. It reads, in order, each read recorded:
 
 - the pull request, the head's check suites and statuses, and the head's workflow runs (`list-workflow-runs` by `headSha`): a run still
@@ -2007,7 +2008,8 @@ report.
 
 ### 18.3 Surface
 
-Profile: `ci.triage {enabled: false, dryRun: false, maxRerunsPerDay: 5}` (`maxRerunsPerDay` a whole number from 1 to 50); `describe` refuses
+Profile: `ci.triage {enabled: false, dryRun: false, maxRerunsPerDay: 5, scope: "all"}` (`maxRerunsPerDay` a whole number from 1 to 50; `scope`
+`"all"` or `"approved"`, §18.7); `describe` refuses
 bad values, and `enabled: true` needs `holds: "label"` and `route.enabled`. The write uses the runner config's `github.writeTokenEnv` (the same
 grant as `approve-workflow-run`; the token needs Actions: write); no new token. The plugin never sees a token. Outcomes: `ci-rerun`,
 `ci-triage-dry-run`, the waiting outcome `route-waiting` (workflow runs still going), `superseded`, and the existing red-CI path.
@@ -2020,7 +2022,8 @@ run first, so a rerun that went through is not made twice); and, through Route, 
 The listing already lists a prepared pull request whose CI settled red under `…@<head12>-route-red[-live]` (§15.4). With `ci.triage.enabled` that
 subject also names when the head's check suites last changed (`…-route-red-triage-<base36 seconds>[-dry]`, the newest of the listing's new
 `updatedAt` of each check suite), so the same head is listed again once a rerun settles or a workflow that was still going finishes, and the run then finds the marker (the same fingerprint:
-red path) or a green CI (routed). Off, the subject is unchanged. A dry run is its own subject.
+red path) or a green CI (routed). Off, the subject is unchanged. A dry run is its own subject. With `scope: "approved"` an approved head has a
+subject of its own (§18.7).
 
 ### 18.5 The cap: per pull request, counted from its own marker comments (decided)
 
@@ -2044,3 +2047,40 @@ another head's marker, the cap, the base read, a refusal, ambiguous and supersed
 profile. `apps/graphloom/test/pr-maintain-contributor.test.ts`: against the fake GitHub, a stubbed failed run reran once and then green (routed), the same
 fingerprint failing again (the red path, no second rerun), triage off (unchanged: no job or log read), a related failure, a dry run, no write grant and a
 refused rerun. The executor: `executors/github/src/workflows.test.ts`.
+
+### 18.7 Only approved pull requests (`scope: "approved"`, decided 2026-12-29, built in 0.23.0)
+
+The maintainer's rule: rerun flaky CI live, and only for approved pull requests, so a rerun spends CI time only on a change that is about to
+merge. With the default `scope: "all"` it is the other way round: Route lists only pull requests that are not approved, so an approved
+one whose CI went red waits for a person. `scope: "approved"` changes who is rerun and nothing of §18.1 or §18.5.
+
+**Approved** is what Merge and `update.scope: "approved"` count (`headApproved`): the maintainer's approval of this head, or, with
+`merge.selfApproval: "committer"`, another committer's of the maintainer's own pull request. It holds for the maintainer's own pull requests
+whatever `route.includeAuthor` says (§15.8).
+
+| | Approved | Not approved |
+| --- | --- | --- |
+| Unrelated, first time | rerun and marked as in §18.2, whatever stage label it carries | nothing written, the run ends with the reason: the author is not asked to fix it |
+| Related, or the same failure again | nothing written, the run ends with the reason | Route's red path, as today |
+| Past the daily cap | nothing written, the run ends with the reason | (never rerun) |
+| Green, a draft, or a failure Triage does not judge | nothing written, the run ends with the reason | Route, as today |
+
+- **The approval is read in the run, twice.** Triage reads the reviews (`list-pull-reviews`) after the pull request, and again right before
+  the first rerun, after the write grant is known, so a run resumed after a missing grant reads it then. An approval that is gone, or reviews that cannot
+  be read whole (more than 300), rerun nothing. Reviews that cannot be told at the first read leave the pull request alone altogether: it may be
+  approved, so it is not routed either.
+- **An approved pull request never reaches Route.** Triage ends the run `route-waiting`; Route's label and comment are for one under review
+  (Describe still completes the kind and area labels and the milestone, as on any pull request). The
+  marker comment of its rerun says that a second failure is real and is not re-run again, not that it goes back to its author.
+- **The loop** lists an approved head whose CI settled red under `…@<head12>-triage-approved-<suite stamp>-live` (`-dry` with
+  `ci.triage.dryRun`, which alone decides; `route.dryRun` does not matter, for nothing is routed), once no update is due on it and no run awaits
+  approval, documents-only ones included. The key is its own, so a run that judged the same failure before the approval does not stand for it.
+  An approval withdrawn during the run and given again at the same head is not triaged again until a check suite changes. After the rerun a green
+  head is Merge's (§14). A pull request that is not approved keeps the key of §18.4; the maintainer's own, kept out of Route by
+  `route.includeAuthor: false`, is not listed for triage until it is approved, since triage would do nothing.
+- **Topology** is unchanged: `approve → triage` and `describe → triage` were declared, and `triage` is terminal.
+
+Verification: `test/triage.test.ts`, `test/loop.test.ts` and `test/profile.test.ts` for the reads, the table above, the keys and the profile;
+through the controller, `pr-maintain-contributor.test.ts` reruns an approved pull request (a contributor's, and the maintainer's own) with and
+without `gl:review-passed`, then sees the same failure write nothing and a green head reach Merge; an approval dismissed, unreadable or
+partly read before the rerun; one that is not approved; a related failure; the cap; and an approved documents-only pull request.
