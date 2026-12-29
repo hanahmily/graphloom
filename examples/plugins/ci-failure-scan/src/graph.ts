@@ -370,16 +370,16 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
         return agent(job, `implement the fix of cluster ${fp}`);
       }
       case "status":
-        return command(FIX_STAGE, "List what the change touches against the base head", { id: STATUS_ID, argv: ["sh", "-c", STATUS_SCRIPT, STATUS_ID], timeoutMs: 60_000 }, true);
+        return command(FIX_STAGE, "List what the change touches against the base head", { id: STATUS_ID, argv: ["sh", "-c", STATUS_SCRIPT, STATUS_ID, s.base], timeoutMs: 60_000 }, true);
       case "base":
-        return command(FIX_STAGE, `Run the check ${s.check.id} at the base head with only the new test files applied: it must fail`, { id: baseCheckId(s.check.id), argv: ["sh", "-c", BASE_SCRIPT, baseCheckId(s.check.id), s.check.id, s.files.join("\n"), ...s.check.argv], timeoutMs: s.check.timeoutMs });
+        return command(FIX_STAGE, `Run the check ${s.check.id} at the base head with only the new test files applied: it must fail`, { id: baseCheckId(s.check.id), argv: ["sh", "-c", BASE_SCRIPT, baseCheckId(s.check.id), s.check.id, s.files.join("\n"), s.base, ...s.check.argv], timeoutMs: s.check.timeoutMs });
       case "check":
         return command(FIX_STAGE, `Run the check ${s.check.id} with the change: it must pass`, { id: checkId(s.check.id), argv: ["sh", "-c", CHECK_SCRIPT, checkId(s.check.id), s.check.id, ...s.check.argv], timeoutMs: s.check.timeoutMs });
       default:
         break;
     }
     if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
-    if (s.kind === "diff") return command(REVIEW_STAGE, "Read the whole change as one diff for the review", { id: DIFF_ID, argv: ["sh", "-c", DIFF_SCRIPT, DIFF_ID, String(MAX_DIFF_BYTES)], timeoutMs: 60_000 }, true);
+    if (s.kind === "diff") return command(REVIEW_STAGE, "Read the whole change as one diff for the review", { id: DIFF_ID, argv: ["sh", "-c", DIFF_SCRIPT, DIFF_ID, String(MAX_DIFF_BYTES), s.base], timeoutMs: 60_000 }, true);
     if (s.kind === "review-agent") {
       const job: JobSpec = {
         jobId: reviewJobId(fp),
@@ -399,7 +399,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
     }
     if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
     const proposal = proposalOf(profile, w, target, s.fix, s.review, s.changed, s.passed);
-    return command(DELIVER_STAGE, `Commit the verified change on the local branch ${branchOf(fp)} (nothing is pushed)`, { id: DELIVER_ID, argv: ["sh", "-c", DELIVER_SCRIPT, DELIVER_ID, branchOf(fp), proposal.message, proposal.body, s.tree], timeoutMs: 120_000 }, true);
+    return command(DELIVER_STAGE, `Commit the verified change on the local branch ${branchOf(fp)} (nothing is pushed)`, { id: DELIVER_ID, argv: ["sh", "-c", DELIVER_SCRIPT, DELIVER_ID, branchOf(fp), proposal.message, proposal.body, s.tree, s.base], timeoutMs: 120_000 }, true);
   }
   if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
   if (p.kind === "unfixed") {

@@ -88,9 +88,10 @@ const IDENTITY = "export GIT_AUTHOR_NAME=graphloom GIT_AUTHOR_EMAIL=graphloom@lo
 const MAX_CHANGED_FILES = 200;
 export const STATUS_SCRIPT = String.raw`set -u
 ${GIT}
+base="$1"
 g add -A -- . ':!.graphloom' >/dev/null 2>&1
 tree=$(g write-tree)
-list=$(g diff --cached --name-status --no-renames)
+list=$(g diff --cached --name-status --no-renames "$base")
 n=$(printf '%s\n' "$list" | grep -c . || true)
 { printf 'status %s %s\n' "$n" "$tree"; printf '%s\n' "$list" | head -n 201; } | head -c 60000 > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
 printf 'status %s %s\n' "$n" "$tree"`;
@@ -98,9 +99,10 @@ printf 'status %s %s\n' "$n" "$tree"`;
 /** The staged change against the base head as one diff, cut at the bound; the first line says whether it was cut. */
 export const DIFF_SCRIPT = String.raw`set -u
 ${GIT}
+base="$2"
 g add -A -- . ':!.graphloom' >/dev/null 2>&1
 tree=$(g write-tree)
-d=$(g diff --cached --no-renames --unified=3)
+d=$(g diff --cached --no-renames --unified=3 "$base")
 n=$(printf '%s' "$d" | wc -c)
 if [ "$n" -gt "$1" ]; then h=$(printf 'diff cut %s of %s %s' "$1" "$n" "$tree"); else h=$(printf 'diff whole %s %s' "$n" "$tree"); fi
 { printf '%s\n' "$h"; printf '%s\n' "$d" | head -c "$1"; } > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
@@ -113,9 +115,9 @@ printf '%s\n' "$h"`;
 export const BASE_SCRIPT = String.raw`set -u
 ${GIT}
 id="$1"; files="$2
-"; shift 2
+"; base="$3"; shift 3
 root=$(g rev-parse --show-toplevel); tmp=$(mktemp -d)
-if ! g worktree add --detach -q "$tmp/w" HEAD >/dev/null 2>&1; then echo "base $id error"; rm -rf "$tmp"; exit 0; fi
+if ! g worktree add --detach -q "$tmp/w" "$base" >/dev/null 2>&1; then echo "base $id error"; rm -rf "$tmp"; exit 0; fi
 printf '%s' "$files" | while IFS= read -r f; do if [ -n "$f" ] && [ -f "$root/$f" ]; then mkdir -p "$tmp/w/$(dirname "$f")"; cp "$root/$f" "$tmp/w/$f"; fi; done
 ( cd "$tmp/w" && "$@" ) >"$tmp/out" 2>&1; code=$?
 tail -n 12 "$tmp/out" | cut -c1-300 | sed 's/^/  /'
@@ -137,7 +139,7 @@ printf 'check %s %s\n' "$id" "$code"`;
 export const DELIVER_SCRIPT = String.raw`set -eu
 ${IDENTITY}
 ${GIT}
-branch="$1"; msg="$2"; body="$3"; want="$4"
+branch="$1"; msg="$2"; body="$3"; want="$4"; base="$5"
 g add -A -- . ':!.graphloom'
 tree=$(g write-tree)
 if [ "$tree" != "$want" ]; then echo "the staged tree is not the one verified and reviewed" >&2; exit 4; fi
@@ -145,7 +147,7 @@ if g show-ref --verify --quiet "refs/heads/$branch"; then
 if [ "$(g rev-parse "$branch^{tree}")" != "$tree" ]; then echo "the branch $branch exists with a different change" >&2; exit 3; fi
 g checkout -q "$branch"
 else
-g checkout -q -b "$branch"; g commit -q -m "$msg"
+g reset -q --soft "$base"; g checkout -q -b "$branch"; g commit -q -m "$msg"
 fi
 sha=$(g rev-parse HEAD)
 { printf 'branch %s %s\n' "$branch" "$sha"; printf '%s\n' "$body"; } > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
@@ -254,12 +256,12 @@ function agentOutput(evidence: readonly EvidenceRecord[], jobId: string, contrac
 export type Step =
   | { kind: "claim" }
   | { kind: "fix-agent" }
-  | { kind: "status" }
-  | { kind: "base"; check: Profile["fix"]["checks"][number]; files: string[] }
+  | { kind: "status"; base: string }
+  | { kind: "base"; check: Profile["fix"]["checks"][number]; files: string[]; base: string }
   | { kind: "check"; check: Profile["fix"]["checks"][number] }
-  | { kind: "diff" }
+  | { kind: "diff"; base: string }
   | { kind: "review-agent"; fix: FixResult; diff: { text: string; cut: boolean }; passed: string[]; reproduction: string }
-  | { kind: "deliver"; fix: FixResult; review: ReviewResult; changed: string[]; passed: string[]; tree: string };
+  | { kind: "deliver"; fix: FixResult; review: ReviewResult; changed: string[]; passed: string[]; tree: string; base: string };
 
 export type FixProgress =
   | { kind: "next"; step: Step }
@@ -295,8 +297,10 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (isProblem(claim)) return { kind: "problem", problem: claim.problem };
   const refused = /^refused (.*)$/m.exec(claim.text);
   if (refused !== null) return { kind: "refused", reason: refused[1]! };
-  if (!claimedText.test(claim.text)) return { kind: "problem", problem: `the fix claim printed neither claimed nor refused: ${claim.text.trim().slice(-200)}` };
+  const headLine = /^head ([0-9a-f]{40,64})$/m.exec(claim.text);
+  if (!claimedText.test(claim.text) || headLine === null) return { kind: "problem", problem: `the fix claim printed neither claimed nor refused: ${claim.text.trim().slice(-200)}` };
 
+  const baseHead = headLine[1]!;
   const answer = agentOutput(evidence, fixJobId(fp), FIX_CONTRACT, stale);
   if (answer === undefined) return { kind: "next", step: { kind: "fix-agent" } };
   if ("failure" in answer) return { kind: "unfixed", at: "fix", reason: `the implementer failed: ${clipText(oneLine(answer.failure), 200)}` };
@@ -306,7 +310,7 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (!fix.reproduced) return { kind: "unfixed", at: "fix", reason: "the implementer did not reproduce the failure with a test that fails at the base" };
 
   const status = ran(evidence, STATUS_ID, stale);
-  if (status === undefined) return { kind: "next", step: { kind: "status" } };
+  if (status === undefined) return { kind: "next", step: { kind: "status", base: baseHead } };
   if (isProblem(status)) return { kind: "problem", problem: status.problem };
   const files = changedFiles(status.text);
   const total = /^status (\d+) (\S+)$/m.exec(status.text);
@@ -329,7 +333,7 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   const reproduction: string[] = [];
   for (const check of profile.fix.checks) {
     const r = ran(evidence, baseCheckId(check.id), stale);
-    if (r === undefined) return { kind: "next", step: { kind: "base", check, files: tests } };
+    if (r === undefined) return { kind: "next", step: { kind: "base", check, files: tests, base: baseHead } };
     if (isProblem(r)) return { kind: "problem", problem: r.problem };
     const m = new RegExp(`^base ${check.id} (\\d+|error)$`, "m").exec(r.text);
     if (m === null || m[1] === "error") return { kind: "problem", problem: `the base check ${check.id} could not run: ${r.text.trim().slice(-200)}` };
@@ -351,7 +355,7 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (failedAtBase === 0) return { kind: "unfixed", at: "fix", reason: "no check fails at the base with the new tests applied: the test does not reproduce the failure" };
 
   const diffRun = ran(evidence, DIFF_ID, stale);
-  if (diffRun === undefined) return { kind: "next", step: { kind: "diff" } };
+  if (diffRun === undefined) return { kind: "next", step: { kind: "diff", base: baseHead } };
   if (isProblem(diffRun)) return { kind: "problem", problem: diffRun.problem };
   const [head, ...rest] = diffRun.text.split("\n");
   if (!/^diff (cut \d+ of \d+|whole \d+) \S+$/.test(head ?? "")) return { kind: "problem", problem: `the diff command printed no header: ${diffRun.text.slice(0, 120)}` };
@@ -368,7 +372,7 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (diff.cut) return { kind: "unfixed", at: "review", reason: "the diff was cut at its bound: the reviewer approved a change it did not see in full" };
 
   const deliver = ran(evidence, DELIVER_ID, stale);
-  if (deliver === undefined) return { kind: "next", step: { kind: "deliver", fix, review, changed: paths, passed, tree: total[2]! } };
+  if (deliver === undefined) return { kind: "next", step: { kind: "deliver", fix, review, changed: paths, passed, tree: total[2]!, base: baseHead } };
   if (isProblem(deliver)) return { kind: "problem", problem: deliver.problem };
   const m = new RegExp(`^branch (${branchOf(fp).replace(/[/.]/g, "\\$&")}) ([0-9a-f]{40,64})$`, "m").exec(deliver.text);
   if (m === null) return { kind: "problem", problem: `the delivery printed no branch line: ${deliver.text.trim().slice(-200)}` };

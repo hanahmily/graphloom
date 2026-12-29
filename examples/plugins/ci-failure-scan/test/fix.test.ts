@@ -163,6 +163,7 @@ describe("Fix, Review and Deliver", () => {
 
 describe("the scripts, in a real repository", () => {
   let repo = "";
+  let base = "";
   beforeEach(() => {
     repo = mkdtempSync(path.join(tmpdir(), "ci-fix-"));
     const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo, stdio: "pipe" });
@@ -171,6 +172,7 @@ describe("the scripts, in a real repository", () => {
     mkdirSync(path.join(repo, ".graphloom"));
     git("add", "-A");
     git("commit", "-q", "-m", "base");
+    base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
     writeFileSync(path.join(repo, "a.txt"), "fixed\n");
     writeFileSync(path.join(repo, "t_test.go"), "test\n");
     writeFileSync(path.join(repo, ".graphloom", "state"), "x\n");
@@ -179,28 +181,28 @@ describe("the scripts, in a real repository", () => {
   const sh = (script: string, ...args: string[]) => spawnSync("sh", ["-c", script, "id", ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GRAPHLOOM_REPORT_FILE: path.join(repo, "..", "report.txt") } });
 
   it("lists the staged change without .graphloom, runs a check at the base with only the tests applied, and the same check with the change", () => {
-    expect((sh(STATUS_SCRIPT).stdout, changedFiles(readFileSync(path.join(repo, "..", "report.txt"), "utf8")))).toEqual([["M", "a.txt"], ["A", "t_test.go"]]);
+    expect((sh(STATUS_SCRIPT, base).stdout, changedFiles(readFileSync(path.join(repo, "..", "report.txt"), "utf8")))).toEqual([["M", "a.txt"], ["A", "t_test.go"]]);
     const check = ["sh", "-c", "grep -q fixed a.txt || ! test -f t_test.go"];
-    expect(sh(BASE_SCRIPT, "unit", "t_test.go", ...check).stdout).toContain("base unit 1");
+    expect(sh(BASE_SCRIPT, "unit", "t_test.go", base, ...check).stdout).toContain("base unit 1");
     expect(sh(CHECK_SCRIPT, "unit", ...check).stdout).toContain("check unit 0");
     expect(execFileSync("git", ["worktree", "list"], { cwd: repo, encoding: "utf8" }).trim().split("\n")).toHaveLength(1);
   });
 
   it("cuts a long diff and says so, and commits on the branch once, leaving .graphloom out and printing the pull request text", () => {
-    sh(STATUS_SCRIPT);
-    expect(sh(DIFF_SCRIPT, "20").stdout.split("\n")[0]).toMatch(/^diff cut 20 of \d+ [0-9a-f]{40}$/);
-    expect(sh(DIFF_SCRIPT, "20000").stdout.split("\n")[0]).toMatch(/^diff whole \d+ [0-9a-f]{40}$/);
-    const tree = sh(DIFF_SCRIPT, "20000").stdout.trim().split(" ").at(-1)!;
-    expect(sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "m", "b", "0".repeat(40)).status).toBe(4);
-    const out = sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "fix(ci): x\n\nbody", "BODY <!-- m -->", tree).stdout;
+    sh(STATUS_SCRIPT, base);
+    expect(sh(DIFF_SCRIPT, "20", base).stdout.split("\n")[0]).toMatch(/^diff cut 20 of \d+ [0-9a-f]{40}$/);
+    expect(sh(DIFF_SCRIPT, "20000", base).stdout.split("\n")[0]).toMatch(/^diff whole \d+ [0-9a-f]{40}$/);
+    const tree = sh(DIFF_SCRIPT, "20000", base).stdout.trim().split(" ").at(-1)!;
+    expect(sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "m", "b", "0".repeat(40), base).status).toBe(4);
+    const out = sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "fix(ci): x\n\nbody", "BODY <!-- m -->", tree, base).stdout;
     expect(out).toMatch(/^branch graphloom\/ci-fix\/abc [0-9a-f]{40}\n$/);
     expect(readFileSync(path.join(repo, "..", "report.txt"), "utf8")).toContain("BODY <!-- m -->");
     const files = execFileSync("git", ["show", "--name-only", "--format=%s", "HEAD"], { cwd: repo, encoding: "utf8" }).trim().split("\n");
     expect(files[0]).toBe("fix(ci): x");
     expect(files.slice(1).filter((f) => f !== "")).toEqual(["a.txt", "t_test.go"]);
-    expect(sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "m", "b", tree).stdout).toMatch(/^branch graphloom\/ci-fix\/abc [0-9a-f]{40}\n$/);
+    expect(sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "m", "b", tree, base).stdout).toMatch(/^branch graphloom\/ci-fix\/abc [0-9a-f]{40}\n$/);
     writeFileSync(path.join(repo, "a.txt"), "other\n");
-    expect(sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "m", "b", tree).status).not.toBe(0);
+    expect(sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "m", "b", tree, base).status).not.toBe(0);
     expect(execFileSync("git", ["rev-list", "--count", "HEAD"], { cwd: repo, encoding: "utf8" }).trim()).toBe("2");
   });
 });

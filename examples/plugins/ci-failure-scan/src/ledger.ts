@@ -107,7 +107,7 @@ mine=$({ if [ -n "$today" ]; then g ls-tree "$today"; fi; printf '100644 blob %s
 ck=$({ if [ -n "$cl" ]; then g ls-tree "$cl" | awk -F"$tab" -v c="$cutoff" -v d="$day" '$2 >= c && $2 != d'; fi; printf '040000 tree %s\t%s\n' "$mine" "$day"; } | g mktree)
 root=$({ g ls-tree "$cur" | awk -F"$tab" -v t="$tree" '$2 != t'; printf '040000 tree %s\t%s\n' "$ck" "$tree"; } | g mktree)
 new=$(g commit-tree "$root" -p "$cur" -m "ci-failure-scan $tree $fp")
-if g update-ref "$ref" "$new" "$cur" 2>/dev/null; then echo "claimed $new"; exit 0; fi
+if g update-ref "$ref" "$new" "$cur" 2>/dev/null; then echo "claimed $new"; echo "head $(g rev-parse --verify -q HEAD || echo none)"; exit 0; fi
 try=$((try + 1)); if [ "$try" -gt 3 ]; then echo "ledger moved: the compare-and-swap lost $try races" >&2; exit ${LEDGER_MOVED}; fi
 done`;
 

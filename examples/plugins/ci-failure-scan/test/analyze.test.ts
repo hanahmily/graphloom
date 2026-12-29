@@ -216,7 +216,7 @@ describe("claims in the ledger", () => {
   it("is refused before the ledger exists, then taken once, then refused as claimed and at the day's cap", () => {
     expect(claim(A).stdout).toBe("refused no-ledger\n");
     sh(ledgerWriteCommand(w, [], [], "h", 14).argv);
-    expect(claim(A).stdout).toMatch(/^claimed [0-9a-f]{40}\n$/);
+    expect(claim(A).stdout).toMatch(/^claimed [0-9a-f]{40}\nhead \S+\n$/);
     expect(claim(A).stdout).toBe("refused claimed 2026-12-28\n");
     expect(claim("bbbbbbbbbbbb").stdout).toMatch(/^claimed /);
     expect(claim("cccccccccccc").stdout).toBe("refused day-cap 2\n");
