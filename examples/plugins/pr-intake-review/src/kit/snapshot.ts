@@ -10,6 +10,7 @@ import { parsePatch, type ParsedPatch } from "./patch.js";
 import type { Limits } from "./profile.js";
 import type { PullRequest } from "./request.js";
 import { textCut, type TextCut } from "./textcut.js";
+import { linkedIssueRefs, linkedIssues, type LinkedIssue } from "./linkedissue.js";
 import { detectStack, openPullsOf, type StackInfo } from "./stack.js";
 import { pinnedBase } from "./commands.js";
 import { localFiles } from "./localdiff.js";
@@ -52,6 +53,8 @@ export interface Snapshot {
   pull: PullMeta;
   /** The open pull request this one is stacked on, when its commits carry that one's head (design §6.12). */
   stack?: StackInfo;
+  /** The issues the pull request fixes, as Fetch read them; empty when it names none or none could be read (linkedissue.ts). */
+  issues: LinkedIssue[];
   files: PullFile[];
   commits: PullCommit[];
   reviews: unknown[];
@@ -216,6 +219,7 @@ export function snapshotState(allEvidence: readonly EvidenceRecord[], pr: PullRe
     snapshot: {
       pull,
       ...(stack !== undefined ? { stack } : {}),
+      issues: linkedIssues(linkedIssueRefs(pull, pr), evidence),
       files,
       commits,
       reviews: results.get("reviews")!.items,

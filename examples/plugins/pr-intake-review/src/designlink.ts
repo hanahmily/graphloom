@@ -4,10 +4,8 @@
 /**
  * Whether a pull request is linked to a design (docs/design-pr-intake-review.md §5.1.2), by plugin code from what Fetch read: the
  * changed files and the pull request's own text. A design document is a file under the profile's `design.paths` globs. The pull
- * request is linked to it when it changes or adds it (`changed`), or its title, body or a commit message names its path, written
- * as a repository path or as a link into this repository's tree (`mentioned`). Nothing else links: an issue or a pull request number
- * is not read in round 1, so a design that lives only in a linked issue is not found here (the question is then absent, never
- * "not applicable"). At most {@link MAX_DESIGN_DOCS} documents, the changed ones first.
+ * request is linked to it when it changes or adds it (`changed`), or its title, body, a commit message or the linked issue Fetch read
+ * names its path, written as a repository path or as a link into this repository's tree (`mentioned`). Nothing else links. At most {@link MAX_DESIGN_DOCS} documents, the changed ones first.
  */
 import { matchesGeneratedGlob } from "./kit/metrics/generated.js";
 import type { PinnedText } from "./kit/pinned.js";

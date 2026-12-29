@@ -2,18 +2,15 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
- * The visual-only `review.html` (design §6.11): the report as diagrams and visual elements, nothing else. The sections
- * are the verdict and scope tiles, the data-flow diagrams, the risk map (a treemap of the areas), the question status
- * grid and, when the review layer ran, the findings grid. Every visible text is a short label, a number or a badge;
- * anything longer is a tooltip (an SVG `<title>`, an HTML `title` attribute) and is in the appendix, which stays the
- * full detail. Plugin code only, deterministic, no script: every text goes through `esc`.
+ * `review.html` (design §6.11, §6.14): the change in everyday words with no code (the review kit's first page), then the questions the
+ * intake review asked and the review layer's findings as grids of counts and ids that link to the appendix. No text is cut. The risk map,
+ * which names files and functions, is for `review-appendix.html`, which holds everything else. Plugin code only, deterministic, no
+ * script: every text goes through `esc`.
  */
-import { CHECK_LISTS, type CheckList, type FinalFeature } from "./kit/briefing.js";
-import type { ChangeCard, Excerpt } from "./kit/cards.js";
-import type { DrawnDiagram } from "./kit/diagrams.js";
+import { CHECK_LISTS, type CheckList } from "./kit/briefing.js";
 import type { Draft, ReviewFinding } from "./draft.js";
-import { clip, esc } from "./kit/escape.js";
-import { featureSvg } from "./kit/flowlayout.js";
+import { esc } from "./kit/escape.js";
+import { changesSection, diagramsSection, exampleHtml, FIRST_PAGE_CSS, overviewHtml, pageText, problemHtml, sizeTiles, stackHtml, type CiteHtml } from "./kit/firstpage.js";
 import type { HtmlInput, ReportDoc } from "./html.js";
 import { effectiveConclusion, NECESSITY_ID } from "./necessity.js";
 import { proofOf } from "./proof.js";
@@ -21,14 +18,11 @@ import { SEVERITIES, type Finding } from "./review.js";
 import { hotspots, hotspotText, SCOPE_KINDS, SCOPE_TITLES, type ScopeKind } from "./kit/scope.js";
 import { squarify } from "./kit/treemap.js";
 
-/** The places the page links to: the pull request, its commits, and the other file of the report. */
+/** The places the first page links to: the pull request, the commit it was read at, and the other file of the report. */
 export interface VisualLinks {
   pull: string;
   head: string;
-  base?: string;
   appendix: string;
-  /** A citation as the report writes it elsewhere: a link to the file at the pinned head or base on GitHub. */
-  cite: (c: { path: string; side?: string; tree?: string; start: number; end: number }) => string;
 }
 
 const FONT = 'font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif"';
@@ -54,22 +48,9 @@ export const TYPE_ABBREVIATIONS: Record<string, string> = {
 
 const appendixAt = (l: VisualLinks, anchor: string): string => `${l.appendix}#${anchor}`;
 
-const tile = (tone: Tone, inner: string, title: string, href?: string, extra = ""): string =>
-  href === undefined ? `<span class="tile ${tone}${extra}" title="${esc(title)}">${inner}</span>` : `<a class="tile ${tone}${extra}" href="${esc(href)}" title="${esc(title)}">${inner}</a>`;
+const tile = (tone: Tone, inner: string, href?: string, extra = ""): string => (href === undefined ? `<span class="tile ${tone}${extra}">${inner}</span>` : `<a class="tile ${tone}${extra}" href="${esc(href)}">${inner}</a>`);
 
-// ---- 1. the header strip ----
-
-/** PR number and title on one line, the head and base commits, and the link to the appendix. */
-export function visualHeader(r: ReportDoc, l: VisualLinks): string {
-  const name = `${r.pull.owner}/${r.pull.repo}#${r.pull.number}`;
-  const sha = (s: string): string => s.slice(0, 7);
-  return [
-    `<header class="top vh"><h1><a href="${esc(l.pull)}" title="${esc(`${name} ${r.pull.title}`)}">${esc(name)}</a> <span class="title" title="${esc(r.pull.title)}">${esc(clip(r.pull.title, 90))}</span></h1>`,
-    `<p class="sub"><a href="${esc(l.head)}" title="head ${esc(r.pull.head)}"><code>${esc(sha(r.pull.head))}</code></a>${r.pull.base !== undefined && l.base !== undefined ? ` ← <a href="${esc(l.base)}" title="base ${esc(r.pull.base)}"><code>${esc(sha(r.pull.base))}</code></a>` : ""} · <a href="${esc(l.appendix)}">appendix</a></p></header>`,
-  ].join("");
-}
-
-// ---- 2. verdict and scope tiles ----
+// ---- the summary ----
 
 const SCOPE_FILL: Record<ScopeKind, string> = { production: "#3f86c9", tests: "#2e8b57", docs: "#d98e04", generated: "#90a4ae" };
 
@@ -114,113 +95,29 @@ export function checkCounts(checks: ReportDoc["checks"]): { passed: number; fail
   return { passed, failed, pending: checks.length - passed - failed };
 }
 
-function verdictSection(i: HtmlInput, l: VisualLinks): string {
+/** The summary: whether the change is needed as the intake review judged it, the size and the checks, the problem, the example and what the change does. None of it is ever folded. */
+function summarySection(i: HtmlInput, l: VisualLinks): string {
   const r = i.report;
   const n = i.necessity;
   const conclusion = n !== undefined ? effectiveConclusion(n.final) : undefined;
   const principles = n?.final.necessity?.principles ?? [];
   // No intake review is the context of this run (design-pr-review-split §4.2), which is not "pending".
-  const skipped = n === undefined ? i.qa?.noDesign : undefined;
-  const n1 = tile(
-    conclusion === undefined ? "grey" : (CONCLUSION_TONE[conclusion] ?? "grey"),
-    `<small>${NECESSITY_ID}: is it necessary?</small><strong>${esc(conclusion ?? (skipped !== undefined ? "not in this run" : "pending"))}</strong>`,
-    n?.final.necessity !== undefined ? clip(n.final.necessity.rationale, 240) : skipped !== undefined ? skipped.note : "N1 is answered after the report",
-    appendixAt(l, `q-${NECESSITY_ID}`),
-    " big",
-  );
-  const grid =
-    n === undefined
-      ? skipped !== undefined
-        ? tile("grey", "not in this run", skipped.note)
-        : tile("grey", "pending", "the principles are judged with N1")
-      : principles.length === 0
-        ? tile("grey", "none", "no project principle applies to this change")
-        : principles.map((p) => tile(VERDICT_TONE[p.verdict] ?? "grey", esc(p.id), `${p.id} ${p.verdict}: ${clip(p.explanation, 200)}`, appendixAt(l, `q-${NECESSITY_ID}`), " sm")).join("");
-  const added = r.files.reduce((a, f) => a + f.additions, 0);
-  const deleted = r.files.reduce((a, f) => a + f.deletions, 0);
-  const checks = checkCounts(r.checks);
-  const checkTone: Tone = r.checks.length === 0 ? "grey" : checks.failed > 0 ? "bad" : checks.pending > 0 ? "warn" : "ok";
-  const stat = (value: string, label: string, title: string, tone: Tone = "grey"): string => tile(tone, `<strong>${esc(value)}</strong><small>${esc(label)}</small>`, title, undefined, " stat");
+  const absent = n === undefined && i.qa?.noDesign !== undefined ? "not in this run" : "pending";
+  const needed = n === undefined ? tile("grey", `<small>Is it needed?</small><strong>${absent}</strong>`, undefined, " vt") : tile(CONCLUSION_TONE[conclusion!] ?? "grey", `<small>Is it needed?</small><strong>${esc(conclusion!)}</strong>`, appendixAt(l, `q-${NECESSITY_ID}`), " vt");
+  const grid = principles.length === 0 ? "" : `<h3>Principles of the project</h3><div class="tiles">${principles.map((p) => tile(VERDICT_TONE[p.verdict] ?? "grey", `${esc(p.id)}: ${esc(p.verdict)}`, appendixAt(l, `q-${NECESSITY_ID}`), " sm")).join("")}</div>`;
   return [
-    `<section class="vis" id="verdict"><h2>Verdict and scope</h2>`,
-    `<div class="row">${n1}<div class="col"><h3>Principles</h3><div class="tiles">${grid}</div></div></div>`,
+    `<section class="vis sum" id="summary"><h2>Summary</h2><div class="tiles">${needed}${sizeTiles(r)}</div>`,
+    problemHtml(r),
+    exampleHtml(r),
+    overviewHtml(r),
+    stackHtml(r),
+    grid,
     `<h3>Scope</h3><div class="scroll">${scopeBarSvg(r.scope)}</div>`,
-    `<div class="tiles">${stat(String(r.files.length), "files", `${r.files.length} changed files, +${added} −${deleted} lines`)}${stat(String(r.commits), "commits", `${r.commits} commits`)}${stat(r.checks.length === 0 ? "none" : `${checks.passed}/${r.checks.length}`, "checks", r.checks.length === 0 ? "no GitHub checks reported" : `${checks.passed} passed, ${checks.failed} failed, ${checks.pending} pending`, checkTone)}</div>`,
     `</section>`,
   ].join("");
 }
 
-// ---- 3. data-flow diagrams ----
-
-/** One feature's data-flow diagram with its name as the only caption; the summary, and the reason a drawing is the plugin's own, are in the tooltip (and in the appendix). */
-function flowFigure(r: ReportDoc, f: FinalFeature, k: number): string {
-  const d: DrawnDiagram | undefined = r.diagrams?.features[f.id];
-  const svg = d?.via === "diagram-design" ? d.svg : featureSvg(f, `fl${k + 1}`);
-  const tip = d?.via === "plugin" ? `${f.summary} (${d.note})` : f.summary;
-  return `<div class="flow" id="${esc(f.id)}"><div class="cap" title="${esc(tip)}"><span class="rid">${esc(f.id)}</span> ${esc(clip(f.name, 80))}</div><div class="scroll">${svg}</div></div>`;
-}
-
-const lineMark = { add: "+", del: "-", ctx: " " } as const;
-
-/** One cite's excerpt: its GitHub link, the patch lines it covers with their numbers and marks in a `<pre>`, and what the bounds left out. */
-function excerptHtml(e: Excerpt, l: VisualLinks): string {
-  const width = String(Math.max(...e.lines.map((x) => x.line))).length;
-  const pre = e.lines.map((x) => `<span class="l ${x.kind}">${esc(`${lineMark[x.kind]} ${String(x.line).padStart(width, " ")}  ${x.text}`)}</span>`).join("");
-  const base = e.cite.side === "base" ? ' <span class="muted">(base side)</span>' : "";
-  return `<div class="ex"><div class="exh">${l.cite(e.cite)}${base}</div><pre>${pre}</pre>${e.more > 0 ? `<div class="muted">… ${e.more} more line${e.more === 1 ? "" : "s"}, at the link</div>` : ""}</div>`;
-}
-
-/** A change's card (design §6.11): id and title, its one sentence, its diagram, core files, the files synced along, and the cited code. */
-function changeCard(r: ReportDoc, c: ChangeCard, n: number, l: VisualLinks): string {
-  const cites = r.briefing.whatsNew[n]?.cites ?? [];
-  const feature = c.feature === "" ? undefined : r.briefing.features.find((f) => f.id === c.feature);
-  const fileCite = (path: string, lines: boolean): { path: string; side: "head" | "base"; start: number; end: number } => {
-    const own = lines ? cites.find((x) => x.path === path && x.start >= 1) : undefined;
-    if (own !== undefined) return own;
-    const removed = r.files.find((f) => f.path === path)?.status === "removed";
-    return { path, side: removed ? "base" : "head", start: 0, end: 0 };
-  };
-  const core = c.core.map((p) => `<span class="corechip" title="core file: carries the change's logic">${l.cite(fileCite(p, true))}</span>`).join("");
-  const alsoCount = c.synced.length + c.syncedMore;
-  const also =
-    alsoCount === 0
-      ? ""
-      : `<details class="also"><summary>also changed (${alsoCount})</summary><div class="chips">${c.synced.map((p) => `<span class="corechip sm">${l.cite(fileCite(p, false))}</span>`).join("")}${c.syncedMore > 0 ? `<span class="muted">+${c.syncedMore} more</span>` : ""}</div></details>`;
-  const shown = c.excerpts.reduce((a, e) => a + e.lines.length, 0);
-  const total = shown + c.excerpts.reduce((a, e) => a + e.more, 0) + c.excerptsMore;
-  const code =
-    c.excerpts.length === 0
-      ? ""
-      : `<details class="code"><summary>cited code (${total} line${total === 1 ? "" : "s"})</summary>${c.excerpts.map((e) => excerptHtml(e, l)).join("")}${c.excerptsMore > 0 ? `<div class="muted">… ${c.excerptsMore} more lines of other cites, at their links</div>` : ""}</details>`;
-  return [
-    `<div class="chg" id="${esc(c.id)}"><div class="ch"><span class="rid">${esc(c.id)}</span> <span class="ct" title="${esc(c.title)}">${esc(clip(c.title, 120))}</span></div>`,
-    `<p class="co">${esc(clip(c.overview, 240))}</p>`,
-    feature === undefined ? "" : flowFigure(r, feature, r.briefing.features.indexOf(feature)),
-    `<div class="chips">${core}</div>`,
-    // Every cite of the change is a link, whether or not an excerpt of it is shown (an unchanged file of a large report, a cite past the excerpt budget).
-    cites.length === 0 ? "" : `<div class="chips cl">${cites.map((x) => `<span class="corechip sm" title="cited by this change">${l.cite(x)}</span>`).join("")}</div>`,
-    also,
-    code,
-    `</div>`,
-  ].join("");
-}
-
-/**
- * The Changes section: one card for each high-level change the claim check left (design §6.11), each with the diagram of
- * the feature it names. A feature no change names keeps its diagram after the cards; a report with no card (the claim
- * check left no change, or one written before 0.25) shows the diagrams alone, under the old heading.
- */
-function flowsSection(r: ReportDoc, l: VisualLinks): string {
-  const fs = r.briefing.features;
-  const cards = r.cards ?? [];
-  const drawn = new Set(cards.map((c) => c.feature).filter((x) => x !== ""));
-  const loose = fs.map((f, k) => ({ f, k })).filter(({ f }) => !drawn.has(f.id) || cards.length === 0);
-  const figures = loose.map(({ f, k }) => flowFigure(r, f, k));
-  if (cards.length === 0) return `<section class="vis" id="flows"><h2>Data flow</h2>${figures.length === 0 ? tile("grey", "no new feature", "the report names no new feature with a data path") : figures.join("")}</section>`;
-  return `<section class="vis" id="changes"><h2>Changes</h2>${cards.map((c, n) => changeCard(r, c, n, l)).join("")}${figures.length > 0 ? `<h3>Other data flows</h3>${figures.join("")}` : ""}</section>`;
-}
-
-// ---- 4. the risk map ----
+// ---- the risk map (the appendix) ----
 
 /** What the briefing's check lists say of an area, from the most to the least serious. */
 export const RISK_KINDS = ["risk", "compatibility", "behavior", "surface", "none"] as const;
@@ -266,7 +163,7 @@ export function areaRisk(area: RiskArea, check: ReportDoc["briefing"]["check"]):
     const kind = KIND_OF_LIST[list];
     if (kind === undefined) continue;
     for (const e of check[list]) {
-      if (e.cites.some((c) => area.paths.has(c.path))) found.set(kind, [...(found.get(kind) ?? []), `${RISK_NAMES[kind]}: ${clip(e.text, 140)}`]);
+      if (e.cites.some((c) => area.paths.has(c.path))) found.set(kind, [...(found.get(kind) ?? []), `${RISK_NAMES[kind]}: ${e.text}`]);
     }
   }
   const kind = RISK_KINDS.find((k) => k !== "none" && found.has(k)) ?? "none";
@@ -300,23 +197,24 @@ export const areaAnchor = (id: string): string => `area-${id.replace(/[^A-Za-z0-
 const MAX_CARD_CITES = 3;
 
 /** The card of a coloured area: id, label and colour badge; one line for each check entry; the findings located in its files as chips. */
-function areaCard(area: RiskArea, kind: RiskKind, reasons: readonly AreaReason[], findings: readonly ReviewFinding[], l: VisualLinks): string {
+function areaCard(area: RiskArea, kind: RiskKind, reasons: readonly AreaReason[], findings: readonly ReviewFinding[], cite: CiteHtml): string {
   const lines = reasons.map((x) => {
-    const shown = x.cites.slice(0, MAX_CARD_CITES).map((c) => l.cite(c)).join(" ");
+    const shown = x.cites.slice(0, MAX_CARD_CITES).map((c) => cite(c)).join(" ");
     const more = x.cites.length > MAX_CARD_CITES ? ` <span class="muted" title="${esc(x.cites.slice(MAX_CARD_CITES).map((c) => c.path).join(", "))}">+${x.cites.length - MAX_CARD_CITES}</span>` : "";
-    return `<div class="re"><span class="rk ${x.kind}">${esc(RISK_NAMES[x.kind])}</span> <span class="rt" title="${esc(x.text)}">${esc(clip(x.text, 200))}</span> <span class="cites">${shown}${more}</span></div>`;
+    return `<div class="re"><span class="rk ${x.kind}">${esc(RISK_NAMES[x.kind])}</span> <span class="rt">${esc(x.text)}</span> <span class="cites">${shown}${more}</span></div>`;
   });
-  const chips = findings.map((f) => `<a class="fchip ${findingTone(f)}" href="${esc(appendixAt(l, `f-${f.id}`))}" title="${esc(`${f.id}${f.severity !== undefined ? ` ${f.severity}` : ""} ${findingTone(f)}: ${clip(f.content, 140)} (${f.path}:${f.startLine})`)}">${esc(f.id)}${f.severity !== undefined ? ` ${esc(f.severity)}` : ""}</a>`);
-  return `<div class="rcard" id="${esc(areaAnchor(area.id))}"><div class="rh"><span class="aid">${esc(area.id)}</span> <span class="rl" title="${esc(area.label)}">${esc(clip(area.label, 60))}</span> <span class="rb ${kind}">${esc(RISK_NAMES[kind])}</span></div><div class="rlines">${lines.join("")}</div>${chips.length > 0 ? `<div class="fchips">${chips.join("")}</div>` : ""}</div>`;
+  const chips = findings.map((f) => `<a class="fchip ${findingTone(f)}" href="#${esc(`f-${f.id}`)}" title="${esc(`${f.id}${f.severity !== undefined ? ` ${f.severity}` : ""} ${findingTone(f)}: ${f.content} (${f.path}:${f.startLine})`)}">${esc(f.id)}${f.severity !== undefined ? ` ${esc(f.severity)}` : ""}</a>`);
+  return `<div class="rcard" id="${esc(areaAnchor(area.id))}"><div class="rh"><span class="aid">${esc(area.id)}</span> <span class="rl">${esc(area.label)}</span> <span class="rb ${kind}">${esc(RISK_NAMES[kind])}</span></div><div class="rlines">${lines.join("")}</div>${chips.length > 0 ? `<div class="fchips">${chips.join("")}</div>` : ""}</div>`;
 }
 
 const MAP_W = 960;
 const MAP_H = 400;
 const CHAR_W = 6.4;
 
-function riskSection(r: ReportDoc, l: VisualLinks, d: Draft | undefined): string {
+/** The risk of each part of the change, for the appendix: the map, and a card for each area with something to check, with the findings in its files. */
+export function riskSection(r: ReportDoc, cite: CiteHtml, d: Draft | undefined): string {
   const areas = riskAreas(r);
-  if (areas.length === 0) return `<section class="vis" id="risk"><h2>Risk map</h2>${tile("grey", "no changed lines", "no area has changed lines")}</section>`;
+  if (areas.length === 0) return `<section class="vis" id="risk"><h2>Risk map</h2><p class="muted">No area has changed lines.</p></section>`;
   const rects = squarify(areas.map((a) => ({ id: a.id, value: a.lines })), 0, 0, MAP_W, MAP_H);
   const byId = new Map(areas.map((a) => [a.id, a] as const));
   const cells: string[] = [];
@@ -331,7 +229,7 @@ function riskSection(r: ReportDoc, l: VisualLinks, d: Draft | undefined): string
     kinds.set(area.id, kind);
     const room = Math.floor((rect.w - 10) / CHAR_W);
     const full = `${area.id} ${area.label}`;
-    const text = rect.h < 18 || room < area.id.length ? "" : full.length <= room ? full : room >= area.id.length + 4 ? clip(full, room) : area.id;
+    const text = rect.h < 18 || room < area.id.length ? "" : full.length <= room ? full : area.id;
     const tip = [`${area.id} ${area.label} (${area.lines} lines changed)`, ...(entries.length === 0 ? [RISK_NAMES.none] : entries)].join("\n");
     const cell = [
       `<g><title>${esc(tip)}</title><rect x="${rect.x.toFixed(1)}" y="${rect.y.toFixed(1)}" width="${rect.w.toFixed(1)}" height="${rect.h.toFixed(1)}" fill="${RISK_FILL[kind]}" stroke="#ffffff" stroke-width="2"/>`,
@@ -360,11 +258,11 @@ function riskSection(r: ReportDoc, l: VisualLinks, d: Draft | undefined): string
   const legend = RISK_KINDS.map((k) => `<span class="key"><span class="sw" style="background:${RISK_FILL[k]}"></span>${esc(RISK_NAMES[k])} ${counts.get(k) ?? 0}</span>`).join("");
   const hot = `<span class="key"><span class="sw dot"></span>hotspot function</span>`;
   const live = (d?.review.findings ?? []).filter((f) => f.state !== "dismissed");
-  const cards = RISK_KINDS.flatMap((k) => areas.filter((a) => kinds.get(a.id) === k && k !== "none")).map((a) => areaCard(a, kinds.get(a.id)!, areaReasons(a, r.briefing.check), live.filter((f) => a.paths.has(f.path)), l));
+  const cards = RISK_KINDS.flatMap((k) => areas.filter((a) => kinds.get(a.id) === k && k !== "none")).map((a) => areaCard(a, kinds.get(a.id)!, areaReasons(a, r.briefing.check), live.filter((f) => a.paths.has(f.path)), cite));
   return `<section class="vis" id="risk"><h2>Risk map</h2><div class="scroll">${svg}</div><div class="legend">${legend}${hot}</div>${cards.length > 0 ? `<div class="rcards">${cards.join("")}</div>` : ""}</section>`;
 }
 
-// ---- 5. the question status grid ----
+// ---- the questions of the intake review ----
 
 export interface QuestionTile {
   id: string;
@@ -393,25 +291,27 @@ function questionsSection(i: HtmlInput, l: VisualLinks): string {
   const r = i.report;
   const qa = i.qa;
   const head = `<section class="vis" id="questions"><h2>Questions</h2>`;
-  if (qa === undefined) return `${head}${tile("grey", "pending", "the Questions and Answers stages follow the report")}</section>`;
-  if (qa.noDesign !== undefined) return `${head}${tile("grey", "no intake review in this run", qa.noDesign.note)}</section>`;
+  if (qa === undefined) return `${head}<p class="muted">The questions follow the report.</p></section>`;
+  if (qa.noDesign !== undefined) return `${head}<p class="muted">No intake review is part of this run, so no question was asked.</p></section>`;
   const tiles: QuestionTile[] = qa.questions.map((q) => ({ id: q.id, type: q.type, item: q.item, text: q.text, status: q.answer?.status ?? "unanswered" }));
   const { n1, groups } = questionGroups(tiles);
-  const one = (q: QuestionTile): string => tile(STATUS_TONE[q.status] ?? "grey", `<strong>${esc(q.id)}</strong><small>${esc(TYPE_ABBREVIATIONS[q.type] ?? q.type.slice(0, 5).toUpperCase())}</small>`, `${q.id} [${q.type}] ${q.status}: ${clip(q.text, 200)}`, appendixAt(l, `q-${q.id}`), " q");
-  const itemText = new Map<string, string>([
-    ...r.briefing.whatsNew.map((w, n) => [`W${n + 1}`, w.text] as const),
-    ...r.sections.flatMap((s) => s.items).map((it) => [it.id, it.text] as const),
-  ]);
+  const one = (q: QuestionTile): string => tile(STATUS_TONE[q.status] ?? "grey", `<strong>${esc(q.id)}</strong><small>${esc(TYPE_ABBREVIATIONS[q.type] ?? q.type.slice(0, 5).toUpperCase())}</small>`, appendixAt(l, `q-${q.id}`), " q");
+  // Each group is named by the part it is about, whole; a group about an item of the appendix by its id.
+  const titleOf = (item: string): string => {
+    const w = /^W(\d+)$/.exec(item);
+    const title = w === null ? undefined : r.briefing.whatsNew[Number(w[1]) - 1]?.title;
+    return title !== undefined && title !== "" ? pageText(title) : esc(item === "" ? "Other questions" : item);
+  };
   const count = (s: string): number => tiles.filter((q) => q.status === s).length;
   const legend = STATUS_ORDER.map((s) => `<span class="key"><span class="sw ${STATUS_TONE[s] ?? "grey"}"></span>${esc(s)} ${count(s)}</span>`).join("");
   const body = [
-    n1.length > 0 ? `<div class="grp"><span class="chip" title="the necessity question">N1</span><div class="tiles">${n1.map(one).join("")}</div></div>` : "",
-    ...groups.map((g) => `<div class="grp"><span class="chip" title="${esc(clip(itemText.get(g.item) ?? "other questions", 200))}">${esc(g.item === "" ? "other" : g.item)}</span><div class="tiles">${g.tiles.map(one).join("")}</div></div>`),
+    n1.length > 0 ? `<div class="grp"><span class="chip">Need</span><div class="tiles">${n1.map(one).join("")}</div></div>` : "",
+    ...groups.map((g) => `<div class="grp"><div class="tiles">${g.tiles.map(one).join("")}</div><span>${titleOf(g.item)}</span></div>`),
   ].join("");
   return `${head}${body}<div class="legend">${legend}</div></section>`;
 }
 
-// ---- 6. the review layer ----
+// ---- the review layer ----
 
 /** What a live finding is for the grid: disputed by its verifier, unproven (a behavioral finding no test proves), or confirmed. */
 export type FindingTone = "confirmed" | "disputed" | "unproven";
@@ -424,8 +324,8 @@ export const findingTone = (f: Pick<Finding, "state" | "kind"> & { proof?: Findi
 
 /**
  * The findings that stand (not the dismissed ones) as a grid of aspect by severity: each cell a tile with the count, the
- * colour of its most serious tone (confirmed, then disputed, then unproven), a tooltip of its findings in one line each,
- * and a link to the first of them in the appendix.
+ * colour of its most serious tone (confirmed, then disputed, then unproven), and a link to the first of them in the appendix,
+ * which has each finding with its place.
  */
 function reviewSection(d: Draft | undefined, l: VisualLinks): string {
   if (d === undefined) return "";
@@ -433,32 +333,30 @@ function reviewSection(d: Draft | undefined, l: VisualLinks): string {
   const aspects = d.review.aspects.map((a) => a.aspect);
   const cell = (aspect: string, severity: string): string => {
     const here = live.filter((f) => f.aspect === aspect && f.severity === severity);
-    if (here.length === 0) return tile("grey", "0", `no ${severity} finding of ${aspect}`, undefined, " cell empty");
+    if (here.length === 0) return tile("grey", "0", undefined, " cell empty");
     const worst = FINDING_ORDER.find((t) => here.some((f) => findingTone(f) === t))!;
-    const tip = here.map((f) => `${f.id} ${findingTone(f)}${f.principle !== undefined ? ` (breaks principle ${f.principle})` : ""}: ${clip(f.content, 140)} (${f.path}:${f.startLine})`).join("\n");
-    return tile(FINDING_TONE[worst], `<strong>${here.length}</strong>`, `${severity} ${aspect}\n${tip}`, appendixAt(l, `f-${here[0]!.id}`), " cell");
+    return tile(FINDING_TONE[worst], `<strong>${here.length}</strong>`, appendixAt(l, `f-${here[0]!.id}`), " cell");
   };
   const head = `<span class="fh"></span>${SEVERITIES.map((s) => `<span class="fh">${esc(s)}</span>`).join("")}`;
   const rows = aspects.map((a) => `<span class="fh">${esc(a)}</span>${SEVERITIES.map((s) => cell(a, s)).join("")}`).join("");
   const count = (t: FindingTone): number => live.filter((f) => findingTone(f) === t).length;
   const legend = FINDING_ORDER.map((t) => `<span class="key"><span class="sw ${FINDING_TONE[t]}"></span>${t} ${count(t)}</span>`).join("");
-  const verdict = tile(d.recommended === "request-changes" ? "bad" : d.recommended === "comment" ? "warn" : "ok", `<small>recommended</small><strong>${esc(d.recommended)}</strong>`, `the draft's verdict; the posted review's own verdict is its first line`, undefined, " stat");
+  const verdict = tile(d.recommended === "request-changes" ? "bad" : d.recommended === "comment" ? "warn" : "ok", `<small>recommended</small><strong>${esc(d.recommended)}</strong>`, undefined, " stat");
   return `<section class="vis" id="review"><h2>Review</h2><div class="row">${verdict}<div class="fgrid">${head}${rows}</div></div><div class="legend">${legend}</div></section>`;
 }
 
 // ---- the page ----
 
-/** The sections of `review.html` after the header strip, in order: verdict and scope, data flow, risk map, questions and, when the review layer ran, the review. */
-export function visualSections(i: HtmlInput, l: VisualLinks): string[] {
-  return [verdictSection(i, l), flowsSection(i.report, l), riskSection(i.report, l, i.review), questionsSection(i, l), reviewSection(i.review, l)].filter((x) => x !== "");
+/** The blocks of the first page a closed fold may take when the page is over its budget; the problem, the example and what the change does never are. */
+export const FOLD_ORDER = ["parts"] as const;
+export type FoldBlock = (typeof FOLD_ORDER)[number];
+
+/** The sections of `review.html` after the header, in order: the summary, the drawings, the parts of the change, the questions and, when the review layer ran, the review. */
+export function visualSections(i: HtmlInput, l: VisualLinks, folded: ReadonlySet<FoldBlock> = new Set()): string[] {
+  return [summarySection(i, l), diagramsSection(i.report), changesSection(i.report, l.appendix, folded.has("parts")), questionsSection(i, l), reviewSection(i.review, l)].filter((x) => x !== "");
 }
 
-export const VISUAL_CSS = `
-.chg{border:1px solid var(--line);border-radius:8px;padding:8px 12px 10px;margin:10px 0;background:#fcfdfe}.ch{font-weight:600}.ct{font-size:15px}.co{margin:4px 0 6px;font-size:14px}
-.chips{display:flex;flex-wrap:wrap;gap:4px 6px;margin:6px 0}.corechip{display:inline-block;border:1px solid #b0c4d8;background:#eef4fa;border-radius:4px;padding:0 6px;font-size:12px}.corechip.sm{background:var(--greybg);border-color:var(--line)}
-details.also,details.code{margin:4px 0}details.also>summary,details.code>summary{cursor:pointer;color:var(--muted);font-size:12px}
-.ex{margin:6px 0}.exh{font-size:12px}.ex pre{margin:2px 0;font-size:12px;line-height:1.35;white-space:pre}.ex .l{display:block}.ex .l.add{background:#e6f4ec}.ex .l.del{background:#fbe4e2}
-.vh h1 a{color:inherit;text-decoration:none}.vh h1 .title{white-space:nowrap}
+export const VISUAL_CSS = `${FIRST_PAGE_CSS}
 section.vis{background:var(--card);border:1px solid var(--line);border-radius:8px;margin:12px 0;padding:10px 14px 14px}
 section.vis>h2{display:block;margin:0 0 8px}section.vis h3{display:block;margin:10px 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
 .tiles{display:flex;flex-wrap:wrap;gap:6px;align-items:stretch}.row{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}.col{flex:1;min-width:240px}
@@ -467,13 +365,12 @@ section.vis>h2{display:block;margin:0 0 8px}section.vis h3{display:block;margin:
 .tile.ok{background:var(--okbg);border-color:var(--ok)}.tile.warn{background:var(--warnbg);border-color:var(--warn)}.tile.bad{background:var(--badbg);border-color:var(--bad)}.tile.grey{background:var(--greybg);border-color:#90a4ae}
 .tile.big{padding:14px 28px;min-width:200px}.tile.big strong{font-size:26px;text-transform:uppercase}.tile.sm{padding:2px 8px;font-size:12px;font-weight:600}.tile.stat strong{font-size:20px}
 .tile.q{min-width:56px}.grp{display:flex;gap:8px;align-items:flex-start;margin:6px 0}.chip{display:inline-block;min-width:44px;text-align:center;background:#e3ecf5;color:#1f4f82;border-radius:4px;padding:4px 6px;font-weight:700;font-size:13px}
-.flow{margin:8px 0 14px}.flow .cap{font-weight:600;margin:0 0 4px}
 .fgrid{display:grid;grid-template-columns:repeat(5,auto);gap:4px 6px;align-items:center}.fh{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);text-align:center}.tile.cell{min-width:56px}.tile.empty{opacity:.45}
 .legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:8px;font-size:12px;color:var(--muted)}.key{display:inline-flex;align-items:center;gap:5px}
 .sw{display:inline-block;width:12px;height:12px;border-radius:2px;border:1px solid #b0bec5}.sw.ok{background:var(--okbg);border-color:var(--ok)}.sw.warn{background:var(--warnbg);border-color:var(--warn)}.sw.bad{background:var(--badbg);border-color:var(--bad)}.sw.grey{background:var(--greybg)}.sw.dot{background:#1d2733;border-radius:50%}
 .rcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;margin-top:10px}
 .rcard{border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px;background:var(--greybg)}.rcard:target{outline:3px solid #1f4f82;outline-offset:1px;background:#fff}
-.rh{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.aid{font-weight:700}.rl{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rh{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.aid{font-weight:700}.rl{flex:1;min-width:0;}
 .rb,.rk{display:inline-block;border-radius:3px;padding:0 5px;font-size:10px;font-weight:600;color:#1d2733;white-space:nowrap}
 .rb.risk,.rk.risk{background:#e8847b}.rb.compatibility,.rk.compatibility{background:#f0a35e}.rb.behavior,.rk.behavior{background:#f2d16b}.rb.surface,.rk.surface{background:#7fb2e0}
 .rlines{margin:4px 0 0}.re{margin:3px 0}.rcard .cites{font-size:11px}

@@ -26,6 +26,7 @@
 import type { Answer, Citation, FinalAnswer, Search } from "./answers.js";
 import type { PinnedText, Question } from "./questions.js";
 import { quoteInPinned } from "./questions.js";
+import { QUOTE_SOURCES } from "./kit/pinned.js";
 import type { PrinciplesRecord } from "./kit/principles.js";
 import { SEARCH_SCHEMA } from "./kit/searches.js";
 
@@ -82,17 +83,19 @@ const CITATION = {
 export const NECESSITY_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["conclusion", "rationale", "problem", "reproduction", "design", "principles", "findings", "alternatives", "searches"],
+  required: ["conclusion", "rationale", "short", "problem", "reproduction", "design", "principles", "findings", "alternatives", "searches"],
   properties: {
     conclusion: { type: "string", enum: CONCLUSIONS },
     rationale: { type: "string" },
+    // The conclusion and why, in one or two sentences of everyday words, for the report's first page.
+    short: { type: "string" },
     problem: {
       type: "object",
       additionalProperties: false,
       required: ["claim", "quotes", "trace", "canHappen", "explanation"],
       properties: {
         claim: { type: "string" },
-        quotes: { type: "array", items: { type: "object", additionalProperties: false, required: ["source", "quote"], properties: { source: { type: "string", enum: ["title", "body", "commit"] }, quote: { type: "string" } } } },
+        quotes: { type: "array", items: { type: "object", additionalProperties: false, required: ["source", "quote"], properties: { source: { type: "string", enum: QUOTE_SOURCES }, quote: { type: "string" } } } },
         trace: {
           type: "array",
           items: {
@@ -193,9 +196,12 @@ export interface PrincipleCheck {
 export interface Necessity {
   conclusion: Conclusion;
   rationale: string;
+  /** The conclusion in everyday words; absent or empty in a result recorded before 0.20.0. */
+  short?: string;
   problem: {
     claim: string;
-    quotes: Array<{ source: PinnedText["source"]; quote: string }>;
+    /** Where the problem is stated. A quote of the description is checked and then not kept: it leaves the digest of the text it was in (answerwords.ts). */
+    quotes: Array<{ source: PinnedText["source"]; quote: string; digest?: string }>;
     trace: Array<Cite & { step: string }>;
     canHappen: (typeof CAN_HAPPEN)[number];
     explanation: string;
@@ -229,6 +235,7 @@ export function necessityAnswer(n: Necessity, question = NECESSITY_ID): Answer {
   return {
     question,
     answer: `${n.conclusion}: ${n.rationale.trim()}`,
+    ...((n.short ?? "").trim() !== "" ? { short: n.short!.trim() } : {}),
     status: statusOf(n.conclusion),
     none_found: false,
     citations: necessityCitations(n),
@@ -350,7 +357,7 @@ export function necessityProblems(n: Necessity, pinned: readonly PinnedText[], a
   const p = n.problem;
   if (p.claim.trim() === "") out.push(`${at} problem: quote or state the claimed problem`);
   for (const [i, q] of p.quotes.entries()) {
-    if (!quoteInPinned(q.quote, q.source, pinned)) out.push(`${at} problem quote ${i + 1}: the quote is not in the pull request's ${q.source} (copy it exactly; at least 12 characters)`);
+    if (!quoteInPinned(q.quote, q.source, pinned)) out.push(`${at} problem quote ${i + 1}: the quote is not in the ${q.source === "issue" ? "linked issue" : `pull request's ${q.source}`} (copy it exactly; at least 12 characters)`);
   }
   if (p.quotes.length > MAX_CITES) out.push(`${at} problem: more than ${MAX_CITES} quotes`);
   out.push(...citeProblems(p.trace, `${at} trace step`, ["base"], MAX_STEPS));
@@ -372,7 +379,7 @@ export function necessityProblems(n: Necessity, pinned: readonly PinnedText[], a
   out.push(...citeProblems(n.alternatives.citations, `${at} alternative`, ["base", "head"], MAX_CITES));
   if (n.alternatives.exists && n.alternatives.citations.length === 0) out.push(`${at}: an existing or simpler way is cited (path:line in the base)`);
   if (p.quotes.length === 0 && (n.conclusion === "necessary" || n.conclusion === "unnecessary")) {
-    out.push(`${at}: the pull request's text states no problem to judge, so the conclusion is "questionable" or "needs author", not "${n.conclusion}"`);
+    out.push(`${at}: neither the pull request's text nor its linked issue states a problem to judge, so the conclusion is "questionable" or "needs author", not "${n.conclusion}"`);
   }
   if (n.conclusion === "unnecessary" && unnecessaryGrounds(n).length === 0) {
     out.push(`${at}: "unnecessary" rests on a ground with evidence: the claimed failure cannot happen (canHappen "no", traced), the change breaks a cited design statement (effect "breaks", with the statement and the changed lines), or an existing way is cited`);
@@ -444,20 +451,18 @@ export const UNCHECKED_FINDING = "unchecked (no answer checker ran)";
 
 const quoted = (c: Cite): string => `${spot(c)}: "${oneLineText(c.quote).slice(0, 160)}"`;
 const MAX_QUOTED = 3;
-const MAX_PROSE = 300;
-const prose = (t: string): string => (oneLineText(t).length <= MAX_PROSE ? oneLineText(t) : `${oneLineText(t).slice(0, MAX_PROSE - 1)}…`);
 
 /**
  * One finding with its citations' quotes inline, bounded, for the stop's question: the trigger condition and its cited quotes, or
  * the design statement (or the broken principle's citations) and the changed lines, so the maintainer can judge from the inbox
- * without opening a file. The prose is cut first and each list holds at most three quotes, so the citations are never what is lost.
+ * without opening a file. Every text is whole (the contract bounds each); a list holds at most three quotes and counts the rest.
  */
 export function findingDetail(f: NecessityFinding, principles: readonly PrincipleVerdict[] = []): string {
   const l = findingLabel[f.kind];
   const lines = (title: string, cites: readonly Cite[]): string[] => (cites.length === 0 ? [] : [`  ${title}:`, ...cites.slice(0, MAX_QUOTED).map((c) => `    ${quoted(c)}`), ...(cites.length > MAX_QUOTED ? [`    (and ${cites.length - MAX_QUOTED} more in the report)`] : [])]);
   const principle = f.evidence.length === 0 && f.principle !== "" ? principles.find((p) => p.id === f.principle && p.verdict === "breaks") : undefined;
   const design = principle !== undefined ? lines(`Design principle ${principle.id} (broken)`, principle.citations as unknown as Cite[]) : lines(f.kind === "rare-edge-case" ? "Evidence in the base" : "Design statement", f.evidence);
-  return [`${f.kind}. ${l.claim}: ${prose(f.claim)}`, `  ${l.explanation}: ${prose(f.explanation)}`, ...design, ...lines("Changed lines", f.changed)].join("\n");
+  return [`${f.kind}. ${l.claim}: ${oneLineText(f.claim)}`, `  ${l.explanation}: ${oneLineText(f.explanation)}`, ...design, ...lines("Changed lines", f.changed)].join("\n");
 }
 
 /**

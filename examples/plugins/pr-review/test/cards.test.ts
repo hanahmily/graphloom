@@ -2,15 +2,16 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
- * The change cards of review.html (design §6.11, 0.25): the plugin-computed data behind them (core and synced-along files,
- * bounded code excerpts cut from the patches), their rendering (one sentence, the split of the files, the escaped and
- * bounded code), and that the page stays inert.
+ * The change cards (design §6.11, §6.14): the plugin-computed data behind them (core and synced-along files, bounded code
+ * excerpts cut from the patches), their rendering (the title and sentence on review.html, the files and the escaped and
+ * bounded code in review-appendix.html), and that both pages stay inert.
  */
 import { describe, expect, it } from "vitest";
 import type { Change } from "../src/kit/briefing.js";
 import { buildCards, citedHunk, MAX_CARD_EXCERPT_LINES, MAX_EXCERPT_LINE_CHARS, MAX_EXCERPT_LINES, MAX_PAGE_EXCERPT_LINES, MAX_SYNCED_LISTED } from "../src/kit/cards.js";
 import type { Cite } from "../src/kit/cites.js";
-import { htmlProblems, renderReviewHtml, type ReportDoc } from "../src/html.js";
+import { htmlProblems, renderAppendixHtml, renderReviewHtml, type ReportDoc } from "../src/html.js";
+import { firstPageProblems } from "../src/kit/firstpage.js";
 import { REHEARSAL_HEAD, REHEARSAL_MERGE_BASE } from "../src/rehearsal.js";
 import { pullFile, type PullFile } from "../src/kit/snapshot.js";
 
@@ -125,42 +126,41 @@ function doc(whatsNew: Change[], over: Partial<ReportDoc> = {}): ReportDoc {
   } as ReportDoc;
 }
 
-describe("the change cards of review.html", () => {
-  const html = renderReviewHtml({ report: doc([change([at("pkg/a.go", 11, 12)], { title: "Things: adds one thing", overview: "There was none; now one is added." })]) });
+describe("the change cards", () => {
+  const one = doc([change([at("pkg/a.go", 11, 12)], { title: "Things: adds one thing", overview: "There was none; now one is added." })]);
+  const html = renderReviewHtml({ report: one });
+  const appendix = renderAppendixHtml({ report: one });
+  const code = appendix.slice(appendix.indexOf('<div class="chg" id="change-W1">'), appendix.indexOf("<h2>Risk map</h2>"));
 
-  it("shows a card with the id, the title and the one sentence, in the Changes section", () => {
-    expect(html).toContain("<h2>Changes</h2>");
-    expect(html).toContain('<div class="chg" id="W1">');
-    expect(html).toContain("Things: adds one thing");
-    expect(html).toContain('<p class="co">There was none; now one is added.</p>');
-    // The sentence is the only paragraph of the page.
-    expect([...html.matchAll(/<p[ >]/g)].length - [...html.matchAll(/<p class="sub"/g)].length).toBe(1);
+  it("shows a card with the title, the one sentence and a link to its code, and no code itself", () => {
+    expect(html).toContain("<h2>The parts of the change</h2>");
+    expect(html).toContain('<div class="chg" id="W1"><div class="ch">Things: adds one thing</div>');
+    expect(html).toContain('<p class="co">There was none; now one is added. <a href="review-appendix.html#change-W1">Its code</a></p>');
+    expect(firstPageProblems(html)).toEqual([]);
   });
 
-  it("splits the files: core files as chips, the synced-along ones in a collapsed details", () => {
-    const core = html.slice(html.indexOf('<div class="chips">'), html.indexOf("<details"));
+  it("splits the files in the appendix: core files as chips, the synced-along ones in a collapsed details", () => {
+    const core = code.slice(code.indexOf('<div class="chips">'), code.indexOf("<details"));
     expect(core).toContain("pkg/a.go:11-12");
     expect(core).not.toContain("docs/x.md");
-    const also = html.slice(html.indexOf('<details class="also">'));
+    const also = code.slice(code.indexOf('<details class="also">'));
     expect(also).toMatch(/^<details class="also"><summary>also changed \(1\)<\/summary>/);
     expect(also.slice(0, also.indexOf("</details>"))).toContain("docs/x.md");
-    expect(html).not.toMatch(/<details class="also" open/);
   });
 
-  it("holds the cited code in a collapsed details, with line numbers, marks and the link to the lines", () => {
-    const code = html.slice(html.indexOf('<details class="code">'), html.indexOf("</details>", html.indexOf('<details class="code">')));
-    expect(code).toContain("<summary>cited code (3 lines)</summary>");
+  it("holds the cited code in the appendix, with line numbers, marks and the link to the lines", () => {
     expect(code).toContain('<span class="l del">- 11  old</span>');
     expect(code).toContain('<span class="l add">+ 11  new</span>');
     expect(code).toContain('<span class="l add">+ 12  newer</span>');
     expect(code).toContain(`href="https://github.com/apache/skywalking-banyandb/blob/${REHEARSAL_HEAD}/pkg/a.go#L11-L12"`);
-    expect(code).not.toContain(" open");
   });
 
   it("stays inert and passes the deterministic check", () => {
-    expect(html.toLowerCase()).not.toContain("<script");
-    expect(html).not.toMatch(/\son[a-z]+=/);
-    expect(htmlProblems(html, GITHUB)).toEqual([]);
+    for (const page of [html, appendix]) {
+      expect(page.toLowerCase()).not.toContain("<script");
+      expect(page).not.toMatch(/\son[a-z]+=/);
+      expect(htmlProblems(page, GITHUB)).toEqual([]);
+    }
   });
 
   it("escapes the title, the sentence, the paths and the code, and says what the bounds left out", () => {
@@ -169,7 +169,10 @@ describe("the change cards of review.html", () => {
     const fs = [evilFile];
     const w = change([at(evilFile.path, 1, MAX_EXCERPT_LINES + 3)], { title: "<b>t</b>", overview: '</p><script>x</script> "q"' });
     const briefing = { whatsNew: [w], features: [], check: { surfaces: [], behavior: [], compatibility: [], risks: [], tests: [] }, areas: [] };
-    const page = renderReviewHtml({ report: doc([w], { briefing, files: [{ path: evilFile.path, status: "modified", additions: 15, deletions: 0 }], cards: buildCards(briefing, fs, []) }) });
+    const input = { report: doc([w], { briefing, files: [{ path: evilFile.path, status: "modified", additions: 15, deletions: 0 }], cards: buildCards(briefing, fs, []) }) };
+    expect(renderReviewHtml(input).toLowerCase()).not.toContain("<script");
+    expect(htmlProblems(renderReviewHtml(input), GITHUB)).toEqual([]);
+    const page = renderAppendixHtml(input);
     expect(page.toLowerCase()).not.toContain("<script");
     expect(page).not.toContain("<img");
     expect(page).not.toContain("<b>t</b>");
@@ -179,7 +182,7 @@ describe("the change cards of review.html", () => {
     expect(htmlProblems(page, GITHUB)).toEqual([]);
   });
 
-  it("shows a feature's diagram inside the card that names it, and a feature no change names after the cards", () => {
+  it("draws each feature under the summary, with its name as the caption", () => {
     const feature = {
       id: "F1",
       name: "Retention sweep",
@@ -193,16 +196,15 @@ describe("the change cards of review.html", () => {
     const w = change([at("pkg/a.go", 11, 12)], { feature: "F1" });
     const briefing = { whatsNew: [w], features: [feature, { ...feature, id: "F2", name: "Other flow" }], check: { surfaces: [], behavior: [], compatibility: [], risks: [], tests: [] }, areas: [] };
     const page = renderReviewHtml({ report: doc([w], { briefing, cards: buildCards(briefing, files, []) }) });
-    const card = page.slice(page.indexOf('<div class="chg" id="W1">'), page.indexOf("<h3>Other data flows</h3>"));
-    expect(card).toContain('<div class="flow" id="F1">');
-    expect(card).not.toContain('id="F2"');
-    expect(page.slice(page.indexOf("<h3>Other data flows</h3>"))).toContain('<div class="flow" id="F2">');
+    const flows = page.slice(page.indexOf("<h2>How it works, as a picture</h2>"), page.indexOf("<h2>The parts of the change</h2>"));
+    expect(flows).toContain('<div class="flow" id="F1"><div class="cap">Retention sweep</div>');
+    expect(flows).toContain('<div class="flow" id="F2"><div class="cap">Other flow</div>');
     expect(htmlProblems(page, GITHUB)).toEqual([]);
   });
 
-  it("renders a report written before 0.25 (no cards) with the diagrams under the old heading", () => {
+  it("renders a report written before 0.25 (no cards) and says it names no separate part", () => {
     const old = renderReviewHtml({ report: doc([change([at("pkg/a.go", 11)])], { cards: undefined as never }) });
-    expect(old).toContain("<h2>Data flow</h2>");
+    expect(old).toContain("The report names no separate part");
     expect(old).not.toContain('class="chg"');
   });
 
@@ -214,9 +216,8 @@ describe("the change cards of review.html", () => {
     const briefing = { whatsNew: [withUnchanged], features: [], check: { surfaces: [], behavior: [], compatibility: [], risks: [], tests: [] }, areas: [] };
     const cards = buildCards(briefing, fs, []);
     expect(cards[0]!.excerptsMore).toBeGreaterThan(0);
-    const page = renderReviewHtml({ report: doc([withUnchanged], { briefing, files: [{ path: "pkg/big.go", status: "modified", additions: 40, deletions: 0 }], cards, mode: "large" }) });
-    const card = page.slice(page.indexOf('<div class="chg" id="W1">'), page.indexOf("</section>", page.indexOf('<div class="chg" id="W1">')));
-    const links = card.slice(card.indexOf('<div class="chips cl">'), card.indexOf("</div>", card.indexOf('<div class="chips cl">')));
+    const page = renderAppendixHtml({ report: doc([withUnchanged], { briefing, files: [{ path: "pkg/big.go", status: "modified", additions: 40, deletions: 0 }], cards, mode: "large" }) });
+    const links = page.slice(page.indexOf('<div class="chg" id="change-W1">'), page.indexOf('<div class="ex">'));
     for (const [path, range] of [["pkg/big.go", "L1-L12"], ["pkg/big.go", "L25-L36"], ["pkg/big.go", "L37-L40"], ["pkg/unchanged.go", "L7-L9"]]) expect(links).toContain(`/blob/${REHEARSAL_HEAD}/${path}#${range}"`);
     expect(htmlProblems(page, GITHUB)).toEqual([]);
   });

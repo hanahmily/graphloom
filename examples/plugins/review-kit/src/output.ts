@@ -15,7 +15,7 @@ import { DIVE_COLUMNS, DIVE_COMMAND, DIVE_HEADING, DIVE_LINE, DIVE_TEXT, diveRow
 import type { LargeInfo } from "./large.js";
 import { describeReasons, type ReviewMode } from "./mode.js";
 import type { Profile } from "./profile.js";
-import { describeChecks, purposeLine, renderReport, type FinalReport } from "./report.js";
+import { describeChecks, overviewLine, purposeLine, renderReport, type FinalReport } from "./report.js";
 import type { PullRequest } from "./request.js";
 import { hotspots, hotspotText, SCOPE_KINDS, SCOPE_TITLES, scopeOf, scopeText, type Scope } from "./scope.js";
 import type { Snapshot } from "./snapshot.js";
@@ -150,14 +150,14 @@ export function reviewMarkdown(i: OutputInput): string {
     "# Briefing",
     `${header.files.length} files, +${added} −${deleted}. Commits: ${header.commits}. GitHub checks at head: ${describeChecks(header.checks)}.`,
     "",
+    // As `review.html` shows them, in everyday words and in this order; what has code in it is in the appendix.
     purposeLine(i.final.summary, i.final.removedParts),
     "",
-    ...stackLines(i.snapshot.stack),
     ...exampleLines(i.final.summary.example),
-    ...termsLines(i.final.summary.terms),
-    ...readFirstLines(i.final.readFirst),
+    overviewLine(i.final.summary, i.final.removedParts),
+    "",
+    ...stackLines(i.snapshot.stack),
     ...whats.brief,
-    ...lookFirstLines(b),
     "## Necessity and principles",
     VERDICT_PENDING,
     "",
@@ -170,7 +170,11 @@ export function reviewMarkdown(i: OutputInput): string {
     "## Scope that matters",
     ...SCOPE_KINDS.map((k) => `- ${SCOPE_TITLES[k]}: ${scopeText(scope[k])}`),
     "",
+    ...evidenceLines(i.final.summary.example),
+    ...readFirstLines(i.final.readFirst),
+    ...lookFirstLines(b),
     ...whats.detail,
+    ...termsLines(i.final.summary.terms),
     ...featureLines(b),
     ...checkLines(b),
     ...hotspotsMarkdown(i.measurements, i.profile.metrics.staticOnly === true),
@@ -186,26 +190,28 @@ export function stackLines(stack: StackInfo | undefined): string[] {
   return stack === undefined ? [] : [`**Stacked on #${stack.number}** (${oneLine(stack.title)}): ${stack.inherited} commit${stack.inherited === 1 ? "" : "s"} are carried from it, ${stack.own} ${stack.own === 1 ? "is" : "are"} this pull request's own; the changes marked inherited are not new here.`, ""];
 }
 
-/** The terms of the briefing: the project's own words the summary uses, each in one plain sentence, for a reader who has never seen the project. */
+/** The project's own words the appendix uses, each in one plain sentence, for a reader who has never seen the project. */
 export function termsLines(terms: readonly Term[] | undefined): string[] {
-  return terms === undefined || terms.length === 0 ? [] : ["**Terms used**", ...terms.map((t) => `- ${oneLine(t.term)}: ${oneLine(t.meaning)}`), ""];
+  return terms === undefined || terms.length === 0 ? [] : ["## Words of this project", ...terms.map((t) => `- ${oneLine(t.term)}: ${oneLine(t.meaning)}`), ""];
 }
 
-/** The example of the briefing: one before/after in plain words, its evidence quoted under it; nothing when the pull request shows none. */
+/** The example of the briefing: one before/after in everyday words; nothing when the pull request shows none. */
 export function exampleLines(e: Example): string[] {
   if (e.kind === "none") return [];
-  const quote = (label: string, text: string, c: { path: string; start: number; end: number }): string => `  - ${label} (${c.path}:${c.start}${c.end > c.start ? `-${c.end}` : ""}): \`${oneLine(text).slice(0, 160)}\``;
   return [
     `**Example: ${oneLine(e.label)}**`,
     `- Request: ${oneLine(e.request)}`,
     ...(e.beforeResult !== "" ? [`- Before: ${oneLine(e.beforeResult)}`] : []),
     `- ${e.kind === "fix" ? "Now" : "Result"}: ${oneLine(e.result)}`,
-    "- Evidence in the code:",
-    quote("input", e.input, e.cite),
-    ...(e.before !== "" ? [quote("before", e.before, e.beforeCite)] : []),
-    quote("after", e.after, e.cite),
     "",
   ];
+}
+
+/** The code the example was taken from, for the appendix: the request and the results as the cited lines have them. */
+export function evidenceLines(e: Example): string[] {
+  if (e.kind === "none") return [];
+  const quote = (label: string, text: string, c: { path: string; start: number; end: number }): string[] => [`- ${label} (${c.path}:${c.start}${c.end > c.start ? `-${c.end}` : ""}):`, "", ...text.split("\n").map((l) => `      ${l}`), ""];
+  return ["## The example in the code", ...quote("input", e.input, e.cite), ...(e.before !== "" ? quote("before", e.before, e.beforeCite) : []), ...quote("after", e.after, e.cite)];
 }
 
 /** The files to read first, each with its line. */

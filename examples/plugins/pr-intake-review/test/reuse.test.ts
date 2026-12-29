@@ -175,7 +175,7 @@ const site = (start: number, end = start) => ({ path: STREAM, start, end, quote:
 describe("the existing-feature answer's equivalents (design §5.4)", () => {
   it("are part of the answerer's contract, and the checker judges each reuse claim", () => {
     expect(ANSWERS_SCHEMA.properties.answers.items.required).toContain("equivalents");
-    expect(validateResultShape({ answers: [answer([pause([site(4)])])] }, ANSWERS_SCHEMA as unknown as Record<string, unknown>)).toEqual([]);
+    expect(validateResultShape({ answers: [{ short: "The project has this already, and the change uses it.", stated: { source: "none", quote: "" }, ...answer([pause([site(4)])]) }] }, ANSWERS_SCHEMA as unknown as Record<string, unknown>)).toEqual([]);
   });
 
   it("accept a reuse claim whose site is an added head line of the diff that names the equivalent", () => {

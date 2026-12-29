@@ -12,15 +12,15 @@
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
 import type { Analysis } from "./kit/analysis.js";
-import { citationLinks, composeParts, fitParts, proposalText, type GithubPin, type ItemParts, type ProposalLike } from "./kit/answertext.js";
+import { citationLinks, composeParts, fitParts, outputExcerpt, proposalText, type GithubPin, type ItemParts, type ProposalLike } from "./kit/answertext.js";
 import { pinnedBase } from "./kit/commands.js";
-import { clip } from "./kit/escape.js";
 import { recordedNecessityJson, recordedQa, recordedRecord, recordedReport, type Written } from "./kit/parts.js";
 import { parsePatch, sideLines } from "./kit/patch.js";
 import type { PullRequest } from "./kit/request.js";
 import type { PullFile } from "./kit/snapshot.js";
 import { coarsestChanges, highLevelId, type ViewItem } from "./kit/reportview.js";
 import type { Cite } from "./kit/report.js";
+import { shortOf } from "./answerwords.js";
 import { effectiveConclusion, brokenNote, parseNecessityRecord, supportedFindingTexts, NECESSITY_ID } from "./necessity.js";
 import { registryFromEvidence, type PriorItem } from "./prior.js";
 import { BUG_TYPE, DECISION_TYPE, DESIGN_TYPE, FEATURE_TYPE, TEST_GAP_TYPE } from "./questions.js";
@@ -30,6 +30,12 @@ export const ROUND1_RECORD_ID = "round1";
 export const ROUND1_DIR = "round1";
 
 export type Round1Kind = "necessity" | "needs-author" | "partial" | "existing" | "not-reproduced" | "by-design" | "test-gap" | "design-mismatch";
+
+/** What N1's item asks: for a reason, or, when the pull request, its title, a commit or the linked issue already gives one, what the judgment misses. An author is never asked for what is already written. */
+export const NECESSITY_ASK = {
+  reason: "Please say why this change is needed, or what in the system's design it follows.",
+  stated: "Please say what this judgment misses: a case where the problem does happen, or what in the system's design the change follows.",
+} as const;
 
 /** What each kind of item says to the author, the first words of its comment. */
 export const ROUND1_LABEL: Record<Round1Kind, string> = {
@@ -61,7 +67,7 @@ export interface Round1Issue {
   anchored: boolean;
   /** The ids of other questions this item stands for, because they cite the same equivalent outside the change. */
   covers?: string[];
-  /** What each of those questions answered: its subject, its own outside equivalents and a line of its answer. */
+  /** What each of those questions answered: its subject, its own outside equivalents and its short answer. */
   covered?: Round1Covered[];
 }
 
@@ -171,7 +177,7 @@ interface QaQuestion {
   item: string;
   stable: string;
   text: string;
-  answer?: { finding?: { outcome: string; case: string; command: string; observed: string; statement: string }; answer: string; status: string; none_found: boolean; reusable?: boolean; equivalents?: QaEquivalent[]; reuseChecks: Map<number, string>; citations: Array<{ path: string; start: number; end: number; tree: string }>; inventory: Array<{ name: string; version: string }>; proposal?: ProposalLike };
+  answer?: { finding?: { outcome: string; case: string; command: string; observed: string; statement: string }; answer: string; short?: string; status: string; none_found: boolean; reusable?: boolean; equivalents?: QaEquivalent[]; reuseChecks: Map<number, string>; citations: Array<{ path: string; start: number; end: number; tree: string }>; inventory: Array<{ name: string; version: string }>; proposal?: ProposalLike };
 }
 
 /** An equivalent an existing-feature answer names, as `qa.json` records it (design §5.4); absent in an answer recorded before 0.1.9. */
@@ -211,7 +217,7 @@ function qaOf(json: string): { questions: QaQuestion[] } | undefined {
       stable: str(q.stable),
       text: str(q.text),
       ...(a !== undefined && typeof a.status === "string"
-        ? { answer: { ...(isObj(a.finding) ? { finding: { outcome: str(a.finding.outcome), case: str(a.finding.case), command: str(a.finding.command), observed: str(a.finding.observed), statement: str(a.finding.statement) } } : {}), answer: str(a.answer), status: a.status, none_found: a.none_found === true, ...(typeof a.reusable === "boolean" ? { reusable: a.reusable } : {}), ...(equivalentsOf(a.equivalents) !== undefined ? { equivalents: equivalentsOf(a.equivalents)! } : {}), reuseChecks: reuseChecksOf(a.check), citations: (Array.isArray(a.citations) ? a.citations.filter(isObj) : []).map((c) => ({ path: str(c.path), start: Number(c.start) || 0, end: Number(c.end) || 0, tree: str(c.tree) })), inventory: (Array.isArray(a.inventory) ? a.inventory.filter(isObj) : []).map((d) => ({ name: str(d.name), version: str(d.version) })), ...(isObj(a.proposal) ? { proposal: a.proposal as ProposalLike } : {}) } }
+        ? { answer: { ...(isObj(a.finding) ? { finding: { outcome: str(a.finding.outcome), case: str(a.finding.case), command: str(a.finding.command), observed: str(a.finding.observed), statement: str(a.finding.statement) } } : {}), answer: str(a.answer), ...(typeof a.short === "string" ? { short: a.short } : {}), status: a.status, none_found: a.none_found === true, ...(typeof a.reusable === "boolean" ? { reusable: a.reusable } : {}), ...(equivalentsOf(a.equivalents) !== undefined ? { equivalents: equivalentsOf(a.equivalents)! } : {}), reuseChecks: reuseChecksOf(a.check), citations: (Array.isArray(a.citations) ? a.citations.filter(isObj) : []).map((c) => ({ path: str(c.path), start: Number(c.start) || 0, end: Number(c.end) || 0, tree: str(c.tree) })), inventory: (Array.isArray(a.inventory) ? a.inventory.filter(isObj) : []).map((d) => ({ name: str(d.name), version: str(d.version) })), ...(isObj(a.proposal) ? { proposal: a.proposal as ProposalLike } : {}) } }
         : {}),
     };
   });
@@ -221,10 +227,10 @@ function qaOf(json: string): { questions: QaQuestion[] } | undefined {
 /** What a bug question's finding adds to its item: the reproduction's command and output, or the quoted decision. */
 function findingText(type: string, f: { outcome: string; command: string; observed: string; statement: string } | undefined): string {
   if (f === undefined) return "";
-  if (type === BUG_TYPE) return f.outcome === "not-run" ? ` The reproduction was not run: ${clip(oneLine(f.observed), 300)}` : ` Reproduction on the base (${f.outcome}), \`${clip(oneLine(f.command), 160)}\`: ${clip(oneLine(f.observed), 400)}`;
-  if (type === DECISION_TYPE && f.statement !== "") return ` ${f.outcome === "not-a-decision" ? "Searched" : "Stated"}: ${clip(oneLine(f.statement), 400)}`;
-  if (type === TEST_GAP_TYPE) return `${f.statement !== "" ? ` Why the existing tests missed it: ${clip(oneLine(f.statement), 400)}` : ""}${f.observed !== "" ? ` This pull request's test: ${clip(oneLine(f.observed), 300)}` : ""}`;
-  if (type === DESIGN_TYPE) return `${f.observed !== "" ? ` What does not match the design: ${clip(oneLine(f.observed), 500)}` : ""}${f.statement !== "" ? ` The comparison: ${clip(oneLine(f.statement), 500)}` : ""}`;
+  if (type === BUG_TYPE) return f.outcome === "not-run" ? ` The reproduction was not run: ${oneLine(f.observed)}` : ` Reproduction on the base (${f.outcome}), \`${oneLine(f.command)}\`: ${oneLine(outputExcerpt(f.observed, 400))}`;
+  if (type === DECISION_TYPE && f.statement !== "") return ` ${f.outcome === "not-a-decision" ? "Searched" : "Stated"}: ${oneLine(f.statement)}`;
+  if (type === TEST_GAP_TYPE) return `${f.statement !== "" ? ` Why the existing tests missed it: ${oneLine(f.statement)}` : ""}${f.observed !== "" ? ` This pull request's test: ${oneLine(f.observed)}` : ""}`;
+  if (type === DESIGN_TYPE) return `${f.observed !== "" ? ` What does not match the design: ${oneLine(f.observed)}` : ""}${f.statement !== "" ? ` The comparison: ${oneLine(f.statement)}` : ""}`;
   return "";
 }
 
@@ -310,11 +316,8 @@ function coveredBody(hostBody: string, covered: ReadonlyArray<{ covered: Round1C
     if (head(list.length, lead).length + shortened.join("\n\n").length <= BODY_ROOM) return { body: head(list.length, lead) + shortened.join("\n\n"), covered: list };
   }
   const compactLead = " (each answer is in the report's Q&A)";
-  const compact = (c: Round1Covered, sym: number): string => `- ${clip(c.symbol, sym)} (${c.id}): ${equivText(c, 1)}`;
-  for (const sym of [60, 24]) {
-    const lines = list.map((c) => compact(c, sym));
-    if (head(list.length, compactLead).length + lines.join("\n").length <= BODY_ROOM) return { body: head(list.length, compactLead).replace(/:\n\n$/, ":\n") + lines.join("\n"), covered: list };
-  }
+  const lines = list.map((c) => `- ${c.symbol} (${c.id}): ${equivText(c, 1)}`);
+  if (head(list.length, compactLead).length + lines.join("\n").length <= BODY_ROOM) return { body: head(list.length, compactLead).replace(/:\n\n$/, ":\n") + lines.join("\n"), covered: list };
   const kept: Round1Covered[] = [];
   const ids = (l: readonly Round1Covered[]): string => `${hostBody}\n\nThe same item also applies to: ${l.map((c) => c.id).join(", ")}.`;
   for (const c of list) {
@@ -354,7 +357,7 @@ function mergeSharedEquivalents(issues: Round1Issue[], outsideOf: ReadonlyMap<st
     if (host === undefined || rest.length === 0) continue;
     const all = rest.map((x): { issue: Round1Issue; covered: Round1Covered; parts: ItemParts } => {
       const q = qa.questions.find((z) => z.id === x.id);
-      return { issue: x, covered: { id: x.id, symbol: nameOf(x), equivalents: (outsideOf.get(x.id) ?? []).slice(0, 3), excerpt: oneLine(q?.answer?.answer ?? "") }, parts: x.parts ?? { id: x.id, head: x.body, label: "Answer", answer: "", cites: [], proposal: "" } };
+      return { issue: x, covered: { id: x.id, symbol: nameOf(x), equivalents: (outsideOf.get(x.id) ?? []).slice(0, 3), excerpt: q?.answer !== undefined ? shortOf(q.answer) : "" }, parts: x.parts ?? { id: x.id, head: x.body, label: "Answer", answer: "", cites: [], proposal: "" } };
     });
     const fit = coveredBody(host.body, all);
     const tail = fit.body.slice(host.body.length).trim();
@@ -422,8 +425,8 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
       kinds: ["necessity"],
       status: record?.final.status ?? "needs author",
       body: scrub(invalid !== undefined
-        ? [`**Invalid: the maintainer judged this pull request invalid.** ${clip(oneLine(invalid.reason), 700)}`, ...(record !== undefined ? supportedFindingTexts(record.final).map((t) => `- ${clip(oneLine(t), 900)}`) : [])].join("\n\n")
-        : [`**Necessity: ${conclusion}.** ${clip(oneLine(n?.rationale ?? "N1 has no recorded answer."), 700)}`, ...(note !== "" ? [note] : []), `Please say why this change is needed, or what in the system's design it follows.`].join("\n\n")),
+        ? [`**Invalid: the maintainer judged this pull request invalid.** ${oneLine(invalid.reason)}`, ...(record !== undefined ? supportedFindingTexts(record.final).map((t) => `- ${oneLine(t)}`) : [])].join("\n\n")
+        : [`**Necessity: ${conclusion}.** ${oneLine(n?.rationale ?? "N1 has no recorded answer.")}`, ...(note !== "" ? [note] : []), (n?.problem.quotes ?? []).length > 0 ? NECESSITY_ASK.stated : NECESSITY_ASK.reason].join("\n\n")),
       ...(changed !== undefined ? place(changed.path, changed.start) : { anchored: false }),
     });
   }

@@ -4,42 +4,42 @@
 import { describe, expect, it } from "vitest";
 import { diagramInputFor, MIN_MACHINE_TRANSITIONS } from "../src/diagramplan.js";
 import type { DiagramInput } from "../src/kit/diagrams.js";
-import { cutText, joinSentences, repairReporterOutput, splitSentences } from "../src/kit/repair.js";
-import { MAX_ITEM_CHARS, type ReporterOutput } from "../src/kit/report.js";
+import { joinSentences, repairReporterOutput } from "../src/kit/repair.js";
+import { splitSentences, wholeSentences } from "../src/kit/sentences.js";
+import type { ReporterOutput } from "../src/kit/report.js";
 import { BANYANDB, jobsOf, simulate } from "./support.js";
 
 const file = { path: "a/b.go", previousPath: null, parsed: { lines: [{ text: "func filterColumn() {}" }] } };
 const ctx = { files: [file] } as never;
 const out = (over: Record<string, unknown>): ReporterOutput =>
-  ({ purpose: { text: "", source: "inferred", quote: "" }, overview: "One. Two.", sections: [], notes: [], whatsNew: [], features: [], check: { surfaces: [], behavior: [], compatibility: [], risks: [], tests: [] }, areas: [], ...over }) as unknown as ReporterOutput;
+  ({ purpose: { text: "" }, overview: "One. Two.", sections: [], notes: [], whatsNew: [], features: [], check: { surfaces: [], behavior: [], compatibility: [], risks: [], tests: [] }, areas: [], ...over }) as unknown as ReporterOutput;
 
 describe("what code repairs in a reporter's result, so no model call is spent on it", () => {
   it("sentences end at a space and a capital, never inside a file name", () => {
     expect(splitSentences("It edits mcp/src/query/validation.ts and then stops. The next one runs.")).toEqual(["It edits mcp/src/query/validation.ts and then stops.", "The next one runs."]);
     expect(joinSentences("Before, it rejected the marker. Now a scanner skips quotes.")).toBe("Before, it rejected the marker; now a scanner skips quotes.");
     expect(joinSentences("Before this. BydbQL now scans.")).toBe("Before this; BydbQL now scans.");
-    expect(cutText("A short sentence that is more than half the bound. A second sentence that crosses it.", 60)).toBe("A short sentence that is more than half the bound.");
-    expect(cutText("x".repeat(30) + " " + "y".repeat(30), 40).length).toBeLessThanOrEqual(40);
+    // What does not fit goes in whole sentences, or not at all: nothing is cut inside one.
+    expect(wholeSentences("A short sentence that is more than half the bound. A second sentence that crosses it.", (t) => t.length <= 60)).toBe("A short sentence that is more than half the bound.");
+    expect(wholeSentences("One sentence that is longer than the bound.", (t) => t.length <= 20)).toBeUndefined();
   });
 
-  it("an overview of seven sentences keeps four; a change's two sentences become one; a symbol hint the patch lacks is cleared", () => {
-    const seven = Array.from({ length: 7 }, (_, i) => `Sentence number ${i + 1} says something.`).join(" ");
+  it("a change's two sentences become one; a symbol hint the patch lacks is cleared", () => {
     const w = { text: "t", cites: [{ path: "a/b.go", side: "head", start: 1, end: 1, symbol: "compileOrder" }, { path: "a/b.go", side: "head", start: 1, end: 1, symbol: "filterColumn" }], title: "T", overview: "Before it failed. Now it works.", coreFiles: ["a/b.go"], feature: "" };
-    const r = repairReporterOutput(out({ overview: seven, whatsNew: [w] }), ctx);
-    expect(splitSentences(r.output.overview)).toHaveLength(4);
+    const r = repairReporterOutput(out({ whatsNew: [w] }), ctx);
     expect(r.output.whatsNew[0]!.overview).toBe("Before it failed; now it works.");
     expect(r.output.whatsNew[0]!.cites.map((c) => c.symbol)).toEqual(["", "filterColumn"]);
-    expect(r.repairs).toHaveLength(3);
+    expect(r.repairs).toHaveLength(2);
   });
 
-  it("an item over its bound is cut, a feature named by two changes is kept by the first, a core file no cite names is left out", () => {
+  it("no text over its length loses a sentence, a feature named by two changes is kept by the first, a core file no cite names is left out", () => {
     const cite = { path: "a/b.go", side: "head", start: 1, end: 1, symbol: "" };
     const w = (feature: string, core: string[]) => ({ text: "t", cites: [cite], title: "T", overview: "One sentence.", coreFiles: core, feature });
     const long = `${"A sentence that fills the line. ".repeat(30)}`;
-    const r = repairReporterOutput(out({ whatsNew: [w("F1", ["a/b.go", "c/d.go"]), w("F1", ["a/b.go"])], sections: [{ id: "features", none: false, items: [{ text: long }] }] }), { files: [file, { path: "c/d.go", previousPath: null, parsed: { lines: [] } }] } as never);
+    const r = repairReporterOutput(out({ purpose: { text: long }, overview: long, whatsNew: [w("F1", ["a/b.go", "c/d.go"]), w("F1", ["a/b.go"])], sections: [{ id: "features", none: false, items: [{ text: long }] }] }), { files: [file, { path: "c/d.go", previousPath: null, parsed: { lines: [] } }] } as never);
     expect(r.output.whatsNew.map((x) => x.feature)).toEqual(["F1", ""]);
     expect(r.output.whatsNew[0]!.coreFiles).toEqual(["a/b.go"]);
-    expect(r.output.sections[0]!.items[0]!.text.length).toBeLessThanOrEqual(MAX_ITEM_CHARS);
+    expect([r.output.purpose.text, r.output.overview, r.output.sections[0]!.items[0]!.text]).toEqual([long, long, long]);
   });
 
   it("a result that needs no repair comes back unchanged, and the input is never mutated", () => {

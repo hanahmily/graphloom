@@ -58,9 +58,12 @@ describe("a finding has one priority, the final one, wherever it is shown or sto
   it("shows it in the HTML report and its appendix", () => {
     const sim = simulate({ scenarioName: "review-layer", request: REHEARSAL_REQUEST, through: "review", maxSteps: 400 });
     const pages = htmlPagesFrom(sim.written!.json, undefined, undefined, draftJson(draft), { noDesign: "No intake review in this run." })!;
-    expect(pages.review).toMatch(/href="review-appendix.html#f-F1" title="P0 maintainability\nF1 confirmed/);
-    expect(pages.review).toMatch(/href="review-appendix.html#f-F2" title="P2 correctness\nF2 unproven/);
-    for (const empty of ["no P3 finding of maintainability", "no P0 finding of correctness", "no P1 finding of maintainability"]) expect(pages.review).toContain(empty);
+    // The grid's rows are the aspects, its columns the priorities: each finding is counted in the one cell of its final priority.
+    const grid = pages.review.slice(pages.review.indexOf('<div class="fgrid">'));
+    const cells = [...grid.matchAll(/<(?:a|span) class="tile \w+ cell(?: empty)?"(?: href="review-appendix.html#f-(F\d)")?><strong>(\d+)<\/strong>/g)].map((m) => m[1] ?? "");
+    expect(cells.filter((x) => x !== "")).toHaveLength(2);
+    const at = (id: string): string => [...grid.slice(0, grid.indexOf(`#f-${id}"`)).matchAll(/<span class="fh">([^<]+)<\/span>/g)].at(-1)![1]!;
+    expect([at("F1"), at("F2")]).toEqual(["maintainability", "correctness"]);
     expect(pages.appendix).toMatch(/<h3>P0 <span class="muted">\(1\)<\/span><\/h3>/);
     expect(pages.appendix).toMatch(/<h3>P2 <span class="muted">\(1\)<\/span><\/h3>/);
     expect(pages.appendix).not.toMatch(/<h3>P[13] /);

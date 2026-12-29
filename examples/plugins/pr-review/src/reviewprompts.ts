@@ -35,6 +35,9 @@ export function howToRead(baseDir?: string): string {
   ].filter((l) => l !== "").join(" ");
 }
 
+/** The pull request's text as a reviewer reads it: the author's own, without the linked issue, which is for the report's writer. */
+const reviewersText = (s: Pick<Snapshot, "pull" | "commits">): Pick<Snapshot, "pull" | "commits"> => ({ pull: s.pull, commits: s.commits });
+
 const PRINCIPLES_CHARS = 10_000;
 
 /** The principles as lines that fit the budget: whole while they fit, shortened past it, the rest named by id with where to read them. */
@@ -260,7 +263,7 @@ export function planReviewer(a: ReviewerAssignment): Fitted {
           ]
         : []),
       "",
-      pullText(a.snapshot),
+      pullText(reviewersText(a.snapshot)),
       ...(a.feedback.length > 0 ? ["", "Your previous result for this aspect did not follow the contract or the rules; correct every problem:", ...fb.lines] : []),
     ].join("\n");
     return { text, spills };
@@ -344,7 +347,7 @@ export function planVerifier(a: VerifierAssignment): Fitted {
             ),
           ]),
       "",
-      pullText(a.snapshot),
+      pullText(reviewersText(a.snapshot)),
       ...(a.feedback.length > 0 ? ["", "Your previous result did not follow the contract; correct every problem:", ...fb.lines] : []),
     ].join("\n");
     return { text, spills: [...(inline ? [] : [spill]), ...fb.spills] };

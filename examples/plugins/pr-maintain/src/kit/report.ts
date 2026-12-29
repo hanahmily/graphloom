@@ -14,10 +14,10 @@
 import { validateResultShape } from "@graphloom/sdk";
 import { assembleBriefing, BRIEFING_PROPERTIES, BRIEFING_REQUIRED, briefingProblems, emptyBriefing, type AreaLabel, type Briefing, type FinalBriefing } from "./briefing.js";
 import { CITE_SCHEMA, citeProblem, findFile, type Cite } from "./cites.js";
-import { CONCISE_PROPERTIES, CONCISE_REQUIRED, emptyExample, exampleProblems, newcomerProblems, readFirstProblems, summaryWordProblem, type Example, type ReadFirst, type Term } from "./concise.js";
+import { CONCISE_PROPERTIES, CONCISE_REQUIRED, emptyExample, exampleProblems, readFirstProblems, type Example, type ReadFirst, type Term } from "./concise.js";
 import type { Fact } from "./detectors.js";
 import type { Side } from "./patch.js";
-import { quoteInPinned, type PinnedText } from "./pinned.js";
+import { ADDRESSED_NOTE, withoutCopies, type CopyCheck } from "./overlap.js";
 import { nameCovers, type StateCandidate } from "./statecandidates.js";
 import { fileNames, type PullFile } from "./snapshot.js";
 import type { Section } from "./template.js";
@@ -39,16 +39,13 @@ export const MAX_BEHAVIOR_PER_ITEM = 8;
 /** The longest `initial`, `when`, `effect`, `where`, `decision`, `case`, `before` or `after` text of a lifecycle or behavior entry. */
 export const MAX_PART_CHARS = 240;
 const MAX_NOTES = 10;
-const MAX_NOTE_CHARS = 400;
+export const MAX_NOTE_CHARS = 400;
 
 export type { Cite };
 
-/** Why the change is made: quoted from the pull request's text, or marked as inferred from the diff. */
+/** Why the change is made: the problem, in the report's own words, from the code, its tests and the linked issue. */
 export interface Purpose {
   text: string;
-  source: "stated" | "inferred";
-  /** For `stated`, an excerpt of the title, body or a commit message; empty for `inferred`. */
-  quote: string;
 }
 
 export interface Transition {
@@ -126,7 +123,7 @@ const strict = (required: string[], properties: Record<string, unknown>): Record
 export const CHANGE_REPORT_SCHEMA = strict(["purpose", "overview", ...BRIEFING_REQUIRED, ...CONCISE_REQUIRED, "sections", "notes"], {
   ...BRIEFING_PROPERTIES,
   ...CONCISE_PROPERTIES,
-  purpose: strict(["text", "source", "quote"], { text, source: { type: "string", enum: ["stated", "inferred"] }, quote: text }),
+  purpose: strict(["text"], { text }),
   overview: text,
   sections: {
     type: "array",
@@ -162,8 +159,10 @@ export interface ReportContext {
   sections: readonly Section[];
   files: readonly PullFile[];
   facts: readonly Fact[];
-  /** The pull request's title, body and commit messages, which a stated purpose must quote. */
-  pinned?: readonly PinnedText[];
+  /** The check against the pull request's description, which no text of the report repeats (design §6.14); absent when it is empty. */
+  copies?: CopyCheck;
+  /** The description gives orders to automated reviewers: the report says so in a note, without its words. */
+  addressed?: boolean;
   /** State the patches introduce: each must have a lifecycle entry in an item that cites its file. */
   candidates?: readonly StateCandidate[];
   /**
@@ -182,7 +181,7 @@ export interface ReportContext {
   unchecked?: boolean;
   /** The pull request is stacked on another open one (design §6.12): a change may be marked inherited. */
   stacked?: boolean;
-  /** The profile's `report.glossary` (term to meaning): a term the first page uses must be explained, with this meaning when it is here. */
+  /** The profile's `report.glossary` (term to meaning): the project's own words, which the first page explains where it uses them. */
   glossary?: Readonly<Record<string, string>>;
 }
 
@@ -191,14 +190,24 @@ export type ReportLike = Pick<ReporterOutput, "sections" | "notes"> & Partial<Pi
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
+/** The section 0.19 and earlier had for what the description says against what the diff does; a report has none now (design §6.14). */
+const CLAIMS_SECTION = "claims";
+
+/** A result recorded before the report stopped using the description: its purpose had a source and a quote, and it had the claims section. */
+function modern(output: unknown): unknown {
+  if (!isObject(output)) return output;
+  const purpose = isObject(output.purpose) && typeof output.purpose.text === "string" && "source" in output.purpose ? { text: output.purpose.text } : output.purpose;
+  const sections = Array.isArray(output.sections) ? output.sections.filter((s) => !(isObject(s) && s.id === CLAIMS_SECTION)) : output.sections;
+  return { ...output, purpose, sections };
+}
+
 /** The reporter's output as typed data, or what the contract refuses in it. */
-export function parseReporterOutput(output: unknown): { output: ReporterOutput } | { problems: string[] } {
+export function parseReporterOutput(raw: unknown): { output: ReporterOutput } | { problems: string[] } {
+  const output = modern(raw);
   const shape = validateResultShape(output, CHANGE_REPORT_SCHEMA as unknown as Record<string, unknown>);
   if (shape.length > 0) return { problems: shape.slice(0, 20) };
   return { output: output as ReporterOutput };
 }
-
-const SENTENCE_SPLIT = /[.!?]+(?:\s+|$)/;
 
 /** Every deterministic problem with `report` (§6.5), each naming where. Empty when it passes. `final` skips what only the reporter's own result owes: the summary, cite ranges and the state candidates. */
 export function reportProblems(report: ReportLike, ctx: ReportContext, opts: { final?: boolean; summary?: boolean } = {}): string[] {
@@ -206,15 +215,13 @@ export function reportProblems(report: ReportLike, ctx: ReportContext, opts: { f
   const final = opts.final === true;
   const maxItems = ctx.large === true && !final ? MAX_LARGE_REPORTER_ITEMS : MAX_ITEMS_PER_SECTION;
   const maxBytes = MAX_REPORT_BYTES;
-  const maxItemChars = MAX_ITEM_CHARS;
   // `summary: false` skips the summary rules (the final report has none of its own to check).
   if (!final && opts.summary !== false) {
-    summaryProblems(report, ctx, problems);
+    summaryProblems(report, problems);
     // The concise report (design §6.12): the example's quotes against the diff, and the files to read first.
     if (report.example !== undefined) exampleProblems(report.example, ctx.files, problems);
     if (report.readFirst !== undefined) readFirstProblems(report.readFirst, ctx.files, problems);
-    // The first page is for a newcomer (concise.ts): short sentences, the problem first, a worked example, the terms explained.
-    newcomerProblems({ purpose: report.purpose?.text, overview: report.overview, example: report.example, readFirst: report.readFirst, terms: report.terms }, ctx.glossary, problems);
+    // How the first page is told (its words, its lengths, the problem first) is wording.ts's: a reason to ask once, never to stop.
   }
   // The briefing fields (design §6.1): bounds, stage and flow ids, citations.
   if (report.whatsNew !== undefined && report.features !== undefined && report.check !== undefined && report.areas !== undefined) {
@@ -245,7 +252,6 @@ export function reportProblems(report: ReportLike, ctx: ReportContext, opts: { f
     s.items.forEach((item, i) => {
       const at = `${s.id} item ${i + 1}`;
       if (item.text.trim() === "") problems.push(`${at}: the text is empty`);
-      if (item.text.length > maxItemChars) problems.push(`${at}: the text is ${item.text.length} characters, more than ${maxItemChars}`);
       if (item.cites.length === 0) problems.push(`${at}: it cites nothing; every item cites the diff`);
       for (const c of item.cites) citeProblem(c, ctx.files, at, problems, !final);
       for (const c of item.cites) {
@@ -277,54 +283,39 @@ export function reportProblems(report: ReportLike, ctx: ReportContext, opts: { f
       );
     }
   }
-  if (report.notes.length > MAX_NOTES) problems.push(`notes has ${report.notes.length} entries, more than ${MAX_NOTES}`);
-  report.notes.forEach((n, i) => {
-    if (n.length > MAX_NOTE_CHARS) problems.push(`note ${i + 1} is ${n.length} characters, more than ${MAX_NOTE_CHARS}`);
-  });
+  if (report.notes.length > MAX_NOTES + (final && ctx.addressed === true ? 1 : 0)) problems.push(`notes has ${report.notes.length} entries, more than ${MAX_NOTES}`);
   return problems;
 }
 
-const isStated = (p: Purpose): boolean => p.source === "stated";
-
-/** The summary's rules: a stated purpose quotes the pull request's own text; an inferred one quotes nothing. */
-export function summaryProblems(report: Partial<Pick<ReporterOutput, "purpose" | "overview">>, ctx: { pinned?: readonly PinnedText[] | undefined }, problems: string[]): void {
-  const p = report.purpose;
-  if (p === undefined) problems.push("the purpose is missing");
-  else {
-    if (p.text.trim() === "") problems.push("the purpose text is empty");
-    if (p.text.length > MAX_PURPOSE_CHARS) problems.push(`the purpose text is ${p.text.length} characters, more than ${MAX_PURPOSE_CHARS}`);
-    if (isStated(p)) {
-      const sources: PinnedText["source"][] = ["title", "body", "commit"];
-      if (!sources.some((s) => quoteInPinned(p.quote, s, ctx.pinned ?? []))) {
-        problems.push("the purpose says it is stated, but its quote is not in the pull request's title, body or commit messages (copy an excerpt of at least 12 characters exactly, or set the source to \"inferred\" with an empty quote)");
-      }
-    } else if (p.quote.trim() !== "") problems.push("an inferred purpose has no quote: leave quote empty");
-  }
-  const o = report.overview;
-  if (o === undefined || o.trim() === "") problems.push("the overview is missing or empty");
-  else {
-    if (o.length > MAX_OVERVIEW_CHARS) problems.push(`the overview is ${o.length} characters, more than ${MAX_OVERVIEW_CHARS}`);
-    const sentences = o.split(SENTENCE_SPLIT).filter((x) => x.trim() !== "").length;
-    if (sentences > 6) problems.push(`the overview has ${sentences} sentences; two to four describe the mechanism of the whole change`);
-  }
-  const words = summaryWordProblem(p?.text, o);
-  if (words !== undefined) problems.push(words);
+/** Every text of a report beyond the summary, the example and the files to read, joined: where the terms of the appendix are used. */
+export function restOf(r: ReportLike): string {
+  const check = r.check === undefined ? [] : Object.values(r.check).flatMap((l) => l.map((b) => b.text));
+  const items = (r.sections ?? []).flatMap((s) => (s.items ?? []).flatMap((i) => [i.text, ...(i.behavior ?? []).flatMap((b) => [b.case, b.before, b.after]), ...(i.state ?? []).flatMap((e) => [e.name, e.initial, ...(e.transitions ?? []).flatMap((t) => [t.when, t.effect]), ...(e.reads ?? []).flatMap((x) => [x.where, x.decision])])]));
+  return [...(r.whatsNew ?? []).flatMap((w) => [w.title, w.overview, w.text]), ...(r.features ?? []).flatMap((f) => [f.name, f.summary, ...f.stages.map((x) => x.label), ...f.flows.map((x) => x.label)]), ...check, ...items].join("\n");
 }
 
-const bounded = (value: string, max: number, at: string, what: string, problems: string[]): void => {
+/** The summary's rules: a purpose and an overview, neither empty; their lengths and words are `wording.ts`'s. */
+export function summaryProblems(report: Partial<Pick<ReporterOutput, "purpose" | "overview">>, problems: string[]): void {
+  if (report.purpose === undefined) problems.push("the purpose is missing");
+  else if (report.purpose.text.trim() === "") problems.push("the purpose text is empty");
+  const o = report.overview;
+  if (o === undefined || o.trim() === "") problems.push("the overview is missing or empty");
+}
+
+const needed = (value: string, at: string, what: string, problems: string[]): void => {
   if (value.trim() === "") problems.push(`${at}: ${what} is empty`);
-  else if (value.length > max) problems.push(`${at}: ${what} is ${value.length} characters, more than ${max}`);
 };
 
-/** Lifecycle and before/after rules for one item: bounds, and every lifecycle citation inside the diff. */
+/** Lifecycle and before/after rules for one item: counts, no empty text, and every lifecycle citation inside the diff. */
 export function partProblems(item: ReportItem, files: readonly PullFile[], at: string, problems: string[]): void {
   if (item.state.length > MAX_STATE_PER_ITEM) problems.push(`${at}: ${item.state.length} state entries, more than ${MAX_STATE_PER_ITEM}`);
   const names = new Set<string>();
   item.state.forEach((e, si) => {
     const here = `${at} state ${si + 1}`;
-    bounded(e.name, 120, here, "the name", problems);
-    bounded(e.scope, 80, here, "the scope", problems);
-    bounded(e.initial, MAX_PART_CHARS, here, "the initial value", problems);
+    needed(e.name, here, "the name", problems);
+    if (e.name.length > 120) problems.push(`${here}: the name is ${e.name.length} characters, more than 120`);
+    needed(e.scope, here, "the scope", problems);
+    needed(e.initial, here, "the initial value", problems);
     if (names.has(e.name)) problems.push(`${here}: ${JSON.stringify(e.name)} appears twice in this item`);
     names.add(e.name);
     if (e.transitions.length + e.reads.length === 0) problems.push(`${here}: no transitions and no reads; say when it changes and where it is read`);
@@ -332,23 +323,23 @@ export function partProblems(item: ReportItem, files: readonly PullFile[], at: s
     if (e.reads.length > MAX_STEPS_PER_ENTRY) problems.push(`${here}: ${e.reads.length} reads, more than ${MAX_STEPS_PER_ENTRY}`);
     e.transitions.forEach((t, i) => {
       const where = `${here} transition ${i + 1}`;
-      bounded(t.when, MAX_PART_CHARS, where, "when", problems);
-      bounded(t.effect, MAX_PART_CHARS, where, "effect", problems);
+      needed(t.when, where, "when", problems);
+      needed(t.effect, where, "effect", problems);
       citeProblem(t.cite, files, where, problems, true);
     });
     e.reads.forEach((r, i) => {
       const where = `${here} read ${i + 1}`;
-      bounded(r.where, MAX_PART_CHARS, where, "where", problems);
-      bounded(r.decision, MAX_PART_CHARS, where, "decision", problems);
+      needed(r.where, where, "where", problems);
+      needed(r.decision, where, "decision", problems);
       citeProblem(r.cite, files, where, problems, true);
     });
   });
   if (item.behavior.length > MAX_BEHAVIOR_PER_ITEM) problems.push(`${at}: ${item.behavior.length} behavior rows, more than ${MAX_BEHAVIOR_PER_ITEM}`);
   item.behavior.forEach((b, i) => {
     const where = `${at} behavior ${i + 1}`;
-    bounded(b.case, MAX_PART_CHARS, where, "the case", problems);
-    bounded(b.before, MAX_PART_CHARS, where, "before", problems);
-    bounded(b.after, MAX_PART_CHARS, where, "after", problems);
+    needed(b.case, where, "the case", problems);
+    needed(b.before, where, "before", problems);
+    needed(b.after, where, "after", problems);
   });
 }
 
@@ -427,6 +418,12 @@ export const transitionId = (item: string, entry: number, n: number): string => 
 export const readId = (item: string, entry: number, n: number): string => `${stateId(item, entry)}.r${n + 1}`;
 export const behaviorId = (item: string, row: number): string => `${item}.b${row + 1}`;
 
+/** Why a summary text is missing when the claim check did not remove it. */
+export const REPEATED = "it only repeated the pull request's description";
+
+/** The fields of an assembled report that hold code, a place or an id. */
+const PLACES: ReadonlySet<string> = new Set(["path", "side", "symbol", "id", "kind", "item", "section", "facts", "auto", "cites", "cite"]);
+
 /**
  * The report as it stands once `removed` (claim-check id to reason) is dropped:
  * an item the check could not support leaves; a state entry (with any weak
@@ -463,8 +460,10 @@ export function assembleReport(report: Pick<ReporterOutput, "sections" | "notes"
     });
     bySection.get(section)!.push({ id, ...item, state, behavior });
   }
-  const purposeReason = removed.get("purpose");
-  const overviewReason = removed.get("overview");
+  // A summary text that is empty here was dropped whole: every sentence of it repeated the description (wording.ts).
+  const dropped = (id: string, text: string | undefined): string | undefined => removed.get(id) ?? (text !== undefined && text.trim() === "" ? REPEATED : undefined);
+  const purposeReason = dropped("purpose", report.purpose?.text);
+  const overviewReason = dropped("overview", report.overview);
   if (purposeReason !== undefined) parts.push({ id: "purpose", kind: "purpose", item: "", label: report.purpose?.text ?? "", reason: purposeReason });
   if (overviewReason !== undefined) parts.push({ id: "overview", kind: "overview", item: "", label: report.overview ?? "", reason: overviewReason });
   const brief = assembleBriefing({ ...emptyBriefing(), ...(report.whatsNew !== undefined ? { whatsNew: report.whatsNew } : {}), ...(report.features !== undefined ? { features: report.features } : {}), ...(report.check !== undefined ? { check: report.check } : {}), ...(report.areas !== undefined ? { areas: report.areas } : {}) }, removed);
@@ -491,11 +490,14 @@ export function assembleReport(report: Pick<ReporterOutput, "sections" | "notes"
     const size = Math.ceil(autos.length / Math.max(1, room));
     for (let i = 0; i < autos.length; i += size) {
       const chunk = autos.slice(i, i + size);
-      const joined = `${label === "" ? "" : `${label}: `}${chunk.map((a) => a.text).join("; ")}`;
+      // Whole entries, as many as the bound holds; the rest are counted (each is still cited by this item).
+      const join = (n: number): string => `${label === "" ? "" : `${label}: `}${chunk.slice(0, n).map((a) => a.text).join("; ")}${n < chunk.length ? `; and ${chunk.length - n} more, cited here` : ""}`;
+      let shown = chunk.length;
+      while (shown > 1 && join(shown).length > maxChars) shown -= 1;
       next += 1;
       target.push({
         id: `R${next}`,
-        text: joined.length <= maxChars ? joined : `${joined.slice(0, maxChars - 1)}…`,
+        text: join(shown),
         cites: chunk.flatMap((a) => a.cites),
         facts: chunk.flatMap((a) => a.facts),
         state: [],
@@ -544,9 +546,10 @@ export function assembleReport(report: Pick<ReporterOutput, "sections" | "notes"
   return {
     summary: { purpose: purposeReason === undefined ? (report.purpose ?? null) : null, overview: overviewReason === undefined ? (report.overview ?? null) : null, example: report.example ?? emptyExample(), terms: report.terms ?? [] },
     sections: ctx.sections.map((s) => ({ id: s.id, title: s.title, none: bySection.get(s.id)!.length === 0, items: bySection.get(s.id)! })),
-    notes: report.notes,
-    removed: gone,
-    removedParts: parts,
+    notes: [...report.notes, ...(ctx.addressed === true && !report.notes.includes(ADDRESSED_NOTE) ? [ADDRESSED_NOTE] : [])],
+    // The claim check's own words are held to the same rule as the reporter's.
+    removed: ctx.copies === undefined ? gone : withoutCopies(gone, ctx.copies, PLACES, REPEATED),
+    removedParts: ctx.copies === undefined ? parts : withoutCopies(parts, ctx.copies, PLACES, REPEATED),
     briefing: brief.briefing,
     readFirst: report.readFirst ?? [],
   };
@@ -620,19 +623,19 @@ export function describeChecks(checks: ReportHeader["checks"]): string {
 
 const oneLine = (s: string): string => s.replace(/\s*\n\s*/g, " ").trim();
 const cell = (s: string): string => oneLine(s).replace(/\|/g, "\\|");
-const short = (s: string, n: number): string => (oneLine(s).length <= n ? oneLine(s) : `${oneLine(s).slice(0, n - 1)}…`);
+const why = (id: string, removedParts: readonly RemovedPart[]): string => {
+  const reason = oneLine(removedParts.find((x) => x.id === id)?.reason ?? "");
+  return reason === REPEATED ? reason : `the claim check could not support it${reason === "" ? "" : ` (${reason})`}`;
+};
 
-/** The purpose as the briefing states it: quoted when the pull request states it, marked inferred otherwise. */
-export function purposeLine(summary: FinalSummary, removedParts: readonly RemovedPart[]): string {
-  const why = short(removedParts.find((x) => x.id === "purpose")?.reason ?? "", 120);
-  const p = summary.purpose;
-  return p === null ? `**Purpose:** not given: the claim check could not support it (${why}).` : p.source === "stated" ? `**Purpose** (stated: "${oneLine(p.quote)}"): ${oneLine(p.text)}` : `**Purpose** (inferred from the diff; the pull request does not state it): ${oneLine(p.text)}`;
+/** The problem the change solves, as the briefing states it. */
+export function purposeLine(summary: Pick<FinalSummary, "purpose">, removedParts: readonly RemovedPart[]): string {
+  return summary.purpose === null ? `**The problem:** not given: ${why("purpose", removedParts)}.` : `**The problem:** ${oneLine(summary.purpose.text)}`;
 }
 
-/** The summary of the appendix: the overview of the mechanism (the purpose is in the briefing). */
-function summaryLines(summary: FinalSummary, removedParts: readonly RemovedPart[]): string[] {
-  const why = (id: string): string => short(removedParts.find((p) => p.id === id)?.reason ?? "", 120);
-  return ["## Summary", summary.overview === null ? `**Overview:** not given: the claim check could not support it (${why("overview")}).` : `**Overview:** ${oneLine(summary.overview)}`, ""];
+/** What the change does, as the briefing states it. */
+export function overviewLine(summary: Pick<FinalSummary, "overview">, removedParts: readonly RemovedPart[]): string {
+  return summary.overview === null ? `**What the change does:** not given: ${why("overview", removedParts)}.` : `**What the change does:** ${oneLine(summary.overview)}`;
 }
 
 /** An item's lifecycle block, behavior table and removed-part notes, indented under its line. */
@@ -647,7 +650,7 @@ function itemDetail(i: FinalItem, files: readonly PullFile[], removedParts: read
     out.push("  - Behavior:", "", "    | Case | Before | After |", "    |---|---|---|", ...i.behavior.map((b) => `    | ${cell(b.case)} | ${cell(b.before)} | ${cell(b.after)} |`), "");
   }
   for (const p of removedParts.filter((x) => x.item === i.id)) {
-    out.push(`  - Removed by the claim check: ${p.kind === "state" ? `the lifecycle of \`${p.label}\`` : `the before/after row "${short(p.label, 60)}"`} (${short(p.reason, 140)}).`);
+    out.push(`  - Removed by the claim check: ${p.kind === "state" ? `the lifecycle of \`${p.label}\`` : `the before/after row "${oneLine(p.label)}"`} (${oneLine(p.reason)}).`);
   }
   return out;
 }
@@ -662,7 +665,6 @@ export function renderReport(final: FinalReport, header: ReportHeader): string {
     "# Report",
     `${header.files.length} files, +${added} −${deleted}. Commits: ${header.commits}. GitHub checks at head: ${describeChecks(header.checks)}.`,
     "",
-    ...summaryLines(final.summary, final.removedParts),
   ];
   for (const s of final.sections) {
     if (s.id === "measurements") continue;
@@ -677,7 +679,7 @@ export function renderReport(final: FinalReport, header: ReportHeader): string {
   }
   const dropped = final.removedParts.filter((x) => x.kind !== "state" && x.kind !== "behavior" && x.kind !== "purpose" && x.kind !== "overview");
   if (dropped.length > 0) {
-    lines.push("## Removed by the claim check", ...dropped.map((p) => `- ${REMOVED_NOUN[p.kind]} \`${p.id}\` ${short(p.label, 80)}: ${short(p.reason, 160)}`), "");
+    lines.push("## Removed by the claim check", ...dropped.map((p) => `- ${REMOVED_NOUN[p.kind]} \`${p.id}\` ${oneLine(p.label)}: ${oneLine(p.reason)}`), "");
   }
   lines.push(`Notes: ${final.notes.length === 0 ? "none" : final.notes.map(oneLine).join(" | ")}`, "");
   return lines.join("\n");
