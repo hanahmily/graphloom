@@ -109,6 +109,8 @@ Version 0.43.0, 2026-12-28, can [open the pull request itself](#opening-the-pull
 
 Version 0.43.1, 2026-12-29, fixes the loop's wide round: with `loop.maxAwaitingReview` and a listing of several pages it asked the review-backlog read again under the id `pulls`, which the loop evaluator blocks (`duplicate read id "pulls" in this tick`); the second ask is now `pulls-again`.
 
+Version 0.43.2, 2026-12-29, carries the review kit change of pr-intake-review 0.19.0 (the profile's `stageLabels` accepts `invalid`); issue-fix's behavior is unchanged.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose

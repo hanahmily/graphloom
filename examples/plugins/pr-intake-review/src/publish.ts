@@ -32,6 +32,7 @@ import { reportLine, reportStatus } from "./kit/reportpages.js";
 import type { PullRequest } from "./kit/request.js";
 import { registryFromEvidence, type PriorItem, type PriorRegistry } from "./prior.js";
 import { recordedNecessityJson, recordedQa, recordedReport } from "./kit/parts.js";
+import { parseNecessityRecord, supportedFindingTexts } from "./necessity.js";
 import { htmlInputFrom } from "./html.js";
 import { checkCounts } from "./visual.js";
 import { reviewSummaryLines } from "./summary.js";
@@ -42,6 +43,11 @@ export { commentIds, intakeReviewMarker, findingMarker, markedBody, MAX_INLINE_C
 export const PUBLISH_SCHEMA = "pr-intake-review-publish-v1";
 /** The first line of a clean round 1's note (§3.7). */
 export const PASSED_LINE = "Intake review: no open items";
+/**
+ * The first line of the review of a pull request the maintainer judged invalid (the `pr-validity` decision, design §9): the
+ * verdict and the reason, then what N1 found with its evidence, and the report link. The run closes the pull request after it.
+ */
+export const INVALID_LINE = "Intake review: invalid";
 /** The third line of a post: which review this is, and who reviews the rest. */
 export const ROUND_LINE = "This is the intake review (round 1: is the change necessary, what each feature is for, does the codebase already have it). The PR review (`pr-review`) reviews the details: correctness, maintainability, security, tests and complexity.";
 /** The note's third line. */
@@ -103,8 +109,17 @@ export interface ClosedLine {
   link?: string;
 }
 
+/** The maintainer's judgment that the pull request is invalid, with the findings it answers (`supportedFindingTexts`). */
+export interface InvalidJudgment {
+  reason: string;
+  operator: string;
+  findings: readonly string[];
+}
+
 export interface ReviewPlan {
   verdict: "passed" | "changes-requested";
+  /** The review gives the maintainer's judgment that the pull request is invalid, and the run closes it after the post. */
+  invalid?: true;
   /** The open round-1 items: the ones posted now and the earlier ones still open. */
   open: number;
   /** Whether a review is posted: open items, or a clean round 1 with the profile's note. */
@@ -164,6 +179,8 @@ export function planReview(i: {
   summary?: readonly string[] | undefined;
   /** The published report page, when the review links it (design-pr-review-graph.md §6.11.1): one line after the verdict section. */
   reportUrl?: string | undefined;
+  /** Set when the maintainer judged the pull request invalid: the review gives that and the evidence instead of the items. */
+  invalid?: InvalidJudgment | undefined;
   maxInputBytes?: number | undefined;
 }): ReviewPlan {
   const priors = [...(i.prior ?? [])];
@@ -190,6 +207,22 @@ export function planReview(i: {
   for (const x of items) if (stillIds.has(x.id)) x.repost = true;
   const open = items.filter((x) => !stillIds.has(x.id)).length + stillOpen.length;
   const verdict = open === 0 ? "passed" : "changes-requested";
+  if (i.invalid !== undefined) {
+    // The maintainer's judgment (design §9): the verdict and reason, N1's supported findings with their citations, and the report link.
+    // The N1 item is recorded in the ledger as an open item, and none is posted as a comment: the review says it whole.
+    const footer = i.comments?.footer !== undefined ? [neutralize(i.comments.footer)] : [];
+    const link = i.reportUrl !== undefined ? [reportLine(i.reportUrl)] : [];
+    const found = i.invalid.findings.map((f) => `- ${neutralize(clip(oneLine(f), 1_200))}`);
+    const sections = [
+      `${INVALID_LINE}\n${intakeReviewMarker(i.head, i.nonce)}\n${ROUND_LINE}`,
+      `The maintainer judged this pull request invalid.\n\nReason: ${neutralize(clip(oneLine(i.invalid.reason), 1_500))}`,
+      ...(found.length > 0 ? [`What the intake review found, checked against the code:\n${found.join("\n")}`] : []),
+      ...link,
+      "The maintainer's judgment closes this pull request.",
+      ...footer,
+    ];
+    return { verdict: "changes-requested", invalid: true, open: Math.max(open, 1), post: true, note: false, body: sections.join("\n\n"), comments: [], items: items.map((x) => ({ ...x, inline: false })), firstLine: INVALID_LINE, priors, listed: [] };
+  }
   // A clean round 1 posts too (since 0.12.0): the review is how the report reaches the pull request. `comments.designPassedNote` is accepted and ignored.
   const note = open === 0;
   const post = true;
@@ -447,6 +480,14 @@ export function summaryOf(evidence: readonly EvidenceRecord[]): string[] {
   return reviewSummaryLines(input, { passed: c.passed, total: input.report.checks.length });
 }
 
+/** The maintainer's `invalid` judgment as recorded in `necessity.json`, with the findings it answers; undefined for any other run. */
+export function invalidJudgment(evidence: readonly EvidenceRecord[]): InvalidJudgment | undefined {
+  const written = recordedNecessityJson(evidence);
+  const record = written.state === "read" ? parseNecessityRecord(written.value) : undefined;
+  const v = record?.decision.validity;
+  return record !== undefined && v?.verdict === "invalid" ? { reason: v.reason, operator: v.operator, findings: supportedFindingTexts(record.final) } : undefined;
+}
+
 /** The review the run posts (or the head it records clean), recomputed from the recorded round 1 and the ledger's earlier items. */
 export function publishPlan(evidence: readonly EvidenceRecord[], analysis: Analysis, pr: PullRequest, comments: CommentsConfig): PublishPlan {
   const reported = comments.reportPages !== undefined ? reportStatus(evidence, pr.head) : undefined;
@@ -459,8 +500,9 @@ export function publishPlan(evidence: readonly EvidenceRecord[], analysis: Analy
   // The one head check, at the last step before the post: the review pins the commit it started on (docs/design-pr-triage-loop.md §6.2).
   const check = headCheck(evidence, pr, analysis.snapshot.files);
   if (check.state !== "settled") return { state: "head", check };
-  const planned = planReview({ pull: pr, head: pr.head, nonce, round1: round1.value, prior, closed: closedLines(registry, pr), comments, summary: summaryOf(evidence), ...(reported?.state === "published" ? { reportUrl: reported.url } : {}) });
-  const final = withHeadOutcome(planned, check.outcome, { marker: (h) => intakeReviewMarker(h, nonce), firstLine: (open) => (open === 0 ? PASSED_LINE : verdictLine(open)), pinnedFiles: analysis.snapshot.files, dropWhenOpen: [NOTE_LINE] });
+  const invalid = invalidJudgment(evidence);
+  const planned = planReview({ pull: pr, head: pr.head, nonce, round1: round1.value, prior, closed: closedLines(registry, pr), comments, summary: summaryOf(evidence), ...(reported?.state === "published" ? { reportUrl: reported.url } : {}), ...(invalid !== undefined ? { invalid } : {}) });
+  const final = withHeadOutcome(planned, check.outcome, { marker: (h) => intakeReviewMarker(h, nonce), firstLine: (open) => (invalid !== undefined ? INVALID_LINE : open === 0 ? PASSED_LINE : verdictLine(open)), pinnedFiles: analysis.snapshot.files, dropWhenOpen: [NOTE_LINE] });
   const { extraOpen, ...moved } = final;
   return { state: "ready", round1: round1.value, outcome: check.outcome, plan: { ...moved, ...(extraOpen > 0 ? { extraOpen } : {}), ...(check.outcome.cover !== pr.head ? { cover: check.outcome.cover } : {}) } };
 }

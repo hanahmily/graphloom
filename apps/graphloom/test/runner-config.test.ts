@@ -45,6 +45,10 @@ describe("operator runner configuration", () => {
     expect(parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "GITHUB_TOKEN", approveTokenEnv: "GRAPHLOOM_GITHUB_APPROVE_TOKEN" } }).github).toEqual({ tokenEnv: "GITHUB_TOKEN", approveTokenEnv: "GRAPHLOOM_GITHUB_APPROVE_TOKEN" });
   });
 
+  it("accepts github.closeTokenEnv: the variable whose token only the close executor gets", () => {
+    expect(parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "GITHUB_TOKEN", closeTokenEnv: "GRAPHLOOM_GITHUB_CLOSE_TOKEN" } }).github).toEqual({ tokenEnv: "GITHUB_TOKEN", closeTokenEnv: "GRAPHLOOM_GITHUB_CLOSE_TOKEN" });
+  });
+
   it("accepts github.reportTokenEnv: the variable whose token only the report executor gets", () => {
     expect(parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "GITHUB_TOKEN", reportTokenEnv: "GRAPHLOOM_GITHUB_REPORT_TOKEN" } }).github).toEqual({ tokenEnv: "GITHUB_TOKEN", reportTokenEnv: "GRAPHLOOM_GITHUB_REPORT_TOKEN" });
   });
@@ -172,6 +176,7 @@ describe("operator runner configuration", () => {
     { harness: "claude-code", allowUnrestricted: true, github: { pushTokenEnv: "not a name" } },
     { harness: "claude-code", allowUnrestricted: true, github: { mergeTokenEnv: "not a name" } },
     { harness: "claude-code", allowUnrestricted: true, github: { approveTokenEnv: "not a name" } },
+    { harness: "claude-code", allowUnrestricted: true, github: { closeTokenEnv: "not a name" } },
     { harness: "claude-code", allowUnrestricted: true, github: { reportTokenEnv: "not a name" } },
     { harness: "claude-code", allowUnrestricted: true, command: { timeoutMs: 0 } },
     { harness: "pi", allowUnrestricted: true, apiKey: "secret" },

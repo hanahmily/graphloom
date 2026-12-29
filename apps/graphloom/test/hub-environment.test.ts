@@ -228,6 +228,23 @@ exec /bin/sh -c "$4"
     expect(r.stderr).toContain("--approve-token, but the runner config names no github.approveTokenEnv");
   });
 
+  it("treats github.closeTokenEnv as a token too: never captured, left out of the token file unless --close-token adds it", async () => {
+    const s = await sandbox();
+    const config = path.join(s.home, ".config", "graphloom", "runner.json");
+    await writeFile(config, JSON.stringify({ harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "GL_TEST_READ_TOKEN", closeTokenEnv: "GRAPHLOOM_CLAUDE_MODEL" } }));
+    let r = await run(["hub", "service", "--capture-env"], s.env);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).not.toContain("GRAPHLOOM_CLAUDE_MODEL");
+    const tokens = path.join(s.home, ".config", "graphloom", "hub-tokens.env");
+    r = await run(["hub", "service", "--token-env-file", tokens], { ...s.env, GL_TEST_READ_TOKEN: "ghp_readTokenFromCallerEnv000000000000" });
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stderr).toContain("token env file: GRAPHLOOM_CLAUDE_MODEL (github.closeTokenEnv) left out; --close-token adds it");
+    await writeFile(config, JSON.stringify({ harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "GL_TEST_READ_TOKEN" } }));
+    r = await run(["hub", "service", "--token-env-file", tokens, "--close-token"], { ...s.env, GL_TEST_READ_TOKEN: "ghp_readTokenFromCallerEnv000000000000" });
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain("--close-token, but the runner config names no github.closeTokenEnv");
+  });
+
   it("reads the token names from the runner config the login profile names, and keeps no GraphLoom setting when a runner config cannot be read", async () => {
     // The caller's default runner config names other tokens; the profile points the service at its own.
     const other = path.join(os.tmpdir(), `gl-hub-runner-${process.pid}-${Date.now()}.json`);

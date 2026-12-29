@@ -51,8 +51,12 @@ graphloom run reviews/skywalking-banyandb-1234-design/task.yaml --on-stop '…'
 4. **Publish** posts the review of this head as one `COMMENT` review: the open
    items, or, when there are none, the verdict and the summary ([§9](#9-publish-and-the-runs-result)).
 
-Nothing in a run waits for a person. The graph declares no approval
-([PR review §11](design-pr-review-graph.md#11-approvals)).
+Nothing in a run waits for a person, with one exception (*decided 2026-12-29,
+0.19.0*, #568): when N1 gives a `rare-edge-case` or `over-strict-scope` finding and the
+answer checker supports it (or, with no answer checker, the finding is cited), the run stops on the declared approval `pr-validity`
+before it asks another question or posts anything, and the maintainer decides
+whether the pull request is valid ([§5.6.2](#562-findings-and-the-maintainers-validity-decision)).
+A run without a supported finding never waits.
 
 **Chaining is outside the graphs.** Nothing in the controller, the SDK or the CLI
 knows that the two graphs are two rounds of one review. A clean run's result
@@ -81,6 +85,7 @@ Answers ────────────────────────
   [code]  groundwork: base export, dependencies, symbols (read-only commands)
   [agent] answerer (claude-code opus) answers N1
   [check] answer-checker re-checks N1             [code] citation verification
+  [code]  N1 has a supported finding -> stop on the approval pr-validity (§5.6.2)
   [code]  record N1 in necessity.json; N1 unnecessary and supported -> stop here
   per batch of at most 15 questions (purpose, existing-feature per change):
     [agent] answerer, one continuing session      [code] citation verification
@@ -94,6 +99,8 @@ Publish ────────────────────────
   [code] with stageLabels.transition: gl:intake-review ->
          gl:code-review (clean) | gl:awaiting-author (open items) |
          gl:needs-maintainer (N1 not necessary), bound to the head
+  [code] verdict invalid -> the same review, then close-pull (close grant),
+         then gl:intake-review -> gl:invalid; outcome invalid-closed (§9)
 ```
 
 Jobs of a run, before 0.4.0 and now (agent jobs on a clean first pass; command
@@ -544,6 +551,68 @@ the controller admits it only from a read-only review job (with an answer checke
 `graphloom session open <run> --stage answers` opens the answerer's session
 (N1's, or the batches' continuing one).
 
+#### 5.6.2 Findings and the maintainer's validity decision
+
+*Decided 2026-12-29 (0.19.0), #568.* Two kinds of pull request are not worth a
+reviewer's time and no rule of the gate can say so: a change that fixes a case the
+project's callers never reach, and a change stricter than the design asks. N1 gains
+two optional findings, each with a claim, an explanation and citations:
+
+| Finding | Needs, or it is dropped |
+|---|---|
+| `rare-edge-case` | The trigger is so rare that real callers do not hit it. At least one citation in the **base** tree for what the callers do, which shows it |
+| `over-strict-scope` | The change restricts more than the project's design asks. A cited design statement (or a principle the answer judges `breaks`) **and** at least one citation of the changed lines |
+
+No citation, no finding: `src/necessity.ts` drops an uncited finding in code and the
+answer records that it did; an uncited finding never stops the run, with or without a
+checker. What stops the run depends on the profile:
+
+- **With an `answer-checker`:** the checker judges each finding separately, `supported`,
+  `partial` or `unsupported`. **Only a `supported` finding stops the run**; a `partial` or
+  `unsupported` one is recorded in `qa.json`, `review.md` and the HTML report and changes
+  nothing.
+- **Without one** (the shipped profile, [§10.1](#101-running-without-the-checkers)): a
+  finding whose citations pass the deterministic checks (quotes located, citations
+  resolved, searches re-run, the kind's required citations present) stops the run, and the
+  question, the report and the posted review say `unchecked (no answer checker ran)` for it.
+  The stop only asks the maintainer; their answer is the independent check, and nothing
+  happens to the pull request without their `invalid`.
+
+**The stop.** The graph declares the approval `pr-validity` (stage Answers, inputs
+`verdict=valid|invalid` and `reason`, both required). In the Answers stage, after N1
+is answered and checked and before `necessity.json` is written, a supported finding
+makes the graph stop with `needs: "decision"`, reason `pr validity needs the
+maintainer`, a blocker that gives the two commands, then each finding with its evidence
+inline and bounded (the trigger condition and its cited quotes, or the design statement
+and the changed lines; at most three quotes of 160 characters per list), so the
+maintainer can judge from `hub inspect` or the inbox without opening a file. Nothing is posted and no remaining question is asked while it waits. The
+stop sits there, and not after the report is complete, because an accepted Answers
+stage cannot be reopened: the maintainer's decision changes what the stage writes.
+The change report (`review.md`, `report.json`) is in the run's worktree; the Pages
+link does not exist yet, since publishing happens in Publish.
+
+```sh
+graphloom resume <run> --approve pr-validity --input verdict=invalid --input reason="..."
+graphloom resume <run> --approve pr-validity --input verdict=valid   --input reason="..."
+graphloom hub resume <submission> --approve pr-validity --input verdict=invalid --input reason="..."
+```
+
+A decline, or an answer without a verdict or reason, keeps the run waiting (the blocker says
+why). The controller records the answer as `operator-approval` evidence and reads
+nothing of it; the graph reads it, and writes it into `necessity.json` as
+`decision.validity`.
+
+- **`valid`:** the run goes on as a run without the finding would: the rule decision on
+  N1, the remaining questions, the gate, Publish as today.
+- **`invalid`:** the other questions are skipped (Answers completes with N1 alone), round 1
+  has one open item, N1, whatever N1 concluded, and Publish posts, then closes
+  ([§9](#9-publish-and-the-runs-result)).
+
+N1 is asked again on a later head: a carried N1 that had a supported finding is not
+carried, so the maintainer's earlier decision about another commit does not stand for it.
+A loop with `hold: "subject"` (the shipped intake loop) keeps selecting other pull
+requests while one waits: the stopped run is a blocked run of its subject only.
+
 #### 5.6.1 Project design principles
 
 A project can keep its design principles in its own repository as an agent skill,
@@ -751,6 +820,30 @@ Publish uses the kit's post of one review
   marker stop a second post), and the ledger's `design` section records the head, so a
   head is never reviewed again. A clean run therefore needs the write grant.
   `comments.designPassedNote` is accepted and ignored.
+- **An invalid pull request** (0.19.0, [§5.6.2](#562-findings-and-the-maintainers-validity-decision)).
+  After a `pr-validity` answer of `invalid`, one `COMMENT` review is posted: first
+  line `Intake review: invalid`, the head marker, the round line, the maintainer's
+  reason, each supported finding with its evidence, the `[Full report](<url>)` line
+  when Pages is on, and the sentence that the maintainer's judgment closes the pull
+  request. No inline comments. It is posted, reconciled and recorded like any review
+  of this graph (key `design-<head12>`; the ledger records N1 as the open item).
+  Then, in this order:
+  1. **Close.** One `graphloom.github/close-pull` write on the runner config's
+     `github.closeTokenEnv`, its own token. It reads the pull request first: merged
+     is `refused` (a merge is never undone here; the run stops for the operator),
+     already closed is `reconciled`, otherwise it sends `PATCH state: closed`; an
+     ambiguous failure reads the pull request again before anything is sent twice. It
+     binds no head: the judgment is about the change's purpose, so **a head that moved
+     since the review started does not stop the close** (the review still names the
+     commit it covers, [triage loop §6.2](design-pr-triage-loop.md#62-a-review-pins-the-commit-it-started-on)).
+     Without the grant the review is already posted and the run stops
+     `closing not enabled` (`needs: authority`), naming `github.closeTokenEnv`; a
+     resume after the grant closes.
+  2. **Label.** The guarded `transition-stage-label` moves `gl:intake-review` to
+     `gl:invalid` (the profile's `stageLabels.invalid` names another `gl:` label),
+     bound to the head the review covers, so a moved head leaves the label alone.
+  3. The run ends `complete` with the outcome `invalid-closed` and nothing to deliver:
+     `intake review: invalid at <sha7> on the maintainer's judgment; the review is posted (<url>) and <owner>/<repo>#<N> is closed`.
 - **Posting not enabled.** With a review to post (every head has one) and no
   `github.writeTokenEnv`, the run stops final with `posting not enabled`, naming
   the report and the round-1 record; a resume after the grant posts.
@@ -810,6 +903,12 @@ When a role is absent:
 - the plugin's own deterministic checks stay: quotes are located in the trees,
   searches are re-run, and every citation is verified. What is lost is the second
   model's judgment of whether a claim follows from its evidence;
+- nothing unchecked is relied on, with one exception: **a cited finding**
+  ([§5.6.2](#562-findings-and-the-maintainers-validity-decision)). Its consequence is a
+  question for the maintainer, never an automatic action: the run waits on `pr-validity`,
+  and nothing negative happens without the maintainer's `invalid` answer, so the human is
+  the independent check. The finding is said to be `unchecked (no answer checker ran)`
+  in the question, the report and the posted review;
 - nothing unchecked is called verified: `review.md`, `review.html` and the posted
   review say "not checked (no answer checker ran)", and each answer's
   `check.verdict` is `unchecked`;
@@ -855,6 +954,8 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 | `necessity-unnecessary`, `necessity-disputed`, `necessity-necessary` | The skip; the downgrade to `questionable` after two refutations; every question after `necessary` |
 | `necessity-principles`, `necessity-principle-broken`, `necessity-principle-unsupported` | Principle verdicts; a supported break makes N1 `questionable`; an unsupported one changes nothing |
 | `incremental-round1` | A later head: N1 carried, every other question asked |
+| `finding-rare-edge-case`, `finding-over-strict-scope` | A supported finding: the run stops on `pr-validity` after Report; `valid` continues with every question, `invalid` posts the verdict and closes; a decline keeps waiting |
+| `finding-partial`, `finding-uncited` | With a checker, a partial finding is recorded and changes nothing (without one, a cited finding stops like any); an uncited one is dropped and never stops |
 
 ## 12. Version history
 
@@ -967,6 +1068,7 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 - **0.9.0:** `comments.reportPages`: the report page is published to a Pages repository (`graphloom.github/publish-report`, executor-github 0.12.0, the runner config's `github.reportTokenEnv`) and linked from the posted review ([PR review §6.11.1](design-pr-review-graph.md#6111-publishing-the-report)). The review kit gained the key and the publication plan (pr-review 1.3.8, pr-maintain 0.8.10, issue-fix 0.37.6).
 - **0.10.0:** the report page leads with a summary box (kind, the verdicts, what it does and why, open items, size), then the open items with their evidence (the reproduction run on the base: command, output, the case folded; a quoted design decision), then what changed, the risk folded, and the questions and answers as one table in plain words ([PR review §6.11](design-pr-review-graph.md#611-the-html-report)); `qa.json` gains `kind` and `kindWhy`; `review.md` starts with the kind and the verdicts; the reporter's prompt gains a precision paragraph (review kit: pr-review 1.3.9, pr-maintain 0.8.11, issue-fix 0.37.7).
 - **0.11.0:** a leaner Report stage. (1) The diagram job is decided by plugin code (`diagramplan.ts`): a fix draws no data flow, a feature or an unsure kind draws the features that have a path (two stages and a flow), and only a lifecycle with at least two transitions counts as a state machine; when nothing is worth drawing no job is dispatched, and a job that returns no diagram at all is not asked again (the plugin's own drawing stands). (2) The reporter's result is repaired in code before it is validated (review kit `repair.ts`): an overview over six sentences keeps its first four, a change's two sentences are joined into one, a cite's `symbol` hint the patch does not contain is cleared, an item over its bound is cut at a sentence, a feature named by two changes stays with the first, a core file no cite names is left out; before, each of these sent the reporter a correction (every run of #1551 and #1552 had one). What code cannot fix (a cite outside the hunks, no cite for the only core file) still goes back. (3) `areas` is already `[]` outside large mode and costs no work. Review kit: pr-review 1.3.10, pr-maintain 0.8.12, issue-fix 0.37.8.
+- **0.19.0:** N1 gives two findings, `rare-edge-case` and `over-strict-scope`; the answer checker judges each, and only a `supported` one stops the run on the declared approval `pr-validity` (`verdict=valid|invalid`, `reason`; `needs: "decision"`), before another question or the post. `valid` goes on as today; `invalid` posts one review (`Intake review: invalid`, the maintainer's reason, the evidence, the report link), then closes the pull request with `graphloom.github/close-pull` (runner config `github.closeTokenEnv`; without it the run stops `closing not enabled`, `needs: authority`), moves `gl:intake-review` to `gl:invalid` (`stageLabels.invalid`) and ends `invalid-closed`. `necessity-v1` and `answer-check-v1` carry a required `findings`, and records without it still read. Without an answer checker (the shipped profile), a cited finding stops the run all the same, said to be unchecked: the stop only asks the maintainer. Kit: `stageLabels.invalid` (pr-review 1.8.1, issue-fix 0.43.2, pr-maintain 0.20.1). executor-github 0.19.0. A run without a stopping finding is unchanged ([§5.6.2](#562-findings-and-the-maintainers-validity-decision)).
 - **0.12.0:** A clean round 1 posts one `COMMENT` review too (`Intake review: no open items`, a 3–5 line summary, the report link); `comments.designPassedNote` is ignored. Backticks in the report's prose render as `<code>` in `review.html`. N1's search limit is repaired in code (the first 12 searches kept) so the answers stage does not run twice. The profile gains `toolchains` (the graph declares them; `{ "go": "from:go.mod" }` runs the bug check on the target repository's Go). Kit: profile `toolchains` (pr-review 1.3.11, pr-maintain 0.8.13, issue-fix 0.37.9 vendor it).
 - **0.12.1:** The published report carries its appendix: the pages are sent gzipped when the plain pair does not fit one executor input (executor-github 0.12.1 unpacks them), so `review-appendix.html` is published next to `review.html` and the page's links resolve; a pair that does not fit even packed leaves the appendix out, removes the links to it and says so in the result line. Kit: pr-review 1.3.12, pr-maintain 0.8.14, issue-fix 0.37.10.
 - **0.12.3:** An answered question is not published. The gate asks the author about duplication only: an equivalent the pull request does not use is an item unless the answer gives a `justification` (the new equivalent field, validated: at most 400 characters, empty for a reused one); a citation no equivalent lists is context; a B1 reproduction that was not run is the environment's (noted, not an item, with a `Not verified` line in the summary); the review summary says `Answered in the report: N questions`. Earlier answers keep their recorded behaviour: with no `justification` an unused equivalent is a duplicate. The review kit is unchanged.

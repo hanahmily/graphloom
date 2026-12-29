@@ -906,7 +906,14 @@ export const removeLabels = defineExecutor<RemoveLabelsInput, JobOutput>({
 });
 
 /** The stage labels (docs/design-pr-triage-loop.md §3): a pull request carries at most one. */
-export const STAGE_LABELS = ["gl:intake-review", "gl:code-review", "gl:awaiting-author", "gl:needs-maintainer", "gl:review-passed"] as const;
+export const STAGE_LABELS = ["gl:intake-review", "gl:code-review", "gl:awaiting-author", "gl:needs-maintainer", "gl:review-passed", "gl:invalid"] as const;
+/**
+ * A stage label a profile names itself (the intake review's `stageLabels.invalid`, for a pull request the maintainer judged
+ * invalid): `gl:` and a lower-case name. A transition may name one as `from` or `to`; the pull request's stage labels are then the
+ * known ones and the ones the call names, and no other `gl:` label (a hold label, say) is read as a stage label.
+ */
+export const CUSTOM_STAGE_LABEL = "^gl:[a-z0-9][a-z0-9-]{0,48}$";
+const isCustomStageLabel = (v: unknown): v is string => typeof v === "string" && new RegExp(CUSTOM_STAGE_LABEL).test(v);
 
 interface TransitionStageLabelInput extends NumberInput {
   from: string;
@@ -928,8 +935,8 @@ const TRANSITION_SCHEMA = {
   properties: {
     ...REPO_PROPERTIES,
     number: { type: "integer", minimum: 1 },
-    from: { type: "string", enum: ["", ...STAGE_LABELS], description: "The stage label the pull request carries now, or empty when it carries none." },
-    to: { type: "string", enum: ["", ...STAGE_LABELS], description: "The stage label to move to, or empty to remove the pull request's stage label (a run consuming the label that triggered it)." },
+    from: { type: "string", pattern: `^(|${CUSTOM_STAGE_LABEL.slice(1, -1)})$`, description: "The stage label the pull request carries now (one of gl:intake-review, gl:code-review, gl:awaiting-author, gl:needs-maintainer, gl:review-passed, gl:invalid, or a profile's own gl: label), or empty when it carries none." },
+    to: { type: "string", pattern: `^(|${CUSTOM_STAGE_LABEL.slice(1, -1)})$`, description: "The stage label to move to, or empty to remove the pull request's stage label (a run consuming the label that triggered it)." },
     expectedHead: { type: "string", pattern: "^[0-9a-f]{40}$", description: "The head the transition is about: a pull request at another head is left alone." },
     idempotencyKey: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,100}$" },
   },
@@ -948,8 +955,8 @@ export const transitionStageLabel = defineExecutor<TransitionStageLabelInput, Jo
   inputSchema: (v): v is TransitionStageLabelInput =>
     isRepoInput(v) &&
     isPositiveInt(field(v, "number")) &&
-    (field(v, "from") === "" || (STAGE_LABELS as readonly unknown[]).includes(field(v, "from"))) &&
-    (field(v, "to") === "" || (STAGE_LABELS as readonly unknown[]).includes(field(v, "to"))) &&
+    (field(v, "from") === "" || isCustomStageLabel(field(v, "from"))) &&
+    (field(v, "to") === "" || isCustomStageLabel(field(v, "to"))) &&
     (field(v, "to") !== "" || field(v, "from") !== "") &&
     isSha(field(v, "expectedHead")) &&
     String(field(v, "expectedHead")).length === 40 &&
@@ -959,7 +966,7 @@ export const transitionStageLabel = defineExecutor<TransitionStageLabelInput, Jo
     if (typeof client === "string") return failed(client);
     const target = { owner: input.owner, repo: input.repo, number: input.number, from: input.from, to: input.to };
     const issuePath = `/repos/${repoPath(input)}/issues/${input.number}`;
-    const isStage = (l: string): boolean => (STAGE_LABELS as readonly string[]).includes(l.toLowerCase());
+    const isStage = (l: string): boolean => (STAGE_LABELS as readonly string[]).includes(l.toLowerCase()) || l.toLowerCase() === input.from || l.toLowerCase() === input.to;
     const stagesOf = (labels: string[]): string[] => labels.filter(isStage).map((l) => l.toLowerCase());
     let wrote = false;
     return runWrite("transition-stage-label", target, input.idempotencyKey, async () => {

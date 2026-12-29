@@ -991,6 +991,17 @@ export async function startFakeGitHub(
       paginate(res, url, runs.map(rawCheckRun), (slice) => ({ total_count: runs.length, check_runs: slice }));
       return;
     }
+    if (resource === "pulls" && id !== undefined && sub === undefined && method === "PATCH") {
+      // The state change a close or reopen sends; a merged pull request cannot change state.
+      const pull = pulls.find((p) => p.number === Number(id));
+      if (!pull) return send(res, 404, { message: "Not Found" });
+      const patch = body as { state?: string };
+      if (patch.state !== undefined && patch.state !== "open" && patch.state !== "closed") return send(res, 422, { message: "Validation Failed" });
+      if (pull.merged === true && patch.state === "open") return send(res, 422, { message: "Validation Failed: the pull request is merged" });
+      if (interruptWrite(req)) return;
+      if (patch.state !== undefined) pull.state = patch.state;
+      return send(res, 200, rawPull(owner, repo, pull, milestoneOf));
+    }
     if (resource === "pulls" && id !== undefined && method === "GET") {
       const pull = pulls.find((p) => p.number === Number(id));
       if (!pull) return send(res, 404, { message: "Not Found" });

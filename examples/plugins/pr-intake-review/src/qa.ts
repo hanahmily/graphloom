@@ -11,7 +11,7 @@
  */
 import type { FinalAnswer } from "./answers.js";
 import type { Groundwork } from "./kit/groundwork.js";
-import { brokenNote, effectiveConclusion, NECESSITY_ID, necessityJson, SKIPPED_NOTE, supportedBreaks, type NecessityRecord } from "./necessity.js";
+import { brokenNote, effectiveConclusion, NECESSITY_ID, necessityJson, skippedNote, findingText, UNCHECKED_FINDING, supportedBreaks, type NecessityRecord } from "./necessity.js";
 import { incrementalLine, type IncrementalNote } from "./incremental.js";
 import { describeReasons, type ReviewMode } from "./kit/mode.js";
 import { BUG_TYPE, DECISION_TYPE, DESIGN_TYPE, TEST_GAP_TYPE, type PurposeRecord, type Question } from "./questions.js";
@@ -77,7 +77,7 @@ export function qaJson(i: QaInput): string {
       tests: (i.groundwork.testMap.get(s.id) ?? []).length,
     })),
     purposes: i.purposes,
-    ...(i.necessity !== undefined ? { necessity: { conclusion: effectiveConclusion(i.necessity.final), ...(supportedBreaks(i.necessity.final).length > 0 ? { principlesBroken: supportedBreaks(i.necessity.final) } : {}), ...(i.necessity.principles !== undefined ? { principles: i.necessity.principles } : {}), decision: i.necessity.decision, ...(i.necessity.carried !== undefined ? { carried: i.necessity.carried } : {}), skipped: i.skipped === true, ...(i.skipped === true ? { note: SKIPPED_NOTE } : {}), detail: i.necessity.final.necessity } } : {}),
+    ...(i.necessity !== undefined ? { necessity: { conclusion: effectiveConclusion(i.necessity.final), ...(supportedBreaks(i.necessity.final).length > 0 ? { principlesBroken: supportedBreaks(i.necessity.final) } : {}), ...(i.necessity.principles !== undefined ? { principles: i.necessity.principles } : {}), decision: i.necessity.decision, ...(i.necessity.carried !== undefined ? { carried: i.necessity.carried } : {}), skipped: i.skipped === true, ...(i.skipped === true ? { note: skippedNote(i.necessity.decision) } : {}), detail: i.necessity.final.necessity } } : {}),
     inventory: { dependencies: inv.dependencies, packages: inv.packages.length, truncated: inv.truncated },
     details: DETAIL_NOTE,
     questions: i.questions.map((q) => {
@@ -144,7 +144,7 @@ const COMPACT: ReadonlySet<string> = new Set(["existing-feature"]);
 export function renderQa(i: QaInput): string {
   const asked = i.questions.filter((q) => q.id !== NECESSITY_ID);
   const since = i.incremental !== undefined ? [incrementalLine(i.incremental)] : [];
-  if (i.skipped === true) return ["# Q&A", ...since, `${NECESSITY_ID} is answered above, under Necessity.`, SKIPPED_NOTE, ""].join("\n");
+  if (i.skipped === true) return ["# Q&A", ...since, `${NECESSITY_ID} is answered above, under Necessity.`, skippedNote(i.necessity?.decision ?? {}), ""].join("\n");
   const answers = new Map(i.answers.map((a) => [a.question, a] as const));
   const by = (s: FinalAnswer["status"]): number => i.answers.filter((a) => a.question !== NECESSITY_ID && a.status === s).length;
   const lines = [
@@ -232,6 +232,23 @@ function principleBlock(r: NecessityRecord): string[] {
   ];
 }
 
+/** The findings N1 gave (design §5.6.2) with the checker's judgment of each, and the maintainer's decision when one was asked. */
+function findingBlock(r: NecessityRecord): string[] {
+  const n = r.final.necessity!;
+  const given = n.findings ?? [];
+  if (given.length === 0) return [];
+  const judged = new Map((r.final.check.findings ?? []).map((c) => [c.kind, c] as const));
+  const v = r.decision.validity;
+  return [
+    "Findings (the maintainer decides whether the pull request is valid when the checker supports one, or, with no answer checker, when the finding is cited):",
+    ...given.map((f) => {
+      const c = judged.get(f.kind);
+      return `- ${findingText(f)} Checker: ${c === undefined ? (r.final.check.verdict === "unchecked" ? UNCHECKED_FINDING : "not judged") : `${c.verdict}${c.note !== "" ? `: ${oneLine(c.note)}` : ""}`}.`;
+    }),
+    ...(v !== undefined ? [`The maintainer's decision (pr-validity, by ${v.operator}): **${v.verdict}**. ${oneLine(v.reason)}`] : []),
+  ];
+}
+
 /** The Necessity part of `review.md` (design §7.5): N1 first, before the report, with its three parts and their evidence. */
 export function renderNecessity(r: NecessityRecord): string {
   const a = r.final;
@@ -241,7 +258,7 @@ export function renderNecessity(r: NecessityRecord): string {
   const lines = [
     "# Necessity",
     `**${NECESSITY_ID} — Is this change necessary?** Conclusion: **${conclusion}**. ${oneLine(n.rationale)}${brokenNote(a) !== "" ? ` ${brokenNote(a)}` : ""}`,
-    `Checker: ${check}.${conclusion !== n.conclusion ? ` The answerer concluded ${n.conclusion}; ${a.check.verdict === "downgraded" ? "its evidence did not hold after one correction" : a.check.verdict === "unchecked" ? "no checker ran, so an unnecessary conclusion or a broken principle is not relied on as confirmed" : "the checker supports a broken design principle"}, so the conclusion is ${conclusion}.` : ""} ${r.decision.action === "skip" ? SKIPPED_NOTE : `All questions follow: ${r.decision.reason}.`}`,
+    `Checker: ${check}.${conclusion !== n.conclusion ? ` The answerer concluded ${n.conclusion}; ${a.check.verdict === "downgraded" ? "its evidence did not hold after one correction" : a.check.verdict === "unchecked" ? "no checker ran, so an unnecessary conclusion or a broken principle is not relied on as confirmed" : "the checker supports a broken design principle"}, so the conclusion is ${conclusion}.` : ""} ${r.decision.action === "skip" ? skippedNote(r.decision) : `All questions follow: ${r.decision.reason}.`}`,
     "",
     "## 1. Is the problem real on the base?",
     `Claimed: ${oneLine(n.problem.claim)}${n.problem.quotes.map((q) => ` — "${short(oneLine(q.quote), 200)}" (pull request ${q.source})`).join("")}`,
@@ -254,6 +271,7 @@ export function renderNecessity(r: NecessityRecord): string {
     ...n.design.statements.map((s) => `- Design statement: ${cite(s)}`),
     ...n.design.changed.map((s) => `- Changed lines: ${cite(s)}`),
     ...principleBlock(r),
+    ...findingBlock(r),
     `Searched: ${n.design.searches.map((s) => searchLine(withMeasure(s, a.searches), 80)).join("; ")}.`,
     "",
     "## 3. Is there a simpler or existing way?",

@@ -18,6 +18,8 @@ export const STAGE_INTAKE_REVIEW = "gl:intake-review";
 export const STAGE_CODE_REVIEW = "gl:code-review";
 export const STAGE_AWAITING_AUTHOR = "gl:awaiting-author";
 export const STAGE_NEEDS_MAINTAINER = "gl:needs-maintainer";
+/** The stage label of a pull request the maintainer judged invalid (the intake review's `pr-validity` decision): the profile's `stageLabels.invalid` names another. */
+export const STAGE_INVALID = "gl:invalid";
 
 /** The profile's `stageLabels`: whether a finished run moves the pull request's stage label (default off). */
 export interface StageLabelsConfig {
@@ -28,7 +30,13 @@ export interface StageLabelsConfig {
    * triggers it again and no review chains into the next. Exclusive with `transition`.
    */
   consume: boolean;
+  /** The label a pull request the maintainer judged invalid moves to (`gl:` and a name; absent: `gl:invalid`). Not read by a graph that has no such decision. */
+  invalid?: string;
 }
+
+const INVALID_LABEL = /^gl:[a-z0-9][a-z0-9-]{0,48}$/;
+/** The stage label a pull request judged invalid moves to. */
+export const invalidLabel = (c: Pick<StageLabelsConfig, "invalid">): string => c.invalid ?? STAGE_INVALID;
 
 /** The longest a transition is tried again after a failed attempt before the supervisor is asked. */
 export const MAX_TRANSITION_ATTEMPTS = 3;
@@ -37,11 +45,12 @@ export const MAX_TRANSITION_ATTEMPTS = 3;
 export function parseStageLabels(raw: unknown): StageLabelsConfig | { problem: string } {
   if (raw === undefined) return { transition: false, consume: false };
   if (!isObject(raw)) return { problem: "stageLabels must be an object, such as { \"consume\": true }" };
-  for (const key of Object.keys(raw)) if (key !== "transition" && key !== "consume") return { problem: `stageLabels.${key} is not a field; the keys are transition and consume` };
+  for (const key of Object.keys(raw)) if (key !== "transition" && key !== "consume" && key !== "invalid") return { problem: `stageLabels.${key} is not a field; the keys are transition, consume and invalid` };
+  if (raw.invalid !== undefined && (typeof raw.invalid !== "string" || !INVALID_LABEL.test(raw.invalid))) return { problem: "stageLabels.invalid must be a stage label such as \"gl:invalid\": gl: and a lower-case name" };
   if (raw.transition !== undefined && typeof raw.transition !== "boolean") return { problem: "stageLabels.transition must be true or false" };
   if (raw.consume !== undefined && typeof raw.consume !== "boolean") return { problem: "stageLabels.consume must be true or false" };
   if (raw.transition === true && raw.consume === true) return { problem: "stageLabels.transition and stageLabels.consume are exclusive: a run either moves the label to the next stage or removes the label that triggered it" };
-  return { transition: raw.transition === true, consume: raw.consume === true };
+  return { transition: raw.transition === true, consume: raw.consume === true, ...(raw.invalid !== undefined ? { invalid: raw.invalid } : {}) };
 }
 
 /** The key the executor reconciles a transition by: the head and the target, so a retry is the same write. */

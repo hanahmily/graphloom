@@ -65,7 +65,7 @@ asks design-level questions with their answers, the first being whether the chan
 is necessary; it needs no Docker, posts one `COMMENT` review for every head (a clean one too: the verdict, a short
 summary and the report link; open items listed when there are any, only what needs the author: an answered question stays in the report), and its clean result names the `graphloom task new pr-review …`
 command, which the `graphloom-run` skill starts only when the user asks
-([intake review](docs/design-pr-intake-review.md)). `pr-review` 1.x
+([intake review](docs/design-pr-intake-review.md)). The one stop it has: when N1 gives a `rare-edge-case` or `over-strict-scope` finding the answer checker supports, or, with no answer checker, any cited one (0.19.0), the run waits on the declared approval `pr-validity` (`graphloom resume <run> --approve pr-validity --input verdict=valid|invalid --input reason="..."`) before it asks or posts anything; `valid` goes on, `invalid` posts the verdict and reason, then closes the pull request (`graphloom.github/close-pull`, only on `github.closeTokenEnv`; without it the run stops `closing not enabled` after the review) and moves `gl:intake-review` to `gl:invalid` ([§5.6.2](docs/design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)). `pr-review` 1.x
 (`examples/plugins/pr-review`, round 2) runs alone or after an intake review: three
 aspect reviewers with verified findings and deterministic leads, seeded with the
 intake review's report, a report-only prelude, or, with `task new pr-review …

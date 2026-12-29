@@ -9,6 +9,7 @@ import { advancePullRequest, definitionFor } from "../src/graph.js";
 import { CODING_AGENT, CREATE_PULL_REVIEW, GET_PULL, GET_VIEWER, LIST_PULL_FILES, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, PUBLISH_REPORT, PUBLISH_STAGE } from "../src/kit/constants.js";
 import { parseProfile, type Profile } from "../src/kit/profile.js";
 import { TRANSITION_STAGE_LABEL } from "../src/kit/stagelabels.js";
+import { CLOSE_PULL } from "../src/validity.js";
 import { REHEARSAL_HEAD_FILES, REHEARSAL_REQUEST, rehearsal } from "../src/rehearsal.js";
 import { validatorById } from "../src/validators.js";
 import { writtenQa, writtenReport } from "../src/kit/write.js";
@@ -47,6 +48,8 @@ export interface FakeGithub {
   creates: Array<Record<string, unknown>>;
   /** Every input a `transition-stage-label` job carried, in order. */
   transitions: Array<Record<string, unknown>>;
+  /** Every input a `close-pull` job carried, in order. */
+  closes: Array<Record<string, unknown>>;
   /** Every input a `publish-report` job carried, in order. */
   reports: Array<Record<string, unknown>>;
   /** The reviews the pull request holds: seeded ones, and the ones the creates posted. */
@@ -98,6 +101,8 @@ interface Options {
   live?: { heads?: string[]; files?: unknown[]; fail?: "pull" | "files" };
   /** What the Publish stage's `transition-stage-label` job reports: `updated` (the default), `stale`, `moved`, or `lost` (an ambiguous failure). */
   transition?: "updated" | "stale" | "moved" | "lost";
+  /** What the Publish stage's `close-pull` job reports: `closed` (the default), `reconciled` (already closed), `refused` (merged), or `lost` (an ambiguous failure). */
+  close?: "closed" | "reconciled" | "refused" | "lost";
   /** What the Publish stage's `publish-report` does: `publish` (the default) or `fail` (refused). A list gives one outcome per attempt. */
   report?: Array<"publish" | "fail">;
   /** The executors the run view declares (what the controller reports of the runner's grants); absent: none, as for a runner that reports nothing. */
@@ -186,7 +191,7 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
     cursors.set(`${kind}:${key}`, i + 1);
     return list[i];
   };
-  const github: FakeGithub = { creates: [], transitions: [], reports: [], reviews: [...(options.reviews ?? [])] };
+  const github: FakeGithub = { creates: [], transitions: [], closes: [], reports: [], reviews: [...(options.reviews ?? [])] };
   let nextReviewId = 7000;
   let commentReads = 0;
   let liveReads = 0;
@@ -344,6 +349,10 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
         github.transitions.push(input);
         const how = options.transition ?? "updated";
         out = how === "updated" ? { outcome: "updated", from: input.from, to: input.to } : how === "stale" ? { outcome: "stale", head: "f".repeat(40) } : how === "moved" ? { outcome: "moved", stageLabels: ["gl:awaiting-author"] } : { outcome: "ambiguous" };
+      } else if (job.executor.id === CLOSE_PULL.id) {
+        github.closes.push(job.input as Record<string, unknown>);
+        const how = options.close ?? "closed";
+        out = how === "lost" ? { outcome: "ambiguous" } : how === "refused" ? { outcome: "refused", error: "the pull request is merged" } : { outcome: how };
       } else if (job.executor.id === PUBLISH_REPORT.id) {
         const input = job.input as { owner: string; repo: string; path: string; files: Array<{ name: string }>; idempotencyKey: string };
         github.reports.push(job.input as Record<string, unknown>);

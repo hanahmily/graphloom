@@ -1231,7 +1231,9 @@ own head branch with a lease); "mergeTokenEnv" names a variable whose token
 only the merge executor gets (pr-maintain squash-merges a pull request the
 maintainer approved); "approveTokenEnv" names a variable whose token only the
 approve executor gets (pr-maintain re-approves a pull request whose approval a
-push dismissed, when its profile asks for it); "reportTokenEnv" names a variable whose token only the
+push dismissed, when its profile asks for it); "closeTokenEnv" names a variable whose token only the
+close executor gets (pr-intake-review closes a pull request the maintainer judged invalid);
+"reportTokenEnv" names a variable whose token only the
 report executor gets (a review's HTML report published to a Pages repository);
 the graph never sees a token.
 

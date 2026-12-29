@@ -9,10 +9,12 @@
  */
 import type { ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
 import { analyze, evidencePull } from "./kit/analysis.js";
+import { PUBLISH_STAGE } from "./kit/constants.js";
 import { parseProfile, ProfileError, type Profile } from "./kit/profile.js";
 import { secretFindings } from "./kit/secrets.js";
 import { publishFlow, publishPlan, PASSED_LINE } from "./publish.js";
 import { recordedRound1, round1Computed, round1Json } from "./round1.js";
+import { closeState } from "./validity.js";
 
 const passed = (reason: string): ValidationResult => ({ status: "passed", reason });
 const failed = (reason: string): ValidationResult => ({ status: "failed", reason });
@@ -77,5 +79,7 @@ export const reviewPublished: Validator = profiled((input, profile) => {
   const secrets = secretFindings(plan.body);
   if (secrets.length > 0) return failed(`the posted review holds what looks like a credential (${[...new Set(secrets)].slice(0, 3).join("; ")})`);
   if (flow.posted === undefined) return inconclusive("the review is not posted and recorded in the ledger yet");
+  // The maintainer judged the pull request invalid: the review is not the end, the pull request is closed too (design §9).
+  if (plan.invalid === true && closeState(input.evidence, PUBLISH_STAGE).state !== "closed") return inconclusive("the invalid pull request is not closed yet");
   return passed(`one COMMENT review (${flow.posted.reviewId}, ${flow.posted.how}) at commit ${(plan.cover ?? pr.head).slice(0, 12)}${p.outcome.kind === "unmoved" ? "" : ` (${p.outcome.kind}: ${p.outcome.reason})`}: ${plan.firstLine}; ${plan.items.length} item(s), ${plan.comments.length} inline; its comments were read back and the ledger's design section records the review id and each item's ids`);
 });

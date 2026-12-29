@@ -3,6 +3,10 @@
 
 export {
   GITHUB_APPROVE_CREDENTIAL,
+  GITHUB_CLOSE_CREDENTIAL,
+  GITHUB_CLOSE_EXECUTOR_IDS,
+  githubCloseBinding,
+  githubCloseExecutorPackage,
   GITHUB_APPROVE_EXECUTOR_IDS,
   githubApproveBinding,
   githubApproveExecutorPackage,
@@ -26,6 +30,7 @@ export {
   githubPushBinding,
   githubPushExecutorPackage,
   type GitHubApproveBindingOptions,
+  type GitHubCloseBindingOptions,
   type GitHubBindingOptions,
   type GitHubMergeBindingOptions,
   type GitHubReportBindingOptions,

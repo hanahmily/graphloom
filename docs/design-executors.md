@@ -430,6 +430,19 @@ with `sha: expectedHead`, so GitHub itself refuses a head that moved (409, `supe
 otherwise one retry, then `ambiguous`. Without the grant it is served with the write effect
 withheld. pr-maintain's Merge node uses it ([pr-maintain §14](design-pr-maintain.md#14-merge)).
 
+The close package (0.19.0) is `graphloom.github/close-pull` (effect `write`), served on its own
+credential `github-close`, filled only by the runner config's `github.closeTokenEnv`; no other
+executor gets that token and it gets no other. Input `{ owner, repo, number, idempotencyKey }`:
+no head is bound, since its one caller, pr-intake-review's invalid verdict, judges the change's
+purpose. It reads the pull request first (merged: `refused`, nothing written; already closed:
+`reconciled`), then sends `PATCH state: closed`. A GitHub 4xx is `refused` with its message; an
+ambiguous failure re-reads the pull request (closed: `closed`, never written twice), otherwise one
+retry, then `ambiguous`. Without the grant it is served with the write effect withheld, and the run
+stops `closing not enabled` (`needs: authority`) after its review is posted
+([pr-intake-review §9](design-pr-intake-review.md#9-publish-and-the-runs-result)). The same release
+lets `transition-stage-label` move to `gl:invalid`, or to the profile's own `gl:` label
+(`stageLabels.invalid`), alongside the five stage labels it knew.
+
 The approve package (0.16.0) is `graphloom.github/approve-pull` (effect `write`), served on its
 own credential `github-approve`, filled only by the runner config's `github.approveTokenEnv`.
 Input `{ owner, repo, number, expectedHead, anchor, body, idempotencyKey }`. It reads the pull

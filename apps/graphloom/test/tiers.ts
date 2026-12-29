@@ -41,6 +41,7 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
       "test/pr-intake-review-rehearsal.necessity.test.ts",
       "test/pr-intake-review-rehearsal.publish.test.ts",
       "test/pr-intake-review-rehearsal.report.test.ts",
+      "test/pr-intake-review-rehearsal.validity.test.ts",
     ],
   },
   "pr-review": {

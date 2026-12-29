@@ -19,7 +19,7 @@ import {
   piHarnessModule,
 } from "@graphloom/executor-coding-agent";
 import { commandBinding, commandExecutorPackage, type CommandBindingOptions } from "@graphloom/executor-command";
-import { GITHUB_MAX_JOB_TIMEOUT_MS, githubBinding, githubExecutorPackage, githubApproveBinding, githubApproveExecutorPackage, githubMergeBinding, githubMergeExecutorPackage, githubReportBinding, githubReportExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
+import { GITHUB_MAX_JOB_TIMEOUT_MS, githubBinding, githubExecutorPackage, githubApproveBinding, githubApproveExecutorPackage, githubCloseBinding, githubCloseExecutorPackage, githubMergeBinding, githubMergeExecutorPackage, githubReportBinding, githubReportExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
 import { HUB_MAINTENANCE_READ_EXECUTOR_IDS, HUB_MAINTENANCE_WRITE_EXECUTOR_IDS, hubMaintenanceBinding, hubMaintenanceExecutorPackage } from "@graphloom/executor-hub-maintenance";
 import { enabledHarnesses, withoutLauncher, WRITING_HARNESSES, type HarnessName, type RunnerConfig } from "./runner-config.js";
 import { appliedToolchainDirs } from "./toolchains.js";
@@ -91,8 +91,9 @@ export function createCliRunner(
   // The merge token likewise reaches the merge package alone.
   const mergeTokenName = config.github?.mergeTokenEnv;
   const approveTokenName = config.github?.approveTokenEnv;
+  const closeTokenName = config.github?.closeTokenEnv;
   const reportTokenName = config.github?.reportTokenEnv;
-  const notPush = [pushTokenName, mergeTokenName, approveTokenName, reportTokenName].filter((n): n is string => n !== undefined);
+  const notPush = [pushTokenName, mergeTokenName, approveTokenName, closeTokenName, reportTokenName].filter((n): n is string => n !== undefined);
   const notOthers = [config.github?.tokenEnv, config.github?.writeTokenEnv, "GITHUB_TOKEN", "GH_TOKEN"].filter((n): n is string => n !== undefined && !notPush.includes(n));
   const sharedCaches = sharedCachesOf(config, env);
   // The host sockets bwrap-confined jobs and agents may still reach; none unless the operator listed them.
@@ -196,6 +197,19 @@ export function createCliRunner(
         }),
       }]
     : [];
+  // The close package (`graphloom.github/close-pull`, the intake review closing a pull request the maintainer judged invalid) is
+  // likewise its own package on its own token, and only `closeTokenEnv`'s token grants its write effect.
+  const closeToken = config.github?.closeTokenEnv !== undefined ? env[config.github.closeTokenEnv] : undefined;
+  const githubClosePackages = config.github !== undefined
+    ? [{
+        manifest: githubModule !== undefined ? { ...githubCloseExecutorPackage, entryModule: githubModule } : githubCloseExecutorPackage,
+        withoutEnv: [...notOthers, ...notPush],
+        ...githubCloseBinding({
+          ...(closeToken !== undefined && closeToken !== "" ? { token: closeToken } : {}),
+          ...(config.github.baseUrl !== undefined ? { baseUrl: config.github.baseUrl } : {}),
+        }),
+      }]
+    : [];
   // The report package (`graphloom.github/publish-report`, one commit of report pages to a Pages repository) is likewise its own
   // package on its own token, and only `reportTokenEnv`'s token grants its write effect.
   const reportToken = config.github?.reportTokenEnv !== undefined ? env[config.github.reportTokenEnv] : undefined;
@@ -245,10 +259,10 @@ export function createCliRunner(
   });
   const others =
     commandModule === undefined
-      ? createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages, ...githubPushPackages, ...githubMergePackages, ...githubApprovePackages, ...githubReportPackages, ...hubMaintenancePackages], fallback })
+      ? createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages, ...githubPushPackages, ...githubMergePackages, ...githubApprovePackages, ...githubClosePackages, ...githubReportPackages, ...hubMaintenancePackages], fallback })
       : routeEnvironmentChecks(
-          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages, ...githubPushPackages, ...githubMergePackages, ...githubApprovePackages, ...githubReportPackages, ...hubMaintenancePackages], fallback }),
-          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandModule), ...githubPackages, ...githubPushPackages, ...githubMergePackages, ...githubApprovePackages, ...githubReportPackages, ...hubMaintenancePackages], fallback }),
+          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages, ...githubPushPackages, ...githubMergePackages, ...githubApprovePackages, ...githubClosePackages, ...githubReportPackages, ...hubMaintenancePackages], fallback }),
+          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandModule), ...githubPackages, ...githubPushPackages, ...githubMergePackages, ...githubApprovePackages, ...githubClosePackages, ...githubReportPackages, ...hubMaintenancePackages], fallback }),
           environmentCommands ?? new Map(),
         );
   // The read-only diagnostic executor is GraphLoom's own fixed allowlist, run in this process where Docker is

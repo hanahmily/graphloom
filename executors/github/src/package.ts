@@ -203,6 +203,40 @@ export function githubApproveBinding(options: GitHubApproveBindingOptions = {}):
   };
 }
 
+/** The credential binding the close executor reads (the runner config's `github.closeTokenEnv`). */
+export const GITHUB_CLOSE_CREDENTIAL = "github-close";
+/** The close package's executors. */
+export const GITHUB_CLOSE_EXECUTOR_IDS = ["graphloom.github/close-pull"] as const;
+
+/**
+ * The close package (`close.ts`, docs/design-pr-intake-review.md §9): closes one pull request, the intake review's last step for a
+ * pull request the maintainer judged invalid. GitHub API calls only, so it is sandboxed like the main package, but its own package
+ * with its own credential: the close token reaches no other package, and no other token reaches this one.
+ */
+export const githubCloseExecutorPackage: ExecutorPackageManifest = {
+  name: "@graphloom/executor-github/close",
+  entryModule: fileURLToPath(new URL("./close.js", import.meta.url)),
+  executorIds: GITHUB_CLOSE_EXECUTOR_IDS,
+  credentials: [GITHUB_CLOSE_CREDENTIAL],
+  configEnv: [GITHUB_API_URL_ENV],
+};
+
+export interface GitHubCloseBindingOptions {
+  /** Token for the `github-close` credential; without one the binding grants only the read effect, so a close is refused. */
+  token?: string;
+  /** GitHub API base URL (GitHub Enterprise or a test server). */
+  baseUrl?: string;
+}
+
+/** The close package's binding: writes only with a token. */
+export function githubCloseBinding(options: GitHubCloseBindingOptions = {}): ExecutorBinding {
+  return {
+    allowedEffects: options.token !== undefined && options.token !== "" ? ["read", "write"] : ["read"],
+    ...(options.token !== undefined && options.token !== "" ? { credentials: { [GITHUB_CLOSE_CREDENTIAL]: options.token } } : {}),
+    ...(options.baseUrl !== undefined ? { env: { [GITHUB_API_URL_ENV]: options.baseUrl } } : {}),
+  };
+}
+
 /** The credential name of the report package: filled only by the runner config's `github.reportTokenEnv`. */
 export const GITHUB_REPORT_CREDENTIAL = "github-report";
 /** The report package's executors. */

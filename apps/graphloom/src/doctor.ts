@@ -266,6 +266,15 @@ function configurationChecks(d: Discovery): DoctorCheck[] {
     );
   }
 
+  const closeTokenEnv = r.config?.github?.closeTokenEnv;
+  if (closeTokenEnv !== undefined) {
+    checks.push(
+      d.env[closeTokenEnv]
+        ? check("configuration", "github close token", "pass", `${closeTokenEnv} is set: pr-intake-review may close a pull request the maintainer judged invalid`)
+        : check("configuration", "github close token", "warn", `github.closeTokenEnv names ${closeTokenEnv}, which is not set: a run that would close a pull request judged invalid posts its review and then stops "closing not enabled"`, `export ${closeTokenEnv}=<token>   (a token with "Pull requests: read and write" on the repositories whose pull requests the intake review may close)`),
+    );
+  }
+
   const reportTokenEnv = r.config?.github?.reportTokenEnv;
   if (reportTokenEnv !== undefined) {
     checks.push(

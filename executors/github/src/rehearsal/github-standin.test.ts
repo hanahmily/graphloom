@@ -17,6 +17,7 @@ import { executors as realExecutors } from "../executors.js";
 import { executors as pushExecutors } from "../push.js";
 import { executors as mergeExecutors } from "../merge.js";
 import { executors as approveExecutors } from "../approve.js";
+import { executors as closeExecutors } from "../close.js";
 import { executors as publishExecutors } from "../publish.js";
 import { executors } from "./github-standin.js";
 
@@ -98,11 +99,12 @@ describe("github rehearsal stand-in (--offline, §4.6)", () => {
       expect({ effect: standIn.effect, version: standIn.version, capabilities: standIn.capabilities }).toEqual({ effect: "write", version: real.version, capabilities: undefined });
     }
     // Every id the stand-in declares is one the real modules declare (the push and merge packages load the stand-in too).
-    expect(executors.map((e) => e.id).sort()).toEqual([...realExecutors, ...pushExecutors, ...mergeExecutors, ...approveExecutors, ...publishExecutors].map((e) => e.id).sort());
+    expect(executors.map((e) => e.id).sort()).toEqual([...realExecutors, ...pushExecutors, ...mergeExecutors, ...approveExecutors, ...closeExecutors, ...publishExecutors].map((e) => e.id).sort());
     expect(executor("graphloom.github/push-branch").effect).toBe("write");
     // The branch publisher is declared the same way: a write a rehearsal never makes.
     expect(executor("graphloom.github/publish-branch").effect).toBe("write");
     expect(executor("graphloom.github/approve-pull").effect).toBe("write");
+    expect(executor("graphloom.github/close-pull").effect).toBe("write");
     await withScenario({ results: {}, expect: { status: "succeeded" } });
     const result = (await executor("graphloom.github/create-pull-review").execute({}, ctx)) as { status: string; summary: string };
     expect(result).toEqual({ status: "failed", summary: expect.stringContaining("a rehearsal never writes to GitHub") });
