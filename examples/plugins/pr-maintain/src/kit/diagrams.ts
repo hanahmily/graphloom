@@ -111,8 +111,8 @@ function featureSpec(f: FinalFeature): DiagramSpec {
   return {
     id: featureDiagramId(f.id),
     kind: "feature",
-    title: `Data flow: ${clip(f.name, 50)}`,
-    description: `Data flow of ${clip(f.name, 60)}: ${f.stages.length} stage${f.stages.length === 1 ? "" : "s"} and ${f.flows.length} flow${f.flows.length === 1 ? "" : "s"}${first !== undefined && last !== undefined ? `, from ${clip(first.label, 40)} to ${clip(last.label, 40)}` : ""}.`,
+    title: `Data flow: ${f.name}`,
+    description: `Data flow of ${f.name}: ${f.stages.length} stage${f.stages.length === 1 ? "" : "s"} and ${f.flows.length} flow${f.flows.length === 1 ? "" : "s"}${first !== undefined && last !== undefined ? `, from ${first.label} to ${last.label}` : ""}.`,
     phrases: [f.name, ...f.stages.flatMap((s) => [s.id, s.label, s.kind]), ...f.flows.map((fl) => fl.label)],
   };
 }
@@ -122,8 +122,8 @@ function stateSpec(s: StateDrawing): DiagramSpec {
   return {
     id: s.id,
     kind: "state",
-    title: `State machine: ${clip(e.name, 40)}`,
-    description: `State machine of ${clip(e.name, 60)} (${clip(e.scope, 40)}): it starts ${clip(e.initial, 60)} and has ${e.transitions.length} transition${e.transitions.length === 1 ? "" : "s"}.`,
+    title: `State machine: ${e.name}`,
+    description: `State machine of ${e.name} (${e.scope}): it starts ${e.initial} and has ${e.transitions.length} transition${e.transitions.length === 1 ? "" : "s"}.`,
     phrases: [e.name, e.scope, e.initial, ...e.transitions.flatMap((t) => [t.when, t.effect]), ...e.reads.flatMap((r) => [r.where, r.decision, `${r.where} ${r.decision}`])],
   };
 }

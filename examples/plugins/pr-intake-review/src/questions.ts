@@ -95,13 +95,11 @@ export interface QuestionInputs {
   design?: DesignLink | undefined;
 }
 
-const short = (s: string, n = 90): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
-
 /** The report item whose citation covers the symbol: by lines first, then by file; preferring a change item. */
 export function itemOfSymbol(sym: Pick<SymbolDef, "path" | "startLine" | "endLine">, items: readonly ViewItem[]): string | undefined {
   const citing = items.filter((i) => i.cites.some((c) => c.path === sym.path));
   const overlap = (i: ViewItem): boolean => i.cites.some((c) => c.path === sym.path && c.side === "head" && c.start > 0 && c.start <= sym.endLine && c.end >= sym.startLine);
-  const change = (i: ViewItem): boolean => !["other", "claims", "measurements"].includes(i.section);
+  const change = (i: ViewItem): boolean => !["other", "measurements"].includes(i.section);
   return (citing.find((i) => overlap(i) && change(i)) ?? citing.find(overlap) ?? citing.find(change) ?? citing[0])?.id;
 }
 
@@ -115,7 +113,7 @@ export const highLevelChanges = (view: ReportView): ViewItem[] => view.changes ?
 /** What names a high-level change in a question: its id, its text and the places its bullet cites. */
 function describeChange(change: ViewItem): string {
   const where = change.cites.slice(0, 4).map((c) => (c.start > 0 ? `${c.path}:${c.start}${c.end > c.start ? `-${c.end}` : ""}` : c.path)).join(", ");
-  return `${change.id} "${short(change.text, 140)}" (${where})`;
+  return `${change.id} "${change.text.replace(/\s+/g, " ").trim()}" (${where})`;
 }
 
 /** The required questions (design-pr-review-split §3.2), in the order the Q&A shows them: by high-level change, then type. */
@@ -131,7 +129,7 @@ export function requiredQuestions(inp: QuestionInputs): RequiredQuestion[] {
   if (inp.kind !== "fix" && inp.design !== undefined && inp.design.docs.length > 0) out.push({ key: DESIGN_TYPE, type: DESIGN_TYPE, item: "", text: designText(inp.design.docs.map((d) => d.path)) });
   for (const change of inp.kind === "fix" ? [] : highLevelChanges(inp.view)) {
     const what = describeChange(change);
-    out.push({ key: `purpose:${change.id}`, type: "purpose", item: change.id, text: `What is the purpose of this change, ${what}? Answer from the pull request's text, commit messages and linked issue when they state it (quote them), else say that none states it.` });
+    out.push({ key: `purpose:${change.id}`, type: "purpose", item: change.id, text: `What is the purpose of this change, ${what}? Answer from the linked issue, the code and its comments, or the pull request's own text when it says so (then it is already told: do not ask the author for it), else say that none states it.` });
     out.push({
       key: `${FEATURE_TYPE}:${change.id}`,
       type: FEATURE_TYPE,

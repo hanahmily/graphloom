@@ -23,6 +23,8 @@ export interface ViewItem {
   text: string;
   cites: Cite[];
   facts: string[];
+  /** A high-level change's title in everyday words, for a question the first page shows. */
+  title?: string;
 }
 
 export interface ReportView {
@@ -64,7 +66,7 @@ export function reportViewOf(text: string): ReportView | undefined {
   }
   // A large report is asked about per high-level change, one for each `whatsNew` bullet (design §7.6).
   const whatsNew = isObject(json.briefing) && Array.isArray(json.briefing.whatsNew) ? json.briefing.whatsNew : [];
-  const changes: ViewItem[] = whatsNew.flatMap((w, n) => (isObject(w) && typeof w.text === "string" && Array.isArray(w.cites) ? [{ id: highLevelId(n + 1), section: "highlevel", text: w.text, cites: w.cites as Cite[], facts: [] }] : []));
+  const changes: ViewItem[] = whatsNew.flatMap((w, n) => (isObject(w) && typeof w.text === "string" && Array.isArray(w.cites) ? [{ id: highLevelId(n + 1), section: "highlevel", text: w.text, cites: w.cites as Cite[], facts: [], ...(typeof w.title === "string" && w.title !== "" ? { title: w.title } : {}) }] : []));
   // When the claim check left no capability, the coarsest report items stand in as the high-level changes, for every question type alike.
   if (changes.length === 0) changes.push(...coarsestChanges(items));
   const m = isObject(json.measurements) ? json.measurements : {};

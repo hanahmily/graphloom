@@ -122,24 +122,24 @@ const NO_FINDING = { outcome: "none" as const, case: "", command: "", observed: 
 
 function defaultAnswer(q: Question, _sym: SymbolDef | undefined, _record: MetricsRecord | undefined, hasDeps: boolean, testPath?: string): Answer {
   const searches = (names: string[]): Answer["searches"] => names.map((pattern) => ({ pattern, tree: "base", paths: [], ignoreCase: false as const, hits: 0 }));
-  const base: Answer = { question: q.id, answer: "", status: "answered", none_found: false, reusable: false, equivalents: [], citations: [], searches: [], inventory: [], metrics: [], proposal: { ...emptyProposal }, finding: { ...NO_FINDING } };
+  const base: Answer = { question: q.id, answer: "", short: "", stated: { source: "none", quote: "" }, status: "answered", none_found: false, reusable: false, equivalents: [], citations: [], searches: [], inventory: [], metrics: [], proposal: { ...emptyProposal }, finding: { ...NO_FINDING } };
   switch (q.type) {
     case "purpose":
-      return { ...base, answer: "Nothing the pull request's text, its commits or the code comments state why this change is made.", status: "needs author", searches: searches(["retention|purpose|why", "the pull request's title, body and commit messages (read)", "comments next to the change (read)"]) };
+      return { ...base, answer: "Neither the pull request, its commits nor the code comments state why this change is made.", short: "Nothing says why this part is needed.", status: "needs author", searches: searches(["retention|purpose|why", "the pull request's title, body and commit messages (read)", "comments next to the change (read)"]) };
     case "bug-real":
-      return { ...base, answer: "The reproducing case fails on the base with the reported symptom.", citations: [], finding: { outcome: "fails-on-base", case: "func TestReproducesTheBug(t *testing.T) {\n\tif got := Reported(); got != want {\n\t\tt.Fatalf(\"got %v\", got)\n\t}\n}", command: "go test ./pkg/... -run TestReproducesTheBug", observed: "--- FAIL: TestReproducesTheBug (0.00s)\n    repro_test.go:9: got 0", statement: "" } };
+      return { ...base, answer: "The reproducing case fails on the base with the reported symptom.", short: "Yes. A small test shows the fault before the change.", citations: [], finding: { outcome: "fails-on-base", case: "func TestReproducesTheBug(t *testing.T) {\n\tif got := Reported(); got != want {\n\t\tt.Fatalf(\"got %v\", got)\n\t}\n}", command: "go test ./pkg/... -run TestReproducesTheBug", observed: "--- FAIL: TestReproducesTheBug (0.00s)\n    repro_test.go:9: got 0", statement: "" } };
     case "design-decision":
-      return { ...base, answer: "No design document, comment or history says this behavior is intended.", searches: searches(["intended|by design|trade-?off", "design|decision|compromise"]), finding: { outcome: "not-a-decision", case: "", command: "", observed: "", statement: "searched the design documents, comments and history for a statement that this is intended; none" } };
+      return { ...base, answer: "No design document, comment or history says this behavior is intended.", short: "No. Nothing in the project says the old behavior was wanted.", searches: searches(["intended|by design|trade-?off", "design|decision|compromise"]), finding: { outcome: "not-a-decision", case: "", command: "", observed: "", statement: "searched the design documents, comments and history for a statement that this is intended; none" } };
     case "test-gap":
       return testPath !== undefined
-        ? { ...base, answer: "The nearest tests of the changed code only parse valid input. The test the pull request adds sends the input that fails and checks the error, so the gap is closed.", citations: [{ path: testPath, tree: "head", start: 7, end: 10, quote: "func TestParseTTLRejectsTrailingUnit" }], searches: searches(["func Test.*", "_test.go near the changed code"]), finding: { outcome: "gap-closed", case: "", command: "", observed: "the added test sends a trailing unit and checks that the error is returned", statement: "The existing tests only parse valid input, so none sent a trailing unit; the added test does." } }
-        : { ...base, answer: "The nearest tests of the changed code check the happy path only, and the pull request adds no test.", searches: searches(["func Test.*", "_test.go near the changed code"]), finding: { outcome: "not-closed", case: "", command: "", observed: "the pull request adds no test", statement: "The existing tests of this package only parse valid input, so none of them sends the input that fails." } };
+        ? { ...base, answer: "The nearest tests of the changed code only parse valid input. The test the pull request adds sends the input that fails and checks the error, so the gap is closed.", short: "The old tests only used good input. The new test sends the bad input, so the fault would be caught.", citations: [{ path: testPath, tree: "head", start: 7, end: 10, quote: "func TestParseTTLRejectsTrailingUnit" }], searches: searches(["func Test.*", "_test.go near the changed code"]), finding: { outcome: "gap-closed", case: "", command: "", observed: "the added test sends a trailing unit and checks that the error is returned", statement: "The existing tests only parse valid input, so none sent a trailing unit; the added test does." } }
+        : { ...base, answer: "The nearest tests of the changed code check the happy path only, and the pull request adds no test.", short: "The tests only use good input, and no test was added for the bad one.", searches: searches(["func Test.*", "_test.go near the changed code"]), finding: { outcome: "not-closed", case: "", command: "", observed: "the pull request adds no test", statement: "The existing tests of this package only parse valid input, so none of them sends the input that fails." } };
     case "design-match":
-      return { ...base, answer: "The change implements what the linked design asks for.", citations: [{ path: "docs/design/README.md", tree: "base", start: 1, end: 2, quote: "A change does one thing, so it can be reviewed and reverted alone." }], finding: { outcome: "matches", case: "", command: "", observed: "", statement: "Implements: the parser the design asks for.\nDeviates: none.\nLeaves out: none." } };
+      return { ...base, answer: "The change implements what the linked design asks for.", short: "Yes, it does what its design asks for.", citations: [{ path: "docs/design/README.md", tree: "base", start: 1, end: 2, quote: "A change does one thing, so it can be reviewed and reverted alone." }], finding: { outcome: "matches", case: "", command: "", observed: "", statement: "Implements: the parser the design asks for.\nDeviates: none.\nLeaves out: none." } };
     case FEATURE_TYPE:
-      return { ...base, answer: `The codebase has no feature or mechanism that does what ${q.item} adds (no declaration with its names or variants, its key types or its key tokens), and no declared library does it${hasDeps ? "; no dependency's source is available here to read, so that is only what the searches and the manifests show" : ""}.`, none_found: true, status: hasDeps ? "partially answered" : "answered", searches: searches([`\\b${q.item}\\b`, "func .*\\(.*\\).*", "key tokens of the change"]) };
+      return { ...base, answer: `The codebase has no feature or mechanism that does what ${q.item} adds (no declaration with its names or variants, its key types or its key tokens), and no declared library does it${hasDeps ? "; no dependency's source is available here to read, so that is only what the searches and the manifests show" : ""}.`, short: hasDeps ? "Nothing like it was found in the project. The libraries it uses could not be read." : "No, nothing in the project does this yet.", none_found: true, status: hasDeps ? "partially answered" : "answered", searches: searches([`\\b${q.item}\\b`, "func .*\\(.*\\).*", "key tokens of the change"]) };
     default:
-      return { ...base, answer: "Answered from the code.", searches: searches(["other"]) };
+      return { ...base, answer: "Answered from the code.", short: "The code answers this.", searches: searches(["other"]) };
   }
 }
 
@@ -147,7 +147,8 @@ function defaultAnswer(q: Question, _sym: SymbolDef | undefined, _record: Metric
 export function defaultNecessity(title: string): Necessity {
   return {
     conclusion: "necessary",
-    rationale: "The failure the pull request describes is possible on the base, the change keeps the system's design, and no existing way does it.",
+    short: "Yes. The problem can happen today, and nothing in the project solves it yet.",
+    rationale: "The failure is possible on the base, the change keeps the system's design, and no existing way does it.",
     problem: {
       claim: `The pull request is titled "${title}": it describes a behavior the base lacks.`,
       quotes: [{ source: "title", quote: title }],
@@ -183,7 +184,7 @@ export function qaScenario(i: QaInput): QaScenario {
   const base = spec.base ?? {};
   // The report as the Report stage wrote it: every item, with the ids the Q&A refers to.
   const items = numbered(i.good, { sections: i.sections }).map(({ id, section, item }) => ({ id, section, text: item.text, cites: item.cites, facts: item.facts }));
-  const view: ReportView = { items, changes: i.good.whatsNew.map((w, n) => ({ id: highLevelId(n + 1), section: "highlevel", text: w.text, cites: w.cites, facts: [] })), records: [...i.records] };
+  const view: ReportView = { items, changes: i.good.whatsNew.map((w, n) => ({ id: highLevelId(n + 1), section: "highlevel", text: w.text, cites: w.cites, facts: [], title: w.title })), records: [...i.records] };
   // Symbols, as the graph derives them from the head files, the patches and the base's declarations.
   const baseByPath = new Map<string, Set<string>>();
   const parsed = parseBaseDefinitions(base.defs ?? "", packs[0]!);
@@ -197,7 +198,7 @@ export function qaScenario(i: QaInput): QaScenario {
   const large = isLarge(i.reportMode ?? STANDARD);
   const changes = view.changes ?? [];
   // A purpose the pull request's text states is what the answerer answers the purpose question with, quoting it.
-  const stated = new Map<string, { source: string; quote: string }>();
+  const stated = new Map<string, Pick<NonNullable<QaSpec["purposes"]>[number], "source" | "quote">>();
   for (const p of spec.purposes ?? []) {
     const item = p.item !== undefined ? changes.find((x) => x.id === p.item) : changes.find((c) => items.some((it) => it.section === p.section && it.text.slice(0, 220) === c.text));
     if (item !== undefined && quoteInPinned(p.quote, p.source, pinned)) stated.set(item.id, { source: p.source, quote: p.quote });
@@ -214,7 +215,7 @@ export function qaScenario(i: QaInput): QaScenario {
   const testPath = i.files.map((f) => f.path).find((path) => /_test\.go$/.test(path));
   const first: Answer[] = questions.map((q) => {
     const quoted = q.type === "purpose" ? stated.get(q.item) : undefined;
-    const dflt = quoted !== undefined ? { ...defaultAnswer(q, symOf(q), recordOf(q), deps.length > 0, testPath), answer: `The pull request's ${quoted.source} states it: "${quoted.quote}".`, status: "answered" as const } : defaultAnswer(q, symOf(q), recordOf(q), deps.length > 0, testPath);
+    const dflt = quoted !== undefined ? { ...defaultAnswer(q, symOf(q), recordOf(q), deps.length > 0, testPath), answer: `The pull request's ${quoted.source === "body" ? "description" : quoted.source} says why, and the code does it.`, short: "The author says why, and the code does it.", stated: { source: quoted.source, quote: quoted.quote }, status: "answered" as const } : defaultAnswer(q, symOf(q), recordOf(q), deps.length > 0, testPath);
     return spec.answer !== undefined ? spec.answer(q, symOf(q), recordOf(q), dflt) : dflt;
   });
   const revised = spec.revise !== undefined ? questions.flatMap((q, n) => (spec.checks?.[0]?.(q, first[n]!)?.verdict === "unsupported" ? [spec.revise!(q, symOf(q), first[n]!)] : [])) : [];

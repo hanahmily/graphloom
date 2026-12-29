@@ -24,7 +24,6 @@ const BASE: ReadonlyArray<Pick<Section, "id" | "title" | "meaning">> = [
   { id: "removed", title: "Anything deleted or deprecated", meaning: "Deleted files and declarations, and deprecation markers." },
 ];
 const OTHER: Pick<Section, "id" | "title" | "meaning"> = { id: "other", title: "Other changes", meaning: "Tests, docs, build files and refactors that fit no other section." };
-const CLAIMS: Pick<Section, "id" | "title" | "meaning"> = { id: "claims", title: "What the PR says vs what it changes", meaning: "Only factual mismatches between the PR's own text and the diff. Each entry quotes and cites, and judges neither side." };
 const MEASUREMENTS: Pick<Section, "id" | "title" | "meaning"> = { id: "measurements", title: "Measurements", meaning: "Built by the graph from measurement records; the reporter does not write it." };
 
 /** Sections whose items the reporter writes: the template without Measurements. */
@@ -35,8 +34,8 @@ export function reporterSections(profile: Pick<Profile, "sections">): Section[] 
 /**
  * The run's section list: the template in the maintainer's order, each
  * section retitled, given its repository meaning, routing and detectors by
- * the profile; profile-added sections sit before `other`, and `claims` and
- * `measurements` stay last.
+ * the profile; profile-added sections sit before `other`, and `measurements`
+ * stays last. A profile's entry for `claims`, a section reports had while they used the description, is ignored.
  */
 export function templateFor(profile: Pick<Profile, "sections">): Section[] {
   const byId = new Map(profile.sections.map((s) => [s.id, s]));
@@ -51,7 +50,7 @@ export function templateFor(profile: Pick<Profile, "sections">): Section[] {
       required,
     };
   };
-  const known = new Set([...BASE.map((b) => b.id), OTHER.id, CLAIMS.id, MEASUREMENTS.id]);
+  const known = new Set([...BASE.map((b) => b.id), OTHER.id, "claims", MEASUREMENTS.id]);
   const added = profile.sections.filter((s) => !known.has(s.id)).map((s) => build({ id: s.id, title: s.id, meaning: "" }, false));
-  return [...BASE.map((b) => build(b, true)), ...added, build(OTHER, true), build(CLAIMS, true), build(MEASUREMENTS, true)];
+  return [...BASE.map((b) => build(b, true)), ...added, build(OTHER, true), build(MEASUREMENTS, true)];
 }

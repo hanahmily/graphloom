@@ -191,7 +191,7 @@ Two keys serve the newcomer reader and the design check (0.16.0):
 
 | Stage | Requirement | Statement (abridged) | Validator |
 |---|---|---|---|
-| Fetch | `pr-snapshot`, `head-checked-out` | As in [PR review §5](design-pr-review-graph.md#5-stages-and-requirements) | `pr-snapshot`, `head-tree` |
+| Fetch | `pr-snapshot`, `head-checked-out` | As in [PR review §5](design-pr-review-graph.md#5-stages-and-requirements), with the issue the pull request says it fixes when it may be read ([PR review §6.14](design-pr-review-graph.md#614-a-report-a-newcomer-can-read)) | `pr-snapshot`, `head-tree` |
 | Fetch | `prior-ledger` | The ledger was read or recorded absent, its `design` section (a v1 ledger migrated in memory). When the section holds the Q&A of an earlier head, N1's carry inputs were read ([§7](#7-a-later-head)), or the reason N1 is asked again was recorded. No Docker image is probed | `review-scope` |
 | Report | `change-report` | As in PR review §5, with N1 and the Q&A pending until Answers | `change-report` |
 | Report | `measurements` | Complexity and nesting at the head and, for a modified function, at the base, by the pinned static tools under bwrap; no coverage, CRAP or mutation ([§6](#6-measurements-in-round-1)) | `measurements` |
@@ -233,7 +233,7 @@ capability)". The required set is the same in standard and large mode.
 | Type | Asked for |
 |---|---|
 | `necessity` | Always, first, id `N1` ([§5.6](#56-the-necessity-question-n1)) |
-| `purpose` | Every high-level change. The answerer answers from a cited code comment, design document or call site, or from the pull request's title, body or a commit message by quoting in double quotes the exact words that state it (the quote must lie in that text, whitespace collapsed); with neither it answers `needs author` |
+| `purpose` | Every high-level change. The answerer answers from a cited code comment, design document or call site, or from the linked issue, or the pull request's title, body or a commit message when it states it: `stated` then has the source and a quote that must lie in that text, whitespace collapsed ([§5.8](#58-short-answers-and-the-description-as-a-claim)); with neither it answers `needs author` |
 | `existing-feature` | Every high-level change: does the codebase already have this feature or mechanism, or does a declared library do it? One question, one answer |
 | `bug-real`, `design-decision`, `test-gap` | A fix (or an unsure kind): `B1`, `B2`, `B3`, below |
 | `design-match` | A feature (or an unsure kind) linked to a design: `D1`, [§5.1.2](#512-is-the-pull-request-linked-to-a-design). Absent when no design is linked |
@@ -351,7 +351,8 @@ searches the whole base tree itself, with `git grep <base>` and `git show
 workspace mounted read-only;
 [core design](design-typescript-core.md#a-jobs-own-confinement)), or with Read,
 Grep and Glob over the exported **base tree** (below), and reads library source in
-the mounted caches. It runs on Claude Code or Codex. Every answer has three parts:
+the mounted caches. It runs on Claude Code or Codex. Every answer has three parts, and a short form of the
+first for the report's first page ([§5.8](#58-short-answers-and-the-description-as-a-claim)):
 
 - **The answer:** what exists, in factual terms, for example "`ParseDuration`
   (pkg/timestamp/duration.go:30) parses the same `<n><unit>` grammar and is called
@@ -490,13 +491,13 @@ copies are `report.json` (`pr-change-report-v1`), `qa.json` (`pr-qa-v1`) and
 latest head's three, which is what `pr-review` reads as its context.
 
 The briefing's verdict says **Open items for the author: n**, and its open list
-names those items, each with its kinds, the first lines of its answer and a link
+names those items, each with its kinds, its answer and a link
 into the appendix; every other question is a count. They are round 1's open
 items ([§8](#8-the-gate)), not a separate rule: the Answers stage writes the
 briefing before the gate runs, so it calls the gate's own pure function
 (`openItems` in `src/round1.ts`) on the `qa.json` and `necessity.json` it writes
-and the pull request's changed files. `review.md`, `review.html` (a tile beside
-the question grid), `review-appendix.html` and the posted review's first line
+and the pull request's changed files. `review.md`, `review.html` (a tile of the
+summary), `review-appendix.html` and the posted review's first line
 (`Changes requested: <n> open`) therefore count the same items; a `partially
 answered` answer, an `existing` item and N1 when it is not `necessary` count, as
 the gate counts them. The question grid and the Q&A headings still count answers
@@ -514,7 +515,7 @@ buffered, with a background worker flushing it.
 
 | Part | The answerer must |
 |---|---|
-| 1. **Is the problem real on the base?** | Quote the claimed problem from the pull request's title, body or a commit message (the quote must match the pinned text). Trace the base behavior through the **base code**, each step citing `path:line` in the base tree, and say whether the claimed failure can happen on the base (`yes`, `no`, `unclear`). This graph runs no test, so the answer says `not attempted` and rests on the trace |
+| 1. **Is the problem real on the base?** | Say the claimed problem in its own words, and quote where it is stated: the linked issue, the pull request's title, body or a commit message (the quote must match the pinned text; one of the body is then recorded as a digest, [§5.8](#58-short-answers-and-the-description-as-a-claim)). Trace the base behavior through the **base code**, each step citing `path:line` in the base tree, and say whether the claimed failure can happen on the base (`yes`, `no`, `unclear`). This graph runs no test, so the answer says `not attempted` and rests on the trace |
 | 2. **Does the fix fit the system's design?** | Search the repository's design and architecture documents (the profile's `questions.designDocs` globs, its `context` documents and `docs/`) and the code comments that state intent, listing every search as a structured record. Cite the **design statement** and the **changed lines** and say whether the change `preserves` or `breaks` them, is `unrelated`, or that no design statement is `not stated`. When the profile names a principles file, also one verdict per applicable principle ([§5.6.1](#561-project-design-principles)) |
 | 3. **Is there a simpler or existing way?** | Say whether the caller, another layer or an existing mechanism already handles it, or the fix belongs elsewhere, and cite where |
 
@@ -667,6 +668,27 @@ fallback). Choosing a cheaper answerer for the batches is now the answerer's
 setting, which also answers N1; Sonnet at high effort is the cheaper option, at
 the cost of N1's judgment.
 
+### 5.8 Short answers, and the description as a claim
+
+*Decided 2026-12-29 (0.20.0, [#575](https://github.com/hanahmily/graphloom/issues/575)).* The report's rules
+([PR review §6.14](design-pr-review-graph.md#614-a-report-a-newcomer-can-read)) hold for the answers too: nothing is
+cut, nothing repeats the pull request's description, and the first page is in everyday words with no code.
+
+- **A short form.** Every answer has `short`, one or two sentences of at most 45 words that a reader who has never seen the
+  project understands: no name from the code, path, command or id, and no word of the project the sentence does not explain. N1's
+  is the conclusion with its reason. `review.html` and the published summary show it; the whole answer, with its names, citations, searches and
+  reproduction, is in the appendix and in `review.md`. The checker is given both and refuses a short form that says more than the answer.
+- **The description is a claim to check.** The answerers and their checker are the only agents given it, so that an author is not asked
+  for something already written there: a purpose the description states is `answered`, and N1 may rest on a problem it states. They never repeat it.
+- **Where it is stated.** `stated` (`{source, quote}`, `source` one of `none`, `title`, `body`, `commit`, `issue`) and N1's `problem.quotes` are checked against the pinned
+  text as before. A quote of the description is then not kept: the record holds its source, an empty `quote` and `digest`, the first 16 hexadecimal digits
+  of the SHA-256 of the description it was found in. The appendix says "The pull request itself says this; its words are not repeated here." A quote of the title, a commit or the issue is kept.
+- **Sent back once, then settled** (`answerwords.ts`). An answer that is otherwise valid goes back once for its words. After that a sentence that
+  shares a run of eight words with the description is dropped whole, a short form that still holds code is said in words, and a missing one is the
+  answer's opening sentences when they are plain, else one sentence that says how the question stands. The run never stops for a word. The evidence is not touched: citations, quotes of the code, searches and the reproduction are
+  validated and recorded as before. Words an answer shares with a document it cites are that document's, not the description's.
+- **Older records.** `qa.json`, `necessity.json` and a ledger an earlier version wrote load as they are: an answer with no `short` gets one the same way.
+
 ## 6. Measurements in round 1
 
 The kit's parser sets `metrics.staticOnly` for this graph and turns coverage and
@@ -799,7 +821,8 @@ Publish uses the kit's post of one review
 ([PR review §8.5](design-pr-review-graph.md#85-publish)) with this graph's marker.
 
 - **Open items: one review.** One `COMMENT` review carries the open items, whole,
-  inline when anchored (at most 50), the rest in the body. Its first line is
+  inline when anchored (at most 50), the rest in the body. An item is whole: when a body has no room it loses its proposal, then the last
+  sentences of its answer, never part of one, and says where the rest is. Its first line is
   `Changes requested: <n> open` (earlier items included), its second the head
   marker `<!-- graphloom-intake-review: <head> <nonce> -->`, its third says it is
   the intake review (round 1) and that the PR review (`pr-review`) reviews the
@@ -811,9 +834,10 @@ Publish uses the kit's post of one review
   never this graph's.
 - **Clean: one review all the same** (0.12.0; the review is how the report reaches the
   pull request). A clean round 1 posts one `COMMENT` review with no item: first line
-  `Intake review: no open items`, the head marker, a summary of three to five lines
+  `Intake review: no open items`, the head marker, a summary of a few lines
   from the report and the Q&A (kind and verdicts: needed, bug reproduced, by design;
-  what the change does; why; size and GitHub checks), the `[Full report](<url>)` line
+  the problem; one example; what the change does; size and GitHub checks), each text whole, in
+  everyday words and with nothing of the pull request's description ([§5.8](#58-short-answers-and-the-description-as-a-claim)), the `[Full report](<url>)` line
   when the report is published, and a line saying the PR review follows. Open items,
   when there are any, are listed below the same summary. It is posted, reconciled and
   recorded like any review of this graph: one per head (the idempotency key and the head
@@ -947,7 +971,9 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 | `answer-reuses-existing-feature` | The base's `schedule` does what the change needs and the line the pull request adds calls it: the answer claims the reuse at that line, the checker supports it, round 1 notes it and is clean |
 | `answer-no-library-with-whole-repo-search` | "None found", with the whole-repository searches and every go.mod entry with its source status |
 | `answer-checker-contradicts` | The checker's own search finds an equivalent in a vendored directory: one correction |
-| `needs-author-purpose`, `purpose-stated` | A purpose nobody states is `needs author`; a stated one is recorded with its quote and not asked |
+| `needs-author-purpose`, `purpose-stated` | A purpose nobody states is `needs author`; a stated one is recorded with where it is stated and not asked |
+| `linked-issue` | The body names the issue it fixes and a design document: Fetch reads the issue, the reporter gets it and not the body, D1 is asked, and the purpose the body states is not asked of the author |
+| `wording-corrected`, `wording-settled` | A report and answers that copy the body or name code on the first page go back once; what is left after that is settled by plugin code and the run goes on |
 | `bug-fix-clean` | A fix whose added test checks the cause: B1 fails on the base, B2 finds no decision, B3 `gap-closed`; clean |
 | `bug-fix-test-symptom-only`, `bug-fix-no-test` | B3 `symptom-only` (the added test asserts only the symptom) and `not-closed` (a fix with no test): one `test-gap` item each |
 | `feature-design-matches`, `feature-design-deviates` | The body names `docs/design/README.md`: D1 is asked, a match is clean, a deviation is a `design-mismatch` item; a feature that names no design (`design-clean`) asks no D1 |
@@ -1068,6 +1094,7 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 - **0.9.0:** `comments.reportPages`: the report page is published to a Pages repository (`graphloom.github/publish-report`, executor-github 0.12.0, the runner config's `github.reportTokenEnv`) and linked from the posted review ([PR review §6.11.1](design-pr-review-graph.md#6111-publishing-the-report)). The review kit gained the key and the publication plan (pr-review 1.3.8, pr-maintain 0.8.10, issue-fix 0.37.6).
 - **0.10.0:** the report page leads with a summary box (kind, the verdicts, what it does and why, open items, size), then the open items with their evidence (the reproduction run on the base: command, output, the case folded; a quoted design decision), then what changed, the risk folded, and the questions and answers as one table in plain words ([PR review §6.11](design-pr-review-graph.md#611-the-html-report)); `qa.json` gains `kind` and `kindWhy`; `review.md` starts with the kind and the verdicts; the reporter's prompt gains a precision paragraph (review kit: pr-review 1.3.9, pr-maintain 0.8.11, issue-fix 0.37.7).
 - **0.11.0:** a leaner Report stage. (1) The diagram job is decided by plugin code (`diagramplan.ts`): a fix draws no data flow, a feature or an unsure kind draws the features that have a path (two stages and a flow), and only a lifecycle with at least two transitions counts as a state machine; when nothing is worth drawing no job is dispatched, and a job that returns no diagram at all is not asked again (the plugin's own drawing stands). (2) The reporter's result is repaired in code before it is validated (review kit `repair.ts`): an overview over six sentences keeps its first four, a change's two sentences are joined into one, a cite's `symbol` hint the patch does not contain is cleared, an item over its bound is cut at a sentence, a feature named by two changes stays with the first, a core file no cite names is left out; before, each of these sent the reporter a correction (every run of #1551 and #1552 had one). What code cannot fix (a cite outside the hunks, no cite for the only core file) still goes back. (3) `areas` is already `[]` outside large mode and costs no work. Review kit: pr-review 1.3.10, pr-maintain 0.8.12, issue-fix 0.37.8.
+- **0.20.0:** A report a newcomer can read ([PR review §6.14](design-pr-review-graph.md#614-a-report-a-newcomer-can-read), [§5.8](#58-short-answers-and-the-description-as-a-claim), [#575](https://github.com/hanahmily/graphloom/issues/575)). (1) No text a person reads is cut: over its budget `review.html` folds whole blocks in a fixed order, never the problem, the example or what the change does. (2) Nothing of the pull request's description is in a report or a posted review: the reporter and the diagram job are not given it, a text that shares a run of eight words with it is sent back once and then loses the sentence, and the answerers read it only as a claim to check, so an author is not asked for what it states. (3) `review.html` has no path, identifier or code; the appendix has them all, the cards' code, the files to read first and the risk map included. (4) Everyday words, checked against `report.glossary` and the names of the diff; every answer has a `short` form (`answers-v1` and `necessity-v1` gain `short`, answers gain `stated`). Fetch reads the linked issue. The `claims` section, the purpose's source and quote and the **Terms** line of the review are gone. Records and reports of earlier versions still load. Kit: pr-review 1.9.0, issue-fix 0.43.3, pr-maintain 0.22.1.
 - **0.19.0:** N1 gives two findings, `rare-edge-case` and `over-strict-scope`; the answer checker judges each, and only a `supported` one stops the run on the declared approval `pr-validity` (`verdict=valid|invalid`, `reason`; `needs: "decision"`), before another question or the post. `valid` goes on as today; `invalid` posts one review (`Intake review: invalid`, the maintainer's reason, the evidence, the report link), then closes the pull request with `graphloom.github/close-pull` (runner config `github.closeTokenEnv`; without it the run stops `closing not enabled`, `needs: authority`), moves `gl:intake-review` to `gl:invalid` (`stageLabels.invalid`) and ends `invalid-closed`. `necessity-v1` and `answer-check-v1` carry a required `findings`, and records without it still read. Without an answer checker (the shipped profile), a cited finding stops the run all the same, said to be unchecked: the stop only asks the maintainer. Kit: `stageLabels.invalid` (pr-review 1.8.1, issue-fix 0.43.2, pr-maintain 0.20.1). executor-github 0.19.0. A run without a stopping finding is unchanged ([§5.6.2](#562-findings-and-the-maintainers-validity-decision)).
 - **0.12.0:** A clean round 1 posts one `COMMENT` review too (`Intake review: no open items`, a 3–5 line summary, the report link); `comments.designPassedNote` is ignored. Backticks in the report's prose render as `<code>` in `review.html`. N1's search limit is repaired in code (the first 12 searches kept) so the answers stage does not run twice. The profile gains `toolchains` (the graph declares them; `{ "go": "from:go.mod" }` runs the bug check on the target repository's Go). Kit: profile `toolchains` (pr-review 1.3.11, pr-maintain 0.8.13, issue-fix 0.37.9 vendor it).
 - **0.12.1:** The published report carries its appendix: the pages are sent gzipped when the plain pair does not fit one executor input (executor-github 0.12.1 unpacks them), so `review-appendix.html` is published next to `review.html` and the page's links resolve; a pair that does not fit even packed leaves the appendix out, removes the links to it and says so in the result line. Kit: pr-review 1.3.12, pr-maintain 0.8.14, issue-fix 0.37.10.

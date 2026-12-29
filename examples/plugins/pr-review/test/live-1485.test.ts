@@ -6,6 +6,7 @@
  * and its state, and nest correctly wherever they are embedded; a verifier's factual correction of a confirmed finding reaches the
  * posted text, and `draft-composed` refuses a draft that ignores it; a verification recorded under v1 still reads.
  */
+import { firstPageProblems } from "../src/kit/firstpage.js";
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { round1Section, round1Status, MAX_ROUND1_QUESTION, type Round1Status } from "../src/context.js";
@@ -248,8 +249,10 @@ describe("the review-layer scenario with a verifier's correction, end to end", (
   });
 
   it("renders the HTML pages with the corrected text", () => {
-    const html = writtenDraftFiles(evidence).html;
-    expect(html.state).toBe("read");
-    if (html.state === "read") expect(html.value).toContain(corrected);
+    const { html, appendix } = writtenDraftFiles(evidence);
+    expect([html.state, appendix.state]).toEqual(["read", "read"]);
+    if (appendix.state === "read") expect(appendix.value).toContain(corrected);
+    // The first page counts the findings; their text, which names code, is in the appendix (design §6.14).
+    if (html.state === "read") expect(firstPageProblems(html.value)).toEqual([]);
   });
 });

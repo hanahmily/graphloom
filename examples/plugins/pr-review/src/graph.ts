@@ -39,6 +39,7 @@ import {
 import { attemptEvidence, noteAttempt, readAttempts } from "./kit/attempt.js";
 import { commandJobProblem, fitJob } from "./kit/bounds.js";
 import { analyze, reportFlowOf, type Analysis } from "./kit/analysis.js";
+import { linkedIssueRefs, nextIssueRead, readableIssues } from "./kit/linkedissue.js";
 import { STAGE_CODE_REVIEW, STAGE_LABELS, TRANSITION_STAGE_LABEL, transitionJob, transitionState } from "./kit/stagelabels.js";
 import { checkoutCommand, GIT_ENV, GUARD_REFUSED, guardCommand, headTreeCommand, ledgerReadCommand, pinnedBase, reviewDirCommand } from "./kit/commands.js";
 import {
@@ -52,6 +53,7 @@ import {
   ENV_PLUGIN_ROOT,
   ENV_WORKTREE,
   FETCH_STAGE,
+  GET_ISSUE,
   GET_VIEWER,
   LEDGER_MOVED,
   PART_BASE,
@@ -161,7 +163,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
   const requirements: Requirement[] = [
     {
       id: REQUIREMENT_SNAPSHOT,
-      statement: `The pull request's metadata, every changed file with its patch, every commit, review, review comment and review thread (with resolution), and the head's check runs were read completely from GitHub for the one head the request names. It has at most ${profile.limits.hardMaxFiles} files and ${profile.limits.hardMaxPatchBytes} bytes of patch (past them it is refused). Over ${profile.limits.maxFiles} files or ${profile.limits.maxPatchBytes} bytes of patch it is reviewed in large mode, which is recorded with the limit passed and its value, and its changed files are partitioned into areas by a deterministic rule (by first path segment; a group over ${profile.limits.areaMaxBytes} bytes of patch splits by its next segment, or into runs of files by path; sibling groups under ${profile.limits.areaMinBytes} bytes merge; files under the profile's excludeRoots form the generated area) that is recomputed from the files; a file for which the host gave no patch is recorded as such, never a failure. It touches nothing under .graphloom/.${SUPERSEDED_CLAUSE}`,
+      statement: `The pull request's metadata, every changed file with its patch, every commit, review, review comment and review thread (with resolution), and the head's check runs were read completely from GitHub for the one head the request names. It has at most ${profile.limits.hardMaxFiles} files and ${profile.limits.hardMaxPatchBytes} bytes of patch (past them it is refused). Over ${profile.limits.maxFiles} files or ${profile.limits.maxPatchBytes} bytes of patch it is reviewed in large mode, which is recorded with the limit passed and its value, and its changed files are partitioned into areas by a deterministic rule (by first path segment; a group over ${profile.limits.areaMaxBytes} bytes of patch splits by its next segment, or into runs of files by path; sibling groups under ${profile.limits.areaMinBytes} bytes merge; files under the profile's excludeRoots form the generated area) that is recomputed from the files; a file for which the host gave no patch is recorded as such, never a failure. When this run writes a report of its own, the issue the pull request says it fixes is read too, when it is in this repository or the profile's public issues tracker; a read that fails, or a runner that serves no such read, leaves it out and stops nothing. It touches nothing under .graphloom/.${SUPERSEDED_CLAUSE}`,
       evidenceSchema: "github-read-v1",
     },
     {
@@ -181,7 +183,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_REPORT,
-      statement: `When the context source is prelude: every template section is present, with cited items or an explicit None; every citation lies inside the pull request's diff on the side it names; every changed file (a renamed file under both names, a deleted file too) and every detector fact is cited, and no item carries a severity, finding or verdict. report.json, ${REVIEW_MD}, ${REVIEW_HTML} and ${REVIEW_APPENDIX_HTML} hold exactly that report, rendered by plugin code (a briefing with what is new, the scope, the features' data flow drawn with the vendored diagram-design skill (${SKILL_DIR}) or by the plugin when a drawing fails its checks, at most ${MAX_DIAGRAMS} diagrams of at most ${MAX_DIAGRAM_BYTES} characters, what to check, the hotspots and the areas), the briefing's verdict line saying there is no intake review in this run and no open questions or Q&A part. In large mode (over the profile's maxFiles or maxPatchBytes) one reporter job is given a bounded digest (the interface files' patches at most ${INTERFACE_PATCH_BYTES} bytes) and reports at a high level; an item's text is at most ${MAX_ITEM_CHARS} characters. When the source is intake-review or none, the Report stage writes no report of its own: ${REVIEW_MD} is the reviewers' seed, rendered by plugin code from D's report, necessity and Q&A records with this run's measurements (and the delta when D is another head), or, for none, from the pull request's metadata as untrusted blocks, its file list with the diffstat and the patches of the files in the review's scope; it recomputes from the evidence. Every HTML file is self-contained and inert, and every file is written by one command or a bounded multi-part write that the validators reconstruct and check against its digest.`,
+      statement: `When the context source is prelude: every template section is present, with cited items or an explicit None; every citation lies inside the pull request's diff on the side it names; every changed file (a renamed file under both names, a deleted file too) and every detector fact is cited, and no item carries a severity, finding or verdict. report.json, ${REVIEW_MD}, ${REVIEW_HTML} and ${REVIEW_APPENDIX_HTML} hold exactly that report, rendered by plugin code (a briefing with what is new, the scope, the features' data flow drawn with the vendored diagram-design skill (${SKILL_DIR}) or by the plugin when a drawing fails its checks, at most ${MAX_DIAGRAMS} diagrams of at most ${MAX_DIAGRAM_BYTES} characters, what to check, the hotspots and the areas), the briefing's verdict line saying there is no intake review in this run and no open questions or Q&A part. The reporter, the claim checker and the diagram job are given the title, the commit messages and the linked issue as untrusted blocks, never the pull request's description, and no text of the report repeats it (a shared run of eight words, code, the title and the linked issue left out, is sent back once, and a sentence that still holds one is dropped whole). ${REVIEW_HTML} is one page in everyday words with no path, identifier or code, and no text on it is cut: over its budget of words, whole blocks go into closed folds, never the problem, the example or what the change does. ${REVIEW_APPENDIX_HTML} holds everything else. In large mode (over the profile's maxFiles or maxPatchBytes) one reporter job is given a bounded digest (the interface files' patches at most ${INTERFACE_PATCH_BYTES} bytes) and reports at a high level; an item's text is asked to keep to ${MAX_ITEM_CHARS} characters (sent back once for it, then kept whole). When the source is intake-review or none, the Report stage writes no report of its own: ${REVIEW_MD} is the reviewers' seed, rendered by plugin code from D's report, necessity and Q&A records with this run's measurements (and the delta when D is another head), or, for none, from the pull request's metadata as untrusted blocks, its file list with the diffstat and the patches of the files in the review's scope; it recomputes from the evidence. Every HTML file is self-contained and inert, and every file is written by one command or a bounded multi-part write that the validators reconstruct and check against its digest.`,
       evidenceSchema: "change-report-v1",
     },
     {
@@ -392,7 +394,7 @@ function commandJob(stageId: string, instruction: string, commands: JobSpec["inp
   return { stageId, kind: "command", purpose: "diagnostic", readOnly: true, instruction, input: commands, ...extra };
 }
 
-function githubJob(spec: ReadSpec, input: Record<string, unknown>, stageId: string = FETCH_STAGE): JobSpec {
+function githubJob(spec: Pick<ReadSpec, "label" | "pin">, input: Record<string, unknown>, stageId: string = FETCH_STAGE): JobSpec {
   return { stageId, kind: "command", purpose: "diagnostic", readOnly: true, instruction: `Read the ${spec.label}`, executor: spec.pin, input };
 }
 
@@ -473,6 +475,12 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
   // that cannot be made is not a stop: the context is then the next source, with the reason recorded.
   const reads = designState(view.evidence, pr, { snapshot: s.snapshot });
   if (reads.state === "run") return withPrivate(dispatch(commandJob(FETCH_STAGE, "Read the intake review's report, Q&A and necessity record, and the delta since its head (read-only git; no repository code)", { commands: reads.commands.slice(0, 16), continueOnFailure: true, env: { ...GIT_ENV } }), reads.why));
+  // The issue the pull request says it fixes tells the problem in its reporter's words, for the reporter of a prelude (no other context needs it); the description is read only for the link (design §6.14). A read that fails is not a stop.
+  const issue = decideContext(reads, pr.noReport === true).source !== "prelude" ? undefined : nextIssueRead(readableIssues(linkedIssueRefs(s.snapshot.pull, pr), pr, profile), view.evidence);
+  if (issue !== undefined && view.executors?.some((e) => e.id === GET_ISSUE.id) !== false) {
+    const job: JobSpec = { ...githubJob({ label: "linked issue", pin: GET_ISSUE }, { owner: issue.owner, repo: issue.repo, number: issue.number }), onFailure: "return" };
+    return withPrivate(dispatch(job, `read the issue ${issue.owner}/${issue.repo}#${issue.number} the pull request says it fixes`));
+  }
   // The project's design principles file, read from the profile's ref or the pinned base, never the head (design §7.5.1).
   const configured = profile.questions.principles;
   const pinned = pinnedBase(view.evidence);
@@ -659,7 +667,7 @@ function report(ctx: Context, view: RunView): GraphDecision {
     return withPrivate(dispatch(commandJob(REPORT_STAGE, writeInstruction(recorded.command, `Record the context source in ${CONTEXT_JSON}`), { commands: [recorded.command] }), `record the reviewers' context source: ${context.source}${context.reasons.length > 0 ? ` (${context.reasons[0]})` : ""}`));
   }
   if (context.source !== "prelude") return measureAndWrite(ctx, view, analysis, undefined, context);
-  const flow = reportFlowOf(view.evidence, analysis, retryOf(view));
+  const flow = reportFlowOf(view.evidence, analysis, retryOf(view), true);
   switch (flow.state) {
     case "supervise":
       return supervise({ reason: flow.reason, evidenceRefs: flow.refs }, "hand the unresolved report to the supervisor");

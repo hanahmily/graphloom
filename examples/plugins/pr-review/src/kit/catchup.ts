@@ -21,7 +21,7 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { GET_PULL, PUBLISH_STAGE } from "./constants.js";
 import { agentRuns, isObject, producer } from "./evidence.js";
-import { clip } from "./escape.js";
+import { wholeSentences } from "./sentences.js";
 import type { PullRequest } from "./request.js";
 import { sameChange, identityOf } from "./samechange.js";
 import { pullFile, READS, readResult, type PullFile, type ReadSpec } from "./snapshot.js";
@@ -153,7 +153,7 @@ export function validItems(output: unknown, delta: Delta): { items: CatchUpItem[
     const key = `${raw.path}:${raw.line}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    items.push({ path: raw.path, line: raw.line, text: clip(body, MAX_ITEM_CHARS) });
+    items.push({ path: raw.path, line: raw.line, text: wholeSentences(body, (t) => t.length <= MAX_ITEM_CHARS) ?? body });
     if (items.length >= MAX_CATCHUP_ITEMS) break;
   }
   return { items, dropped: list.length - items.length };

@@ -408,7 +408,7 @@ describe("the diagram job in the graph", () => {
       const { doc } = reportOf(sim);
       expect(doc!.diagrams!.features.F1).toMatchObject({ via: "diagram-design" });
       const html = htmlOf(sim);
-      const flow = html.slice(html.indexOf("<h2>Changes</h2>"), html.indexOf("<h2>Risk map</h2>"));
+      const flow = html.slice(html.indexOf("<h2>How it works, as a picture</h2>"), html.indexOf("<h2>The parts of the change</h2>"));
       expect(flow).toMatch(/<div class="scroll"><svg class="dd" role="img" aria-labelledby="dd1-title dd1-desc"/);
       expect(flow).not.toContain("drawn by the plugin");
       expect(flow).toContain("Nightly retention sweep");
@@ -419,7 +419,7 @@ describe("the diagram job in the graph", () => {
   describe("drawings that never pass (diagram-fallback)", () => {
     const sim = simulate({ scenarioName: "diagram-fallback" });
 
-    it("goes on: the plugin draws the diagram, and review.html says the skill's drawing failed its checks and why", () => {
+    it("goes on: the plugin draws the diagram, and the appendix says the skill's drawing failed its checks and why", () => {
       expect(sim.final.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
       expect(diagramJobs(sim)).toHaveLength(2);
       const { doc } = reportOf(sim);
@@ -427,10 +427,9 @@ describe("the diagram job in the graph", () => {
       expect(drawn).toMatchObject({ via: "plugin" });
       expect((drawn as { note: string }).note).toMatch(/^drawn by the plugin: the diagram-design drawing failed its checks \(.*<script/);
       const html = htmlOf(sim);
-      const section = html.slice(html.indexOf("<h2>Changes</h2>"), html.indexOf("<h2>Risk map</h2>"));
-      // The note is a tooltip of the caption, and a paragraph in the appendix.
-      expect(section).toMatch(/<div class="cap" title="[^"]*\(drawn by the plugin: the diagram-design drawing failed its checks \(/);
-      expect(section).not.toContain("<p>");
+      const section = html.slice(html.indexOf("<h2>How it works, as a picture</h2>"), html.indexOf("<h2>The parts of the change</h2>"));
+      // The first page shows the picture; why the plugin drew it is a note of the appendix.
+      expect(section).not.toContain("drawn by the plugin");
       expect(appendixOf(sim)).toMatch(/<p>drawn by the plugin: the diagram-design drawing failed its checks \(/);
       expect(section).toContain("<svg");
       expect(section).not.toContain('class="dd"');
@@ -529,7 +528,7 @@ describe("the diagram job in the graph", () => {
     expect(order.at(-1)).toBe("diagrams-v1");
     const html = htmlOf(sim);
     expect(html).toMatch(/<svg class="dd"/);
-    expect(html).toContain("pkg/alpha rules");
+    expect(html).toContain("the small helpers");
     expect(htmlProblems(html, GITHUB)).toEqual([]);
   });
 

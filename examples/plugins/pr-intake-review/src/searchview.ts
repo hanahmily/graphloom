@@ -17,7 +17,7 @@ const hits = (n: number): string => `${n} hit${n === 1 ? "" : "s"}`;
  */
 export function searchLine(s: MeasuredSearch, width: number): string {
   const head = `\`${flat(s.pattern, width)}\` (${searchWhere(s)})`;
-  if (s.measured === undefined) return `${head} → reported ${hits(s.hits)}, not measured${s.note !== undefined ? ` (${flat(s.note, 160)})` : ""}`;
+  if (s.measured === undefined) return `${head} → reported ${hits(s.hits)}, not measured${s.note !== undefined ? ` (${s.note.replace(/\s+/g, " ").trim()})` : ""}`;
   if (s.measured === s.hits) return `${head} → ${hits(s.measured)} (measured)`;
   return `${head} → measured ${hits(s.measured)} in ${s.files ?? 0} file${s.files === 1 ? "" : "s"} (reported ${s.hits}: mismatch)`;
 }

@@ -8,6 +8,7 @@ import type { Answer } from "../src/answers.js";
 import { priorFileCommand, priorFileText } from "../src/incremental.js";
 import type { Question } from "../src/questions.js";
 import { incrementalRehearsal, REHEARSAL_HEAD } from "../src/rehearsal.js";
+import { recordedNecessityJson } from "../src/kit/parts.js";
 import { recordedRound1 } from "../src/round1.js";
 import { answersComplete, questionsComplete } from "../src/validators.js";
 import { LedgerRepo, withLedger, type LedgerState } from "./ledgerrepo.js";
@@ -88,6 +89,34 @@ describe("a later head (design-pr-review-split §3.5): every question is asked a
     const upto = sim.evidence.findIndex((e) => (e.payload as { command?: { id?: string } }).command?.id === "ledger-write");
     const check = [questionsComplete, answersComplete].map((v) => v.evaluate({ requirementId: "x", statement: "", evidence: candidateEvidence(sim.evidence.slice(0, upto + 1), "d1"), candidateDigest: "d1", config }));
     expect(check.map((r) => r.status)).toEqual(["passed", "passed"]);
+  });
+
+  it("a ledger an earlier version wrote still loads: N1 is carried from a record with no short form and a quote of the description, which goes no further", () => {
+    const quote = "clamps a requested quota at zero, and Burst, which allows twice the quota for a short burst";
+    const older = (text: string, change: (v: Record<string, any>) => void): string => {
+      const v = JSON.parse(text) as Record<string, any>;
+      change(v);
+      return JSON.stringify(v);
+    };
+    const plain = (a: Record<string, any> | undefined): void => {
+      delete a?.short;
+      delete a?.stated;
+      if (a?.necessity !== undefined) {
+        delete a.necessity.short;
+        a.necessity.problem.quotes = [{ source: "body", quote }];
+      }
+    };
+    const head1 = state.head1!;
+    const old: LedgerState = { ...head1, qa: older(head1.qa, (v) => v.questions.forEach((q: { answer?: Record<string, any> }) => plain(q.answer))), necessity: older(head1.necessity, (v) => plain(v.answer)) };
+    expect(old.necessity).toContain(quote);
+    const sim = end(onLedger(incrementalRehearsal(config, { necessityCarried: true }), old));
+    expect(stopOf(sim)).toMatchObject({ reason: "complete", blocker: expect.stringMatching(/^intake review clean at 0123456/) });
+    const n1 = qaOf(sim).questions.find((q) => q.id === "N1")!;
+    expect(n1.carried).toEqual({ head: HEAD1 });
+    expect((n1.answer as unknown as { short: string }).short).not.toBe("");
+    const necessity = recordedNecessityJson(sim.evidence);
+    expect(necessity.state).toBe("read");
+    expect(JSON.stringify([necessity, qaOf(sim), sim.github.creates])).not.toContain("allows twice the quota for a short burst");
   });
 
   it("head 2 with the item still open: it is listed under Earlier items with a link, counted, and not posted again", () => {

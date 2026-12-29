@@ -81,7 +81,7 @@ export interface ClaimTarget {
   text: string;
   /** The citations whose files the quotes may come from; undefined for any changed file. */
   cites: Cite[] | undefined;
-  /** A stated purpose quotes the pull request's own text, matched deterministically: it needs no diff quote. */
+  /** The purpose rests on the diff or on the linked issue, which has no line to quote: it needs no diff quote. */
   quotes: "required" | "none";
   /**
    * Large mode (design §6.9): the claim's quotes are verified against the trees its cites name, each quote against the
@@ -99,9 +99,9 @@ export function summaryTargets(report: Pick<ReporterOutput, "purpose" | "overvie
   return [
     {
       id: "purpose",
-      text: `${report.purpose.source === "stated" ? `Purpose, stated (quote: "${collapse(report.purpose.quote)}")` : "Purpose, inferred from the diff"}: ${collapse(report.purpose.text)}`,
+      text: `Purpose: ${collapse(report.purpose.text)}`,
       cites: undefined,
-      quotes: report.purpose.source === "stated" ? "none" : "required",
+      quotes: "none",
     },
     { id: "overview", text: `Overview: ${collapse(report.overview)}`, cites: undefined, quotes: "required" },
   ];

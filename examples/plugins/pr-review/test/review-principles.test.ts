@@ -151,13 +151,13 @@ describe("the Review stage gives the reviewers the principles", () => {
     expect(text).toContain("- proto-compatible [round 1: no verdict]:");
   });
 
-  it("shows it in the review grid, the appendix and review.md", () => {
+  it("shows it in the appendix and review.md, and keeps its name off the first page", () => {
     const sim = run(withPrinciple("offline-idempotent"));
     const html = readParts(sim.evidence, "review-html-final", ".graphloom/review/review.html");
     const appendix = readParts(sim.evidence, "review-appendix-html-final", ".graphloom/review/review-appendix.html");
     const md = readParts(sim.evidence, "review-md-final", ".graphloom/review/review.md");
     const draft = readParts(sim.evidence, "draft-json", ".graphloom/review/draft.json");
-    expect(html.state === "read" && html.value).toContain("(breaks principle offline-idempotent)");
+    expect(html.state === "read" && html.value).not.toContain("breaks principle");
     expect(appendix.state === "read" && appendix.value).toContain("breaks principle offline-idempotent");
     expect(md.state === "read" && md.value).toContain("breaks principle offline-idempotent");
     expect(draft.state === "read" && draft.value).toContain('"principle": "offline-idempotent"');

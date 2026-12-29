@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { clipSentences, clipWords, htmlBudgetProblems, LIMITS, overBudgetNote, VISIBLE_WORDS_BUDGET, visibleText, visibleWords } from "../src/budget.js";
+import { htmlBudgetProblems, overBudgetNote, VISIBLE_WORDS_BUDGET, visibleText, visibleWords, withinBudget } from "../src/kit/pagebudget.js";
 import { writtenHtmlProblems } from "../src/validators.js";
 import { htmlPagesFrom } from "../src/html.js";
 import { recordedNecessityJson } from "../src/kit/parts.js";
@@ -17,22 +17,23 @@ describe("what a reader sees without opening a fold", () => {
     expect(visibleWords(html)).toBe(6);
   });
 
-  it("clips by words and by sentences, saying nothing when the text fits", () => {
-    expect(clipWords("a b c", 5)).toBe("a b c");
-    expect(clipWords("a b c d e f", 3)).toBe("a b c…");
-    expect(clipWords(undefined, 3)).toBe("");
-    expect(clipSentences("One two. Three four five. Six.", 4)).toBe("One two.");
-    expect(clipSentences("One two three four five six.", 3)).toBe("One two three…");
-  });
-
   it("says nothing of a page that fits, and names the breach of one that does not", () => {
     expect(overBudgetNote(VISIBLE_WORDS_BUDGET, "a.html")).toBe("");
     expect(overBudgetNote(VISIBLE_WORDS_BUDGET + 1, "a.html")).toContain(`${VISIBLE_WORDS_BUDGET + 1} words`);
     expect(overBudgetNote(VISIBLE_WORDS_BUDGET + 1, "a.html")).toContain('href="a.html"');
   });
 
-  it("has levels that only ever say less", () => {
-    for (let k = 1; k < LIMITS.length; k++) for (const key of Object.keys(LIMITS[0]!) as Array<keyof (typeof LIMITS)[0]>) expect(LIMITS[k]![key]).toBeLessThanOrEqual(LIMITS[k - 1]![key]);
+  it("folds one more whole block at a time, in the order given, and writes the page whole with a note when that is not enough", () => {
+    const page = (size: Record<string, number>) => (folded: ReadonlySet<string>, note: string): string => `<body>${Object.entries(size).map(([k, n]) => (folded.has(k) ? `<details><summary>${k}</summary>${words(n, k)}</details>` : words(n, k))).join(" ")}${note}</body>`;
+    const small = withinBudget(["a", "b"], page({ keep: 100, a: 100, b: 100 }), "x.html");
+    expect(small).not.toContain("<details>");
+    const one = withinBudget(["a", "b"], page({ keep: 400, a: 300, b: 100 }), "x.html");
+    expect(one).toContain("<summary>a</summary>");
+    expect(one).not.toContain("<summary>b</summary>");
+    const over = withinBudget(["a", "b"], page({ keep: 700, a: 300, b: 100 }), "x.html");
+    expect(over).toContain(words(700, "keep"));
+    expect(over).toContain(words(300, "a"));
+    expect(over).toContain("budget-note");
   });
 });
 
@@ -53,18 +54,27 @@ describe("review.html answers to its visible budget (design §6.12)", () => {
     expect(visibleText(review)).not.toContain("Answer in brief");
   });
 
-  it("holds for the worst report: a long summary, an example, three long files-to-read lines, six long cards, a stack and many open items", () => {
+  it("folds the parts and the open items of a big report, and never the problem, the example or what the change does", () => {
     const pages = render("bug-fix-not-reproduced", (d) => {
       d.summary.overview = `${words(60)}. ${words(60)}. ${words(60)}.`;
-      d.summary.purpose = { text: words(80), source: "inferred", quote: "" };
-      d.summary.example = { kind: "fix", label: words(40), request: words(30), beforeResult: words(30), result: words(30), input: "i", before: "b", after: "a", cite: { path: "a.go", side: "head", start: 1, end: 1, symbol: "" }, beforeCite: { path: "a.go", side: "base", start: 1, end: 1, symbol: "" } };
-      d.readFirst = [0, 1, 2].map((n) => ({ path: d.files[n % d.files.length].path, why: words(25) }));
-      d.stack = { number: 9, title: words(40), headSha: "a".repeat(40), inherited: 4, own: 2 };
-      const w = d.briefing.whatsNew[0];
-      d.briefing.whatsNew = Array.from({ length: 6 }, (_, k) => ({ ...w, title: `${words(30)} ${k}`, overview: words(40) }));
-      d.cards = d.cards?.map((c: Record<string, unknown>) => ({ ...c, title: words(30), overview: words(40) }));
+      d.summary.purpose = { text: words(80, "problem") };
+      d.summary.example = { kind: "fix", label: words(40), request: words(30, "asked"), beforeResult: words(30), result: words(30), input: "i", before: "b", after: "a", cite: { path: "a.go", side: "head", start: 1, end: 1, symbol: "" }, beforeCite: { path: "a.go", side: "base", start: 1, end: 1, symbol: "" } };
+      d.cards = Array.from({ length: 6 }, (_, k) => ({ ...d.cards[0], id: `W${k + 1}`, title: words(30, "title"), overview: words(40, "part") }));
     });
     expect(visibleWords(pages.review)).toBeLessThanOrEqual(VISIBLE_WORDS_BUDGET);
+    const seen = visibleText(pages.review);
+    for (const t of [words(80, "problem"), words(30, "asked"), `${words(60)}. ${words(60)}. ${words(60)}.`]) expect(seen).toContain(t);
+    // Folded, and whole.
+    expect(seen).not.toContain("title title");
+    expect(pages.review).toContain(words(30, "title"));
+    expect(pages.review).toContain(words(40, "part"));
+    expect(pages.review).not.toContain("…");
+  });
+
+  it("stays over the budget, whole and with a note, when what is never folded is too long", () => {
+    const { review } = render("design-clean", (d) => (d.summary.overview = `${words(700, "does")}.`));
+    expect(visibleText(review)).toContain(words(700, "does"));
+    expect(review).toContain("budget-note");
   });
 
   // apache/skywalking-banyandb#1573 (a fix with an open reproduction item): the evidence of an open item (a reproduction's output, a
@@ -87,14 +97,12 @@ describe("review.html answers to its visible budget (design §6.12)", () => {
     return { doc, pages: htmlPagesFrom(JSON.stringify(doc), JSON.stringify(qa), necessity.state === "read" ? necessity.value : undefined)! };
   };
 
-  it("holds when an open item carries long evidence and citations: they are folded, not counted away", () => {
+  it("holds when an answer carries long evidence and citations: they are in the appendix, whole", () => {
     const { pages } = renderBloated();
     expect(visibleWords(pages.review)).toBeLessThanOrEqual(VISIBLE_WORDS_BUDGET);
-    // Nothing is dropped: what the page clips above the fold is in the appendix (the output up to its own cap of 1,500 characters).
-    // Each text is clipped on its own (the findings of B1, B3 and D1 sit side by side, so the text with tags removed runs them together).
-    for (const segment of pages.review.replace(/<details[\s\S]*?<\/details>/g, "").split(/<[^>]+>/)) expect(segment).not.toContain(words(100, "observed"));
-    expect(visibleWords(pages.review)).toBeLessThanOrEqual(VISIBLE_WORDS_BUDGET);
-    expect(pages.appendix).toContain(words(100, "observed"));
+    expect(pages.review).not.toContain("observed");
+    expect(pages.appendix).toContain(words(400, "observed"));
+    expect(pages.appendix).toContain(words(200));
   });
 
   it("never makes a breach a problem of the run: the written page is checked for what it is, not for its words", () => {

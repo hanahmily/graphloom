@@ -12,11 +12,15 @@
  */
 import { CHECK_LISTS, CHECK_TITLES, type Bullet, type FinalBriefing, type FinalFeature } from "./kit/briefing.js";
 import type { ChangeCard } from "./kit/cards.js";
+import { changesCode, exampleCode, pageHeader, readFirstHtml, termsHtml, titleInWords } from "./kit/firstpage.js";
+import { withinBudget } from "./kit/pagebudget.js";
+import type { Example, ReadFirst, Term } from "./kit/concise.js";
+import type { StackInfo } from "./kit/stack.js";
 import { featureSvg } from "./kit/flowlayout.js";
 import { stateIds, type DiagramsDoc, type DrawnDiagram } from "./kit/diagrams.js";
 import type { FinalItem, RemovedItem, RemovedPart, StateEntry } from "./kit/report.js";
 import { describeChecks } from "./kit/report.js";
-import { clip, esc } from "./kit/escape.js";
+import { esc } from "./kit/escape.js";
 import { changeMapSvg, crapBarSvg, stateDiagramSvg, type BarRow } from "./kit/htmlsvg.js";
 import { brokenNote, effectiveConclusion, NECESSITY_ID, parseNecessityRecord, SKIPPED_NOTE, type NecessityRecord } from "./necessity.js";
 import { DIVE_COLUMNS, DIVE_COMMAND, DIVE_HEADING, DIVE_LINE, DIVE_TEXT, diveRow } from "./kit/dive.js";
@@ -30,7 +34,7 @@ import { SEVERITIES } from "./review.js";
 import type { MetricsRecord } from "./kit/metrics/record.js";
 import { isTestPath } from "./kit/metrics/record.js";
 import { searchWhere, type MeasuredSearch } from "./kit/searches.js";
-import { VISUAL_CSS, visualHeader, visualSections, type VisualLinks } from "./visual.js";
+import { FOLD_ORDER, riskSection, VISUAL_CSS, visualSections, type VisualLinks } from "./visual.js";
 
 // ---- the documents it renders ----
 
@@ -42,7 +46,10 @@ export interface ReportDoc {
   mode: "standard" | "large";
   modeReasons?: ModeReason[];
   areas?: Array<{ id: string; name: string; kind: "read" | "generated"; paths: string[]; bytes?: number; additions?: number; deletions?: number; items?: number; removed?: number }>;
-  summary: { purpose: { text: string; source: "stated" | "inferred"; quote: string } | null; overview: string | null };
+  /** An older report also has the purpose's `source` and `quote`, which no page shows. */
+  summary: { purpose: { text: string } | null; overview: string | null; example?: Example; terms?: Term[] };
+  readFirst?: ReadFirst[];
+  stack?: StackInfo;
   sections: Array<{ id: string; title: string; none: boolean; items: FinalItem[] }>;
   notes: string[];
   removed: RemovedItem[];
@@ -175,12 +182,12 @@ function findingHtml(f: ReviewFinding, d: Draft, g: Github, full: boolean): stri
   const proof = proofOf(f);
   const verifier = d.review.aspects.find((a) => a.aspect === f.raisedBy)?.verifier ?? "?";
   const cite = citeLink(g, { path: f.path, side: f.side === "RIGHT" ? "head" : "base", start: f.startLine, end: f.endLine });
-  const summary = `<span class="rid">${esc(f.id)}</span> ${badge("grey", f.aspect)} ${badge(STATE_CLASS[f.state] ?? "grey", f.state)} ${badge(proof.state === "unproven" ? "warn" : "ok", proof.state === "unproven" ? "unproven" : proof.state)} ${f.principle !== undefined ? `${badge("bad", `breaks principle ${f.principle}`)} ` : ""}${esc(clip(f.content.replace(/\s+/g, " "), 140))} <span class="muted">${cite}</span>`;
+  const summary = `<span class="rid">${esc(f.id)}</span> ${badge("grey", f.aspect)} ${badge(STATE_CLASS[f.state] ?? "grey", f.state)} ${badge(proof.state === "unproven" ? "warn" : "ok", proof.state === "unproven" ? "unproven" : proof.state)} ${f.principle !== undefined ? `${badge("bad", `breaks principle ${f.principle}`)} ` : ""}${esc(f.content.replace(/\s+/g, " "))} <span class="muted">${cite}</span>`;
   const body = [
     `<p>${esc(f.content)}</p>`,
     f.evidence !== "" ? `<p class="muted">The reviewer read: ${esc(f.evidence)}</p>` : "",
     f.verdict !== undefined
-      ? `<p>Checker (${esc(verifier)}): <strong>${esc(f.verdict.verdict)}</strong>${f.verdict.witness !== "" ? ` at <code>${esc(f.verdict.witness)}</code>` : ""}: ${esc(f.verdict.reason)}${f.verdict.quotes.length > 0 ? ` Quotes: ${f.verdict.quotes.map((q) => `<code>${esc(`${q.path}:${q.line}`)}</code> <q>${esc(clip(q.text.replace(/\s+/g, " "), 100))}</q>`).join("; ")}.` : ""}${esc(correctionsNote(f.verdict))}</p>`
+      ? `<p>Checker (${esc(verifier)}): <strong>${esc(f.verdict.verdict)}</strong>${f.verdict.witness !== "" ? ` at <code>${esc(f.verdict.witness)}</code>` : ""}: ${esc(f.verdict.reason)}${f.verdict.quotes.length > 0 ? ` Quotes: ${f.verdict.quotes.map((q) => `<code>${esc(`${q.path}:${q.line}`)}</code> <q>${esc(q.text.replace(/\s+/g, " "))}</q>`).join("; ")}.` : ""}${esc(correctionsNote(f.verdict))}</p>`
       : "",
     proof.state === "unproven" ? `<p class="muted">Unproven: ${esc(proof.reason)}; it is listed for your judgment and never drafted as P0 or P1.</p>` : "",
     proof.state === "proven" && f.proof?.state === "proven" ? `<p>${esc(proof.summary)}: it failed in both runs${f.proof.record.at !== undefined ? ` at <code>${esc(f.proof.record.at)}</code>` : ""}${f.proof.record.failure !== undefined ? `: ${esc(f.proof.record.failure.replace(/\s+/g, " ").slice(0, 300))}` : ""}.</p>` : "",
@@ -227,7 +234,7 @@ function reviewAppendixHtml(d: Draft | undefined, report: Github): string {
   const body = [
     `<h3>Aspects</h3><div class="scroll"><table><thead><tr><th>Aspect</th><th>Reviewer</th><th>Verifier</th><th>Passes</th><th>Confirmed</th><th>Disputed</th><th>Dismissed</th><th>Nits not verified</th></tr></thead><tbody>${aspects}</tbody></table></div>`,
     `<h3>Findings</h3>${d.review.findings.length === 0 ? para("None raised.") : d.review.findings.map((f) => findingHtml(f, d, g, true)).join("")}`,
-    `<h3>Leads</h3>${d.review.leads.length === 0 ? para("None: no lead was computed for the review's scope.") : `<div class="scroll"><table><thead><tr><th>Lead</th><th>Kind</th><th>Place</th><th>Facts</th><th>Status</th></tr></thead><tbody>${d.review.leads.map((l) => `<tr><td>${esc(l.id)}</td><td>${esc(l.kind)}</td><td>${citeLink(g, { path: l.path, side: "head", start: l.line, end: l.endLine })}</td><td>${esc(clip(l.facts.join("; "), 400))}</td><td>${esc(l.status)}${l.finding !== undefined ? ` (${esc(l.finding)})` : ""}${l.reason !== undefined ? `<div class="muted">${esc(clip(l.reason, 240))}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>`}`,
+    `<h3>Leads</h3>${d.review.leads.length === 0 ? para("None: no lead was computed for the review's scope.") : `<div class="scroll"><table><thead><tr><th>Lead</th><th>Kind</th><th>Place</th><th>Facts</th><th>Status</th></tr></thead><tbody>${d.review.leads.map((l) => `<tr><td>${esc(l.id)}</td><td>${esc(l.kind)}</td><td>${citeLink(g, { path: l.path, side: "head", start: l.line, end: l.endLine })}</td><td>${esc(l.facts.join("; "))}</td><td>${esc(l.status)}${l.finding !== undefined ? ` (${esc(l.finding)})` : ""}${l.reason !== undefined ? `<div class="muted">${esc(l.reason)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>`}`,
     `<h3>Draft</h3><pre><code>${esc(draftMarkdown(d))}</code></pre>`,
   ].join("");
   return details("<h2>Review: findings and draft</h2>", body, false, "sec");
@@ -261,7 +268,7 @@ function necessityHtml(n: NecessityRecord | undefined, g: Github, skipped?: QaDo
   const nec = a.necessity!;
   const conclusion = effectiveConclusion(a);
   const check = a.check.verdict === "downgraded" ? `downgraded to needs author${a.check.note !== "" ? ` (${a.check.note})` : ""}` : `${a.check.verdict}${a.check.note !== "" ? `: ${a.check.note}` : ""}`;
-  const cite = (c: { path: string; tree: string; start: number; end: number; quote: string }): string => `${citeLink(g, c)} <q>${esc(clip(c.quote, 200))}</q>`;
+  const cite = (c: { path: string; tree: string; start: number; end: number; quote: string }): string => `${citeLink(g, c)} <q>${esc(c.quote)}</q>`;
   const principles = n.principles;
   const checks = new Map((a.check.principles ?? []).map((c) => [c.id, c] as const));
   const principleBlock =
@@ -276,7 +283,7 @@ function necessityHtml(n: NecessityRecord | undefined, g: Github, skipped?: QaDo
             `<ul class="plain">`,
             ...nec.principles.map((p) => {
               const c = checks.get(p.id);
-              return `<li>${badge(VERDICT_CLASS[p.verdict] ?? "grey", p.verdict)} <strong>${esc(p.id)}</strong> ${esc(clip(p.explanation, 400))} ${p.citations.map(cite).join(" ")}${c !== undefined ? ` <span class="muted">checker: ${badge(VERDICT_CLASS[c.verdict] ?? "grey", c.verdict)}${c.note !== "" ? ` ${esc(clip(c.note, 200))}` : ""}</span>` : ""}</li>`;
+              return `<li>${badge(VERDICT_CLASS[p.verdict] ?? "grey", p.verdict)} <strong>${esc(p.id)}</strong> ${esc(p.explanation)} ${p.citations.map(cite).join(" ")}${c !== undefined ? ` <span class="muted">checker: ${badge(VERDICT_CLASS[c.verdict] ?? "grey", c.verdict)}${c.note !== "" ? ` ${esc(c.note)}` : ""}</span>` : ""}</li>`;
             }),
             `</ul>`,
             principles.principles.some((p) => !p.applicable) ? para(`Principles that did not apply: ${principles.principles.filter((p) => !p.applicable).map((p) => p.id).join(", ")}.`) : "",
@@ -288,7 +295,7 @@ function necessityHtml(n: NecessityRecord | undefined, g: Github, skipped?: QaDo
     para(`Checker: ${check}.${conclusion !== nec.conclusion ? ` The answerer concluded ${nec.conclusion}.` : ""}`),
     `<h3>1. Is the problem real on the base?</h3>`,
     para(`Claimed: ${nec.problem.claim}`),
-    nec.problem.quotes.length > 0 ? `<ul class="plain">${nec.problem.quotes.map((q) => `<li><q>${esc(clip(q.quote, 240))}</q> <span class="muted">(pull request ${esc(q.source)})</span></li>`).join("")}</ul>` : "",
+    nec.problem.quotes.length > 0 ? `<ul class="plain">${nec.problem.quotes.map((q) => `<li>${statedHtml(q)}</li>`).filter((x, k, all) => all.indexOf(x) === k).join("")}</ul>` : "",
     para(`Can the claimed failure happen on the base: ${nec.problem.canHappen}. ${nec.problem.explanation}`),
     nec.problem.trace.length > 0 ? `<ol class="trace">${nec.problem.trace.map((s) => `<li>${esc(s.step)} — ${cite(s)}</li>`).join("")}</ol>` : "",
     para(`Reproduction: ${nec.reproduction}`),
@@ -306,27 +313,31 @@ function necessityHtml(n: NecessityRecord | undefined, g: Github, skipped?: QaDo
   return details(`<h2>Necessity</h2> ${badge(CONCLUSION_CLASS[conclusion] ?? "grey", conclusion)}`, body, true, "sec", `q-${NECESSITY_ID}`);
 }
 
+/** Where the text around the change says what is claimed (design §6.14): a quote of the description, which an older record may hold, is named and not repeated. */
+const statedHtml = (q: { source: string; quote: string }): string =>
+  q.source === "body" || q.quote.trim() === "" ? "The pull request itself says this; its words are not repeated here." : `<q>${esc(q.quote)}</q> <span class="muted">(${q.source === "issue" ? "the linked issue" : `pull request ${esc(q.source)}`})</span>`;
+
 // ---- briefing ----
 
 const citesHtml = (cites: readonly Bullet["cites"][number][], g: Github): string => `<span class="cites">${cites.map((c) => citeLink(g, c)).join(" ")}</span>`;
 
 function purposeHtml(r: ReportDoc): string {
-  const why = (id: string): string => clip(r.removedParts.find((p) => p.id === id)?.reason ?? "", 200);
+  const why = (id: string): string => r.removedParts.find((p) => p.id === id)?.reason ?? "no reason was recorded";
   const p = r.summary.purpose;
   return p === null
-    ? para(`Purpose: not given; the claim check could not support it (${why("purpose")}).`)
-    : `<p class="lead"><strong>Purpose</strong> ${badge(p.source === "stated" ? "ok" : "grey", p.source)} ${esc(p.text)}${p.source === "stated" ? ` <span class="muted">“${esc(clip(p.quote, 240))}”</span>` : ""}</p>`;
+    ? para(`The problem: not given; the claim check could not support it (${why("purpose")}).`)
+    : `<p class="lead"><strong>The problem</strong> ${esc(p.text)}</p>`;
 }
 
 function overviewHtml(r: ReportDoc): string {
-  const why = (id: string): string => clip(r.removedParts.find((p) => p.id === id)?.reason ?? "", 200);
-  return r.summary.overview === null ? para(`Overview: not given; the claim check could not support it (${why("overview")}).`) : `<p><strong>Overview</strong> ${esc(r.summary.overview)}</p>`;
+  const why = (id: string): string => r.removedParts.find((p) => p.id === id)?.reason ?? "no reason was recorded";
+  return r.summary.overview === null ? para(`What the change does: not given; the claim check could not support it (${why("overview")}).`) : `<p><strong>What the change does</strong> ${esc(r.summary.overview)}</p>`;
 }
 
 function whatsNewHtml(b: FinalBriefing, g: Github): string {
   return b.whatsNew.length === 0
     ? para("None stated.")
-    : `<ul class="plain new">${b.whatsNew.map((w, n) => `<li id="W${n + 1}"><span class="rid">W${n + 1}</span> <strong>${esc(w.title ?? "")}</strong> ${w.overview !== undefined ? esc(w.overview) : ""} <span class="muted">Capability:</span> ${esc(w.text)} ${citesHtml(w.cites, g)}${w.coreFiles !== undefined && w.coreFiles.length > 0 ? ` <span class="muted">core: ${w.coreFiles.map((p) => `<code>${esc(p)}</code>`).join(" ")}</span>` : ""}</li>`).join("")}</ul>`;
+    : `<ul class="plain new">${b.whatsNew.map((w, n) => `<li id="W${n + 1}"><span class="rid">W${n + 1}</span> <strong>${esc(w.title ?? "")}</strong> ${w.overview !== undefined ? esc(w.overview) : ""} <span class="muted">In the code:</span> ${esc(w.text)} ${citesHtml(w.cites, g)}${w.coreFiles !== undefined && w.coreFiles.length > 0 ? ` <span class="muted">core: ${w.coreFiles.map((p) => `<code>${esc(p)}</code>`).join(" ")}</span>` : ""}</li>`).join("")}</ul>`;
 }
 
 function scopeHtml(sc: Scope): string {
@@ -349,7 +360,7 @@ function verdictHtml(i: HtmlInput): string {
   return [
     `<div class="verdict">`,
     `<div><span class="label">N1: is it necessary?</span> ${conclusion === undefined ? badge("grey", "pending") : badge(CONCLUSION_CLASS[conclusion] ?? "grey", conclusion)}</div>`,
-    `<div><span class="label">Principles touched</span> ${n === undefined ? badge("grey", "pending") : principles.length === 0 ? `<span class="muted">none</span>` : principles.map((p) => `<span title="${esc(clip(p.explanation, 200))}">${badge(VERDICT_CLASS[p.verdict] ?? "grey", `${p.id}: ${p.verdict}`)}</span>`).join(" ")}</div>`,
+    `<div><span class="label">Principles touched</span> ${n === undefined ? badge("grey", "pending") : principles.length === 0 ? `<span class="muted">none</span>` : principles.map((p) => `${badge(VERDICT_CLASS[p.verdict] ?? "grey", `${p.id}: ${p.verdict}`)}`).join(" ")}</div>`,
     `<div><span class="label">Questions that need the author</span> ${i.qa === undefined ? badge("grey", "pending") : badge(need > 0 ? "bad" : "ok", String(need))}</div>`,
     `</div>`,
   ].join("");
@@ -422,7 +433,7 @@ function openQuestionsHtml(i: HtmlInput): string {
   const sel = openQuestions(qa.questions, { id: NECESSITY_ID, conclusion: n1 });
   const rows = sel.open.map((q) => {
     const status = q.answer?.status ?? "not answered";
-    return `<li><a href="${APPENDIX_HREF}#q-${esc(q.id)}"><strong>${esc(q.id)}</strong></a> <span class="muted">[${esc(q.type)}]</span> ${badge(STATUS_CLASS[status] ?? "grey", status)} ${esc(clip(q.text, 200))}${q.answer !== undefined ? ` <div class="muted">${esc(clip(q.answer.answer, 240))}</div>` : ""}</li>`;
+    return `<li><a href="${APPENDIX_HREF}#q-${esc(q.id)}"><strong>${esc(q.id)}</strong></a> <span class="muted">[${esc(q.type)}]</span> ${badge(STATUS_CLASS[status] ?? "grey", status)} ${esc(q.text)}${q.answer !== undefined ? ` <div class="muted">${esc(q.answer.answer)}</div>` : ""}</li>`;
   });
   const body = [
     sel.open.length === 0 ? para("No question needs a person.") : `<ul class="plain open">${rows.join("")}</ul>`,
@@ -492,7 +503,7 @@ function itemHtml(item: FinalItem, parts: readonly RemovedPart[], c: Ctx): strin
     item.behavior.length > 0
       ? `<table class="beh"><thead><tr><th>Case</th><th>Before</th><th>After</th></tr></thead><tbody>${item.behavior.map((b) => `<tr><td>${esc(b.case)}</td><td>${esc(b.before)}</td><td>${esc(b.after)}</td></tr>`).join("")}</tbody></table>`
       : "",
-    ...own.map((p) => `<p class="removed">Removed by the claim check: ${p.kind === "state" ? `the lifecycle of ${esc(p.label)}` : `the before/after row “${esc(clip(p.label, 80))}”`} (${esc(clip(p.reason, 200))}).</p>`),
+    ...own.map((p) => `<p class="removed">Removed by the claim check: ${p.kind === "state" ? `the lifecycle of ${esc(p.label)}` : `the before/after row “${esc(p.label)}”`} (${esc(p.reason)}).</p>`),
     `</div>`,
   ].join("");
 }
@@ -537,7 +548,7 @@ function measurementsHtml(r: ReportDoc): string {
       ? `<td class="grey">n/a (test file)</td>`
       : measured !== undefined
         ? `<td>${measured.total === 0 ? "100% (no executable statements)" : `${pct(measured.covered / measured.total)}% <span class="muted">(${measured.covered}/${measured.total})</span>`}<div class="bar"><div class="fill" style="width:${measured.total === 0 ? 100 : pct(measured.covered / measured.total)}%"></div></div></td>`
-        : `<td class="grey">unknown: ${esc(x.coverage?.source === "unknown" ? clip(x.coverage.reason, 120) : "not run")}</td>`;
+        : `<td class="grey">unknown: ${esc(x.coverage?.source === "unknown" ? x.coverage.reason : "not run")}</td>`;
     const crap =
       test || x.crap === undefined
         ? `<td class="grey">n/a</td>`
@@ -560,7 +571,7 @@ function measurementsHtml(r: ReportDoc): string {
 function searchHtml(s: MeasuredSearch): string {
   const hits = (n: number): string => `${n} hit${n === 1 ? "" : "s"}`;
   const result = s.measured === undefined ? `reported ${hits(s.hits)}, not measured` : s.measured === s.hits ? `${hits(s.measured)} (measured)` : `measured ${hits(s.measured)} (reported ${s.hits}: mismatch)`;
-  return `<li><code>${esc(clip(s.pattern, 120))}</code> <span class="muted">(${esc(searchWhere(s))}) → ${esc(result)}</span></li>`;
+  return `<li><code>${esc(s.pattern)}</code> <span class="muted">(${esc(searchWhere(s))}) → ${esc(result)}</span></li>`;
 }
 
 function answerHtml(a: QaAnswer, g: Github): string {
@@ -577,14 +588,14 @@ function answerHtml(a: QaAnswer, g: Github): string {
   const verdict = check === undefined ? "" : check.verdict === "downgraded" ? `downgraded to needs author${check.note !== "" ? ` (${check.note})` : ""}` : `${check.verdict}${check.note !== "" ? `: ${check.note}` : ""}`;
   return [
     `<p>${esc(a.answer)}</p>`,
-    (a.citations ?? []).length > 0 ? `<p class="cites">Cites ${(a.citations ?? []).map((c) => `${citeLink(g, c)}${c.quote.trim() !== "" ? ` <q>${esc(clip(c.quote, 140))}</q>` : ""}`).join(" ")}</p>` : "",
+    (a.citations ?? []).length > 0 ? `<p class="cites">Cites ${(a.citations ?? []).map((c) => `${citeLink(g, c)}${c.quote.trim() !== "" ? ` <q>${esc(c.quote)}</q>` : ""}`).join(" ")}</p>` : "",
     (a.searches ?? []).length > 0 ? `<details class="steps"><summary>Searches (${(a.searches ?? []).length})</summary><ul class="plain">${(a.searches ?? []).map(searchHtml).join("")}</ul></details>` : "",
     (a.inventory ?? []).length > 0 ? `<p class="muted">Inventory: ${(a.inventory ?? []).map((d) => esc(`${d.name}@${d.version}`)).join(", ")}</p>` : "",
     (a.metrics ?? []).length > 0 ? `<p class="muted">Metrics: ${(a.metrics ?? []).map((m) => esc(`${m.function} ${m.name} ${m.value}`)).join(", ")}</p>` : "",
     proposal,
-    check !== undefined ? `<p class="muted">Checker: ${esc(verdict)}.${(check.searches ?? []).length > 0 ? ` Its own searches: ${(check.searches ?? []).map((s) => esc(clip(s.pattern, 60))).join("; ")}.` : ""}</p>` : "",
+    check !== undefined ? `<p class="muted">Checker: ${esc(verdict)}.${(check.searches ?? []).length > 0 ? ` Its own searches: ${(check.searches ?? []).map((s) => esc(s.pattern)).join("; ")}.` : ""}</p>` : "",
     (a.notes ?? []).length > 0 ? `<p class="muted">Note: ${esc((a.notes ?? []).join("; "))}.</p>` : "",
-    (a.history ?? []).length > 1 ? `<p class="muted">Statements before the correction: ${(a.history ?? []).map((h, n) => `${n === 0 ? "first" : "corrected"} (${esc(h.status)}): “${esc(clip(h.answer, 160))}”`).join("; ")}.</p>` : "",
+    (a.history ?? []).length > 1 ? `<p class="muted">Statements before the correction: ${(a.history ?? []).map((h, n) => `${n === 0 ? "first" : "corrected"} (${esc(h.status)}): “${esc(h.answer)}”`).join("; ")}.</p>` : "",
   ].join("");
 }
 
@@ -608,10 +619,10 @@ function qaHtml(r: ReportDoc, qa: QaDoc | undefined, g: Github): string {
           const status = q.answer?.status ?? "not answered";
           const open = status === "needs author";
           const where = q.symbol !== undefined ? ` <span class="muted">${esc(q.symbol)}</span>` : q.function !== undefined ? ` <span class="muted">${esc(q.function)}</span>` : "";
-          return details(`<strong>${esc(q.id)}</strong> <span class="muted">[${esc(q.type)}]</span> ${badge(STATUS_CLASS[status] ?? "grey", status)}${q.carried !== undefined ? ` <span class="muted">carried from ${esc(q.carried.head.slice(0, 7))}</span>` : ""}${where} ${esc(clip(q.text, 160))}`, `<p class="q">${esc(q.text)}</p>${q.answer !== undefined ? answerHtml(q.answer, g) : para("Not answered.")}`, open, "qa", `q-${q.id}`);
+          return details(`<strong>${esc(q.id)}</strong> <span class="muted">[${esc(q.type)}]</span> ${badge(STATUS_CLASS[status] ?? "grey", status)}${q.carried !== undefined ? ` <span class="muted">carried from ${esc(q.carried.head.slice(0, 7))}</span>` : ""}${where} ${esc(q.text)}`, `<p class="q">${esc(q.text)}</p>${q.answer !== undefined ? answerHtml(q.answer, g) : para("Not answered.")}`, open, "qa", `q-${q.id}`);
         })
         .join("");
-      return `<div class="qgroup"><h4>${item === "" ? "Other questions" : `<span class="rid">${esc(item)}</span> ${esc(clip(it?.text ?? "", 140))}`}</h4>${inner}</div>`;
+      return `<div class="qgroup"><h4>${item === "" ? "Other questions" : `<span class="rid">${esc(item)}</span> ${esc(it?.text ?? "")}`}</h4>${inner}</div>`;
     }),
   ].join("");
   return details(`<h2>Q&amp;A</h2> <span class="muted">${asked.length} questions</span>`, body, true, "sec");
@@ -620,8 +631,8 @@ function qaHtml(r: ReportDoc, qa: QaDoc | undefined, g: Github): string {
 // ---- removed and notes ----
 
 function removedHtml(r: ReportDoc): string {
-  const items = r.removed.map((x) => `<li>Item <strong>${esc(x.id)}</strong> [${esc(x.section)}]: ${esc(clip(x.text, 200))} <span class="muted">— ${esc(clip(x.reason, 240))}</span></li>`);
-  const parts = r.removedParts.map((p) => `<li>${esc(p.kind)} <strong>${esc(p.id)}</strong> ${esc(clip(p.label, 120))} <span class="muted">— ${esc(clip(p.reason, 240))}</span></li>`);
+  const items = r.removed.map((x) => `<li>Item <strong>${esc(x.id)}</strong> [${esc(x.section)}]: ${esc(x.text)} <span class="muted">— ${esc(x.reason)}</span></li>`);
+  const parts = r.removedParts.map((p) => `<li>${esc(p.kind)} <strong>${esc(p.id)}</strong> ${esc(p.label)} <span class="muted">— ${esc(p.reason)}</span></li>`);
   const body = [
     items.length + parts.length === 0 ? para("Nothing was removed by the claim check.") : `<ul class="plain">${[...items, ...parts].join("")}</ul>`,
     `<h3>Notes</h3>`,
@@ -673,9 +684,11 @@ ul.new li{margin:4px 0}ul.open li{margin:8px 0}.foot{margin:18px 0 0;font-size:1
 
 function page(i: HtmlInput, g: Github, nav: string, parts: string[], header?: string): string {
   const r = i.report;
+  // The first page has the title in words, as everything on it; the appendix as it was written.
+  const title = header === undefined ? r.pull.title : titleInWords(r.pull.title);
   return [
     "<!doctype html>",
-    `<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(`${r.pull.owner}/${r.pull.repo}#${r.pull.number}: ${r.pull.title}`)}</title><style>${CSS}${VISUAL_CSS}</style></head>`,
+    `<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(`${r.pull.owner}/${r.pull.repo}#${r.pull.number}: ${title}`)}</title><style>${CSS}${VISUAL_CSS}</style></head>`,
     `<body><main>`,
     header ?? headerHtml(i, g, nav),
     ...parts,
@@ -688,19 +701,26 @@ const githubOf = (r: ReportDoc): Github => ({ owner: r.pull.owner, repo: r.pull.
 
 /** The links of the visual report: the pull request, its commits, and the appendix. */
 function visualLinks(r: ReportDoc, g: Github): VisualLinks {
-  return { pull: pullHref(g), head: commitHref(r.pull.head, g), ...(r.pull.base !== undefined ? { base: commitHref(r.pull.base, g) } : {}), appendix: APPENDIX_HREF, cite: (c) => citeLink(g, c) };
+  return { pull: pullHref(g), head: commitHref(r.pull.head, g), appendix: APPENDIX_HREF };
 }
 
 /**
- * The whole `review.html` (design §6.11): the report as diagrams and visual elements only, in order: the header strip,
- * the verdict and scope tiles, the data-flow diagrams, the risk map and the question status grid. Labels, numbers and
- * badges are the only text; the rest is in tooltips and in the appendix.
+ * The whole `review.html` (design §6.11, §6.14): the change in everyday words, its drawings and its parts, then the questions and the review's
+ * findings as grids of counts that link to the appendix. No text is cut and none holds code: over its budget, the page folds whole blocks.
  */
 export function renderReviewHtml(i: HtmlInput): string {
   const r = i.report;
   const g = githubOf(r);
   const l = visualLinks(r, g);
-  return page(i, g, "", visualSections(i, l), visualHeader(r, l));
+  return withinBudget(FOLD_ORDER, (folded, note) => page(i, g, "", [...visualSections(i, l, folded), note], pageHeader(r, l)), APPENDIX_HREF);
+}
+
+/** What the first page tells in words, as the code has it: the files to read first, each part with its files and cited lines, the example's own lines, and the words of the project. */
+function codeHtml(r: ReportDoc, g: Github): string {
+  const cite = (c: Parameters<typeof citeLink>[1]): string => citeLink(g, c);
+  const part = (title: string, body: string): string => (body === "" ? "" : `<h3>${esc(title)}</h3>${body}`);
+  const body = [part("Read these first", readFirstHtml(r, cite)), part("The parts of the change, with their code", changesCode(r, cite)), part("The example, as the code has it", exampleCode(r, cite)), part("Words of this project", termsHtml(r))].join("");
+  return body === "" ? "" : details("<h2>The code</h2>", body, true, "sec");
 }
 
 /** The whole `review-appendix.html` (design §6.11): everything `review.html` shows as a picture, in text, and the rest. */
@@ -708,9 +728,11 @@ export function renderAppendixHtml(i: HtmlInput): string {
   const r = i.report;
   const g = githubOf(r);
   const c: Ctx = { g, files: r.files, diagrams: 0, drawn: r.diagrams };
-  return page(i, g, `<a href="${REVIEW_HREF}">briefing</a>`, [
-    `<p class="foot"><a href="${REVIEW_HREF}">Back to the briefing</a></p>`,
+  return page(i, g, `<a href="${REVIEW_HREF}">report</a>`, [
+    `<p class="foot"><a href="${REVIEW_HREF}">Back to the report</a></p>`,
     briefingHtml(i, g),
+    codeHtml(r, g),
+    riskSection(r, (x) => citeLink(g, x), i.review),
     featuresHtml(r, g),
     checkHtml(r.briefing, g),
     hotspotsHtml(r, g),
@@ -725,7 +747,7 @@ export function renderAppendixHtml(i: HtmlInput): string {
     qaHtml(r, i.qa, g),
     reviewAppendixHtml(i.review, g),
     removedHtml(r),
-    `<p class="foot"><a href="${REVIEW_HREF}">Back to the briefing</a></p>`,
+    `<p class="foot"><a href="${REVIEW_HREF}">Back to the report</a></p>`,
   ]);
 }
 

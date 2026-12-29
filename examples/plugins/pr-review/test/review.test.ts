@@ -150,9 +150,8 @@ describe("the review layer of pr-review 1.x, from a report-only prelude", () => 
     // review.html: the findings that stand as a grid of aspect by severity, coloured by state, each tile linking to its finding in the appendix.
     expect(html.value).toContain("<h2>Review</h2>");
     expect(html.value.indexOf("<h2>Review</h2>")).toBeGreaterThan(html.value.indexOf("<h2>Questions</h2>"));
-    expect(html.value).toMatch(/<a class="tile grey cell" href="review-appendix.html#f-F1" title="P2 correctness\nF1 unproven: [^"]*"><strong>1<\/strong><\/a>/);
-    expect(html.value).toContain('title="no P1 finding of correctness"');
-    expect(html.value).toMatch(/<a class="tile bad cell" href="review-appendix.html#f-F3" title="P2 maintainability\nF3 confirmed: [^"]*"><strong>1<\/strong><\/a>/);
+    expect(html.value).toMatch(/<a class="tile grey cell" href="review-appendix.html#f-F1"><strong>1<\/strong><\/a>/);
+    expect(html.value).toMatch(/<a class="tile bad cell" href="review-appendix.html#f-F3"><strong>1<\/strong><\/a>/);
     expect(html.value).toContain("<span class=\"fh\">correctness</span>");
     expect(html.value).toMatch(/<span class="key"><span class="sw bad"><\/span>confirmed 1<\/span><span class="key"><span class="sw warn"><\/span>disputed 0<\/span><span class="key"><span class="sw grey"><\/span>unproven 1<\/span>/);
     expect(html.value).not.toContain("#f-F2");

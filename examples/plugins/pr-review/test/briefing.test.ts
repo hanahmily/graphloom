@@ -26,7 +26,8 @@ import {
 } from "../src/kit/briefing.js";
 import type { Cite } from "../src/kit/cites.js";
 import { emptyExample } from "../src/kit/concise.js";
-import { CHANGE_REPORT_SCHEMA } from "../src/kit/report.js";
+import { CHANGE_REPORT_SCHEMA, type ReporterOutput } from "../src/kit/report.js";
+import { wordingProblems } from "../src/kit/wording.js";
 import { pullFile, type PullFile } from "../src/kit/snapshot.js";
 
 const file = (path: string, patch: string | null): PullFile => pullFile({ path, status: "modified", patch, previousPath: null, additions: 2, deletions: 1, patchOmitted: patch === null })!;
@@ -61,7 +62,7 @@ const problems = (b: Briefing, ctx: { large?: boolean; areaIds?: string[] } = {}
 
 describe("the briefing fields of the reporter's contract", () => {
   const output = (over: Record<string, unknown> = {}) => ({
-    purpose: { text: "t", source: "inferred", quote: "" },
+    purpose: { text: "t" },
     overview: "One.",
     whatsNew: [{ text: "Adds a thing.", cites: [{ path: "pkg/a.go", side: "head", start: 11, end: 11, symbol: "" }], title: "Things: adds one", overview: "There was no thing; now there is one.", coreFiles: ["pkg/a.go"], feature: "", inherited: false }],
     features: [],
@@ -108,7 +109,7 @@ describe("deterministic validation of the briefing", () => {
     expect(problems(valid({ whatsNew: [] }), {}, true)).toEqual([]);
     const six = Array.from({ length: MAX_WHATS_NEW + 1 }, (_, i) => chg(`Adds ${i}.`, [at("pkg/a.go", 11)]));
     expect(problems(valid({ whatsNew: six })).join(" ")).toMatch(/7 bullets, more than 6/);
-    expect(problems(valid({ whatsNew: [chg("x".repeat(241), [at("pkg/a.go", 11)]), chg("No cite.", [])] })).join(" ")).toMatch(/241 characters[\s\S]*cites nothing/);
+    expect(problems(valid({ whatsNew: [chg("x".repeat(241), [at("pkg/a.go", 11)]), chg("No cite.", [])] })).join(" ")).toMatch(/^whatsNew 2: it cites nothing[^\n]*$/);
   });
 
   it("keeps a bullet's cites in the diff, on the side they name, as an item's cites must be", () => {
@@ -156,7 +157,15 @@ describe("deterministic validation of the briefing", () => {
     const entry = { text: "Adds a flag.", cites: [at("pkg/a.go", 11)] };
     const nine = Array.from({ length: MAX_CHECK_PER_LIST + 1 }, () => entry);
     const b = valid({ check: { surfaces: nine, behavior: [], compatibility: [], risks: [{ text: "x".repeat(300), cites: [] }], tests: [] } });
-    expect(problems(b).join(" | ")).toMatch(/check.surfaces has 9 entries, more than 8[\s\S]*check.risks 1: the text is 300 characters[\s\S]*check.risks 1: it cites nothing/);
+    expect(problems(b).join(" | ")).toMatch(/check.surfaces has 9 entries, more than 8[\s\S]*check.risks 1: it cites nothing/);
+  });
+
+  it("asks once for a shorter bullet or check, and never refuses one for its length", () => {
+    const long = { text: "x".repeat(241), cites: [at("pkg/a.go", 11)] };
+    const b = valid({ whatsNew: [chg(long.text, long.cites)], check: { surfaces: [], behavior: [], compatibility: [], risks: [long], tests: [] } });
+    expect(problems(b)).toEqual([]);
+    const report = { purpose: { text: "It fails." }, overview: "It works.", example: emptyExample(), readFirst: [], terms: [], sections: [], notes: [], ...b } as ReporterOutput;
+    expect(wordingProblems(report, { files: [] }).join(" ")).toMatch(/whatsNew 1: the text is 241 characters, more than 240[\s\S]*check.risks 1: the text is 241 characters/);
   });
 
   it("allows area labels only for the area ids a large report has, each once", () => {
@@ -258,7 +267,7 @@ describe("the briefing as text", () => {
 describe("the card fields of a high-level change (0.25)", () => {
   const shape = (o: unknown): string[] => validateResultShape(o, CHANGE_REPORT_SCHEMA as unknown as Record<string, unknown>);
   const output = (w: Record<string, unknown>) => ({
-    purpose: { text: "t", source: "inferred", quote: "" },
+    purpose: { text: "t" },
     overview: "One.",
     whatsNew: [{ text: "Adds a thing.", cites: [{ path: "pkg/a.go", side: "head", start: 11, end: 11, symbol: "" }], title: "Things: adds one", overview: "There was none; now there is one.", coreFiles: ["pkg/a.go"], feature: "", inherited: false, ...w }],
     features: [],
@@ -271,6 +280,9 @@ describe("the card fields of a high-level change (0.25)", () => {
     notes: [],
   });
   const one = (over: Partial<Change>, ctx: { large?: boolean } = {}, final = false): string[] => problems(valid({ whatsNew: [chg("Adds a retention policy.", [at("pkg/a.go", 11, 12)], over)] }), ctx, final);
+
+  /** A length is asked for once and never enforced by a cut (design §6.14). */
+  const lengths = (over: Partial<Change>): string => wordingProblems({ ...output(over), ...valid({ whatsNew: [chg("Adds a retention policy.", [at("pkg/a.go", 11, 12)], over)], features: [] }) } as unknown as ReporterOutput, { files }).join(" ");
 
   it("requires title, overview, coreFiles and feature on every entry, and refuses any other property", () => {
     expect(shape(output({}))).toEqual([]);
@@ -293,13 +305,13 @@ describe("the card fields of a high-level change (0.25)", () => {
   it("accepts a valid card, and bounds the title", () => {
     expect(one({})).toEqual([]);
     expect(one({ title: "" }).join(" ")).toMatch(/the title is empty/);
-    expect(one({ title: "t".repeat(MAX_CHANGE_TITLE_CHARS + 1) }).join(" ")).toMatch(/title is 81 characters, more than 80/);
+    expect(lengths({ title: "t".repeat(MAX_CHANGE_TITLE_CHARS + 1) })).toMatch(/title is 81 characters, more than 80/);
     expect(one({ title: "two\nlines" }).join(" ")).toMatch(/one line/);
   });
 
   it("wants the overview to be one bounded sentence", () => {
     expect(one({ overview: "" }).join(" ")).toMatch(/overview is empty/);
-    expect(one({ overview: `${"x".repeat(MAX_CHANGE_SENTENCE_CHARS)}y` }).join(" ")).toMatch(/161 characters, more than 160/);
+    expect(lengths({ overview: `${"x".repeat(MAX_CHANGE_SENTENCE_CHARS)}y` })).toMatch(/161 characters, more than 160/);
     expect(one({ overview: "It did one thing. Now it does another." }).join(" ")).toMatch(/ONE sentence/);
     expect(one({ overview: "It did one thing\nand now another." }).join(" ")).toMatch(/ONE sentence/);
     // A version number, a path and a lower-case continuation are not a second sentence.

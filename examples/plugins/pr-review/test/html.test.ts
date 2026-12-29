@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { appendixHtmlFrom, htmlProblems, parseQaDoc, parseReportDoc, renderAppendixHtml, renderReviewHtml, reviewHtmlFrom, type QaDoc, type ReportDoc } from "../src/html.js";
+import { firstPageProblems } from "../src/kit/firstpage.js";
 import { stateDiagramSvg } from "../src/kit/htmlsvg.js";
 import { LARGE_LIMITS, REHEARSAL_HEAD, REHEARSAL_MERGE_BASE } from "../src/rehearsal.js";
 import { readParts, recordedAppendix, recordedHtml, recordedReport } from "../src/kit/parts.js";
@@ -33,92 +34,72 @@ const finalAppendix = (sim: Simulation): string => {
   if (h.state !== "read") throw new Error("no final review-appendix.html");
   return h.value;
 };
-/** The sections of review.html, in the order the design gives: pictures only. */
-const VISUAL = ["<h2>Verdict and scope</h2>", "<h2>Changes</h2>", "<h2>Risk map</h2>", "<h2>Questions</h2>"];
-/** The text of the briefing, which review-appendix.html holds now that review.html is visual. */
+/** The sections of review.html, in the order the design gives. */
+const VISUAL = ["<h2>Summary</h2>", "<h2>How it works, as a picture</h2>", "<h2>The parts of the change</h2>", "<h2>Questions</h2>"];
+/** The text of the briefing, which review-appendix.html holds. */
 const BRIEFING = ["<h2>Briefing</h2>", "<h2>Data flow per new feature</h2>", "<h2>What you need to check</h2>", "<h2>Hotspots</h2>", "<h2>Areas</h2>", "<h2>Open questions</h2>"];
 const APPENDIX = ["<h2>Summary</h2>", "<h2>Necessity</h2>", "<h2>Change map</h2>", "<h2>Change items</h2>", "<h2>Measurements</h2>", "<h2>Q&amp;A</h2>", "<h2>Removed by the claim check, and notes</h2>"];
 const inOrder = (html: string, parts: string[]): boolean => parts.every((p, i) => html.includes(p) && (i === 0 || html.indexOf(p) > html.indexOf(parts[i - 1]!)));
 const headings = (html: string): string[] => [...html.matchAll(/<h2>.*?<\/h2>/g)].map((m) => m[0]);
 
-describe("review.html, the visual report of a standard report (design 6.11)", () => {
+describe("review.html, the first page of a standard report (design 6.11)", () => {
   const sim = simulate({ scenarioName: "feature-data-flow" });
   const html = htmlOf(sim);
   const appendix = appendixOf(sim);
 
   it("is written at the Report stage saying there is no intake review in this run, and again with the Review at the Draft stage", () => {
     expect(sim.final.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-    expect(html).toContain("no intake review in this run");
+    expect(html).toContain("No intake review is part of this run");
     expect(html).toContain("<strong>not in this run</strong>");
     expect(html).not.toContain(">pending<");
     const final = finalHtml(sim);
     expect(final).toContain("<h2>Review</h2>");
-    expect(final).toContain("no intake review in this run");
+    expect(final).toContain("No intake review is part of this run");
     expect(sim.jobs.map((j) => j.instruction)).toEqual(expect.arrayContaining(["Write .graphloom/review/review.html", "Write .graphloom/review/review-appendix.html"]));
   });
 
-  it("has the visual sections in the approved order, and nothing else", () => {
+  it("has the sections in the approved order, and nothing else", () => {
     expect(inOrder(html, VISUAL)).toBe(true);
-    expect(headings(html).map((h) => h.replace(/<\/?h2>/g, ""))).toEqual(["Verdict and scope", "Changes", "Risk map", "Questions"]);
+    expect(headings(html).map((h) => h.replace(/<\/?h2>/g, ""))).toEqual(["Summary", "How it works, as a picture", "The parts of the change", "Questions"]);
     expect(html.startsWith("<!doctype html>")).toBe(true);
-    for (const gone of ["<h2>Briefing</h2>", "<h2>What you need to check</h2>", "<h2>Hotspots</h2>", "<h2>Areas</h2>", "<h2>Open questions</h2>", "<h2>Change items</h2>", "<h2>Necessity</h2>"]) expect(html).not.toContain(gone);
+    for (const gone of ["<h2>Briefing</h2>", "<h2>What you need to check</h2>", "<h2>Hotspots</h2>", "<h2>Areas</h2>", "<h2>Open questions</h2>", "<h2>Change items</h2>", "<h2>Necessity</h2>", "<h2>Risk map</h2>"]) expect(html).not.toContain(gone);
   });
 
-  it("renders no text list, table or paragraph: only tiles, diagrams, labels and badges, and per change card one sentence and its folds (design 6.11)", () => {
-    expect(html).not.toMatch(/<(ul|ol|li|table|thead|tbody|tr|td|th|blockquote|q)[\s>]/);
-    // The one paragraph besides the header's is the card's sentence; the only folds are the cards' file list and cited code.
-    expect(html).not.toMatch(/<p[\s>](?![^<]*class="(sub|co)")/);
-    expect([...html.matchAll(/<details class="(also|code)">/g)].length).toBeGreaterThan(0);
-    expect(html.replace(/<details class="(also|code)">/g, "").replace(/<\/?(details|summary|pre)[\s>]/g, "")).not.toMatch(/<(details|summary|pre)[\s>]/);
-    // The reason cards under the risk map (one line of at most 200 characters for each entry, its cites as links) are the one place cites show.
-    expect(html.replace(/<div class="rcards">.*?<\/section>/s, "")).not.toContain('class="cites"');
-    expect(html).not.toContain("Stages and flows, with their cites");
+  it("tells the problem and what the change does in whole words, and holds no path, identifier, code or cut text (design 6.14)", () => {
+    const summary = sim.evidence.length > 0 ? parseReportDoc(sim.written!.json)!.summary : undefined;
+    expect(html).toContain(summary!.purpose!.text);
+    expect(html).toContain(summary!.overview!);
+    expect(firstPageProblems(html)).toEqual([]);
+    expect(html).not.toMatch(/<(ul|ol|li|table|thead|tbody|tr|td|th|blockquote|q|code|pre)[\s>]/);
+    expect(html).not.toContain('class="cites"');
   });
 
-  it("puts text beyond a short label only in a tooltip: every visible text node is short", () => {
-    // The card's title and sentence are the one prose allowed, bounded (design 6.11); its code is code.
-    const sentences = [...html.matchAll(/<p class="co">([^<]*)<\/p>/g)].map((m) => m[1]!);
-    expect(sentences.length).toBeGreaterThan(0);
-    for (const t of sentences) expect(t.length).toBeLessThanOrEqual(240);
-    const body = html
-      .slice(html.indexOf("<body>"))
-      .replace(/<span class="rt"[^>]*>[^<]*<\/span>/g, "")
-      .replace(/<p class="co">[^<]*<\/p>/g, "")
-      .replace(/<span class="ct"[^>]*>[^<]*<\/span>/g, "")
-      .replace(/<pre>.*?<\/pre>/gs, "");
-    // The SVG of a diagram carries its own labels (each at most 60 characters); everything else is a tile, a chip or a legend entry.
-    const visible = [...body.replace(/<(desc|title)\b[^>]*>[^<]*<\/\1>/g, "").matchAll(/>([^<>]+)</g)].map((m) => m[1]!.replace(/&[a-z#0-9]+;/g, "x").trim()).filter((t) => t !== "");
-    expect(visible.length).toBeGreaterThan(20);
-    for (const t of visible) expect(t.length, t).toBeLessThanOrEqual(90);
-    // The long texts are there, as tooltips.
-    expect(html).toMatch(/title="[^"]{120,}"/);
-  });
-
-  it("opens with the pull request on one line, the head and base commits, and the link to the appendix", () => {
+  it("opens with the pull request on one line, the commit the review read, and the link to the appendix", () => {
     const head = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
     expect(head).toContain("apache/skywalking-banyandb#7");
     expect(head).toContain(`href="https://github.com/apache/skywalking-banyandb/commit/${REHEARSAL_HEAD}"`);
-    expect(head).toContain(`<code>${REHEARSAL_HEAD.slice(0, 7)}</code>`);
-    expect(head).toContain(`<code>${REHEARSAL_MERGE_BASE.slice(0, 7)}</code>`);
+    expect(head).toContain(`commit ${REHEARSAL_HEAD.slice(0, 7)}</a>`);
     expect(head).toContain('<a href="review-appendix.html">appendix</a>');
     expect(head).not.toContain("by contributor");
     expect((head.match(/<h1>/g) ?? []).length).toBe(1);
   });
 
-  it("shows N1 as a large tile (not in this run), the principles as a grid, the scope as one stacked bar, and the counts as tiles", () => {
-    const verdict = html.slice(html.indexOf("<h2>Verdict and scope</h2>"), html.indexOf("<h2>Changes</h2>"));
-    expect(verdict).toMatch(/<a class="tile grey big" href="review-appendix.html#q-N1" title="[^"]*"><small>N1: is it necessary\?<\/small><strong>not in this run<\/strong><\/a>/);
-    expect(verdict).toContain("<h3>Principles</h3>");
-    expect(verdict).toContain("<h3>Scope</h3>");
-    expect(verdict).toContain('aria-label="Scope: +');
-    for (const label of ["files", "commits", "checks"]) expect(verdict).toContain(`<small>${label}</small>`);
+  it("shows N1 as a tile (not in this run), the size and the checks as tiles, and the scope as one stacked bar", () => {
+    const summary = html.slice(html.indexOf("<h2>Summary</h2>"), html.indexOf("<h2>How it works, as a picture</h2>"));
+    expect(summary).toContain('<span class="tile grey vt"><small>Is it needed?</small><strong>not in this run</strong></span>');
+    for (const label of ["Size", "GitHub checks"]) expect(summary).toContain(`<small>${label}</small>`);
+    expect(summary).toContain("<h3>Scope</h3>");
+    expect(summary).toContain('aria-label="Scope: +');
   });
 
   it("draws each feature's data flow as an inline SVG with its name as the only caption; the stages and cites are in the appendix", () => {
-    const flow = html.slice(html.indexOf("<h2>Changes</h2>"), html.indexOf("<h2>Risk map</h2>"));
+    const flow = html.slice(html.indexOf("<h2>How it works, as a picture</h2>"), html.indexOf("<h2>The parts of the change</h2>"));
     expect(flow).toContain("<svg");
-    expect(flow).toContain('<span class="rid">F1</span> Nightly retention sweep</div>');
-    for (const label of ["retention_days flag", "Group retention_days", "Nightly sweep", "robfig/cron scheduler"]) expect(flow).toContain(label);
+    expect(flow).toContain('<div class="cap">Nightly retention sweep</div>');
+    for (const label of ["The server&#39;s default", "The group&#39;s settings", "Nightly sweep"]) {
+      expect(flow).toContain(label);
+      expect(appendix).toContain(label);
+    }
     expect(flow).toContain("Data flow: Nightly retention sweep");
     expect(flow).not.toContain("<p>");
     expect(appendix).toContain("Stages and flows, with their cites");
@@ -168,9 +149,9 @@ describe("review-appendix.html holds the briefing in text (design 6.11)", () => 
     expect(html).toMatch(/<li id="W1"><span class="rid">W1<\/span> /);
   });
 
-  it("opens with the purpose, what is new, the scope that matters and the verdict", () => {
+  it("opens with the problem, what is new, the scope that matters and the verdict", () => {
     const brief = html.slice(html.indexOf("<h2>Briefing</h2>"), html.indexOf("<h2>Data flow per new feature</h2>"));
-    expect(brief).toMatch(/<p class="lead"><strong>Purpose<\/strong> <span class="badge (ok|grey)">(stated|inferred)<\/span>/);
+    expect(brief).toMatch(/<p class="lead"><strong>The problem<\/strong> /);
     expect(brief).toMatch(/<h3>What's new<\/h3><ul class="plain new"><li/);
     expect(brief).toContain("<h3>Scope that matters</h3>");
     for (const row of ["Production code", "Tests", "Docs", "Generated / other", "Total"]) expect(brief).toContain(`<th>${row}</th>`);
@@ -215,13 +196,13 @@ describe("review-appendix.html (design 6.11)", () => {
     expect(qa).toContain('<span class="badge grey">not in this run</span>');
   });
 
-  it("is linked from the briefing and links back, and is inert and self-contained", () => {
-    expect(html).toContain('<a href="review.html">briefing</a>');
-    expect(html).toContain('<a href="review.html">Back to the briefing</a>');
+  it("is linked from the report and links back, and is inert and self-contained", () => {
+    expect(html).toContain('<a href="review.html">report</a>');
+    expect(html).toContain('<a href="review.html">Back to the report</a>');
     expect(htmlProblems(html, GITHUB)).toEqual([]);
     expect(html).not.toMatch(/<script|<link|<img|<iframe|\ssrc=|\sonclick=/i);
     const hrefs = [...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1]!);
-    expect(hrefs.every((h) => h.startsWith("https://github.com/apache/skywalking-banyandb/") || h === "review.html" || /^review-appendix\.html#[\w.:-]+$/.test(h))).toBe(true);
+    expect(hrefs.every((h) => h.startsWith("https://github.com/apache/skywalking-banyandb/") || h === "review.html" || /^(review-appendix\.html)?#[\w.:-]+$/.test(h))).toBe(true);
   });
 
   it("is written at the Report stage with the Necessity and the Q&A not in this run", () => {
@@ -235,20 +216,20 @@ describe("review.html of a large report", () => {
   const html = htmlOf(sim);
   const appendix = appendixOf(sim);
 
-  it("has the same visual sections, and the risk map of the areas with the reporter's labels", () => {
+  it("has the same sections, and the appendix the risk map of the areas with the reporter's labels", () => {
     expect(headings(html)).toHaveLength(4);
     expect(inOrder(html, VISUAL)).toBe(true);
-    const risk = html.slice(html.indexOf("<h2>Risk map</h2>"), html.indexOf("<h2>Questions</h2>"));
+    const risk = appendix.slice(appendix.indexOf("<h2>Risk map</h2>"), appendix.indexOf("<h2>Data flow per new feature</h2>"));
     expect(risk).toContain("Risk map of ");
     expect(risk).toMatch(/<title>A2 changes under pkg\/alpha \(\d+ lines changed\)/);
     expect(htmlProblems(html, GITHUB)).toEqual([]);
   });
 
   it("draws the feature's data flow", () => {
-    const flow = html.slice(html.indexOf("<h2>Changes</h2>"), html.indexOf("<h2>Risk map</h2>"));
-    expect(flow).toContain("pkg/alpha rules");
-    expect(flow).toContain("pkg/beta applier");
-    expect(flow).toContain("applies Alpha1");
+    const flow = html.slice(html.indexOf("<h2>How it works, as a picture</h2>"), html.indexOf("<h2>The parts of the change</h2>"));
+    expect(flow).toContain("<svg");
+    expect(firstPageProblems(html)).toEqual([]);
+    for (const label of ["the small helpers", "the helper that uses them"]) expect(appendix).toContain(label);
   });
 
   it("holds the mode, and the areas with their files and lines and the dive-in command, in the appendix", () => {
@@ -280,7 +261,7 @@ describe("review.html with the intake review's records, and the Q&A rendering", 
     expect(qa).toMatch(/<details id="q-Q1" open class="qa"><summary>[^]*?needs author<\/span>/);
     expect(appendix.slice(appendix.indexOf("<h2>Open questions</h2>"))).toMatch(/<span class="badge bad">needs author<\/span>/);
     const visual = finalHtml(sim);
-    expect(visual).toMatch(/<a class="tile ok big" href="review-appendix.html#q-N1"[^>]*><small>N1: is it necessary\?<\/small><strong>necessary<\/strong>/);
+    expect(visual).toMatch(/<a class="tile ok vt" href="review-appendix.html#q-N1"><small>Is it needed\?<\/small><strong>necessary<\/strong>/);
     expect(visual).toMatch(/<a class="tile bad q" href="review-appendix.html#q-Q1"/);
     expect(htmlProblems(visual, GITHUB)).toEqual([]);
   });
@@ -324,7 +305,7 @@ describe("review.html with the intake review's records, and the Q&A rendering", 
     expect(htmlProblems(html, GITHUB)).toEqual([]);
     // review.html shows each as a tile that links to its answer, coloured by its status.
     const visual = renderReviewHtml({ report: report(), qa });
-    for (const [id, tone] of [["Q1", "ok"], ["Q2", "warn"], ["Q3", "bad"], ["Q4", "ok"]]) expect(visual).toMatch(new RegExp(`<a class="tile ${tone} q" href="review-appendix.html#q-${id}" title="${id} \\[[a-z-]+\\] [a-z ]+: [^"]*"><strong>${id}</strong>`));
+    for (const [id, tone] of [["Q1", "ok"], ["Q2", "warn"], ["Q3", "bad"], ["Q4", "ok"]]) expect(visual).toMatch(new RegExp(`<a class="tile ${tone} q" href="review-appendix.html#q-${id}"><strong>${id}</strong>`));
     expect(htmlProblems(visual, GITHUB)).toEqual([]);
   });
 
@@ -408,7 +389,7 @@ function report(over: Partial<ReportDoc> = {}): ReportDoc {
     commits: 1,
     checks: [{ status: "completed", conclusion: "success" }],
     mode: "standard",
-    summary: { purpose: { text: "Report a failed batch.", source: "inferred", quote: "" }, overview: "It counts events." },
+    summary: { purpose: { text: "Report a failed batch." }, overview: "It counts events." },
     sections: [{ id: "features", title: "Every feature", none: true, items: [] }],
     notes: [],
     removed: [],
@@ -481,7 +462,7 @@ describe("hostile text (design 12.1)", () => {
   const evil = "<script>alert(1)</script>";
   const hostile = report({
     pull: { owner: "apache", repo: "skywalking-banyandb", number: 7, head: REHEARSAL_HEAD, base: REHEARSAL_MERGE_BASE, title: evil, author: `"><img src=x onerror=alert(1)>` },
-    summary: { purpose: { text: evil, source: "stated", quote: evil }, overview: `${evil} & <b>bold</b>` },
+    summary: { purpose: { text: evil }, overview: `${evil} & <b>bold</b>` },
     sections: [
       {
         id: "features",

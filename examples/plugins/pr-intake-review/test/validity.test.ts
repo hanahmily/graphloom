@@ -171,10 +171,12 @@ describe("the stop's inline evidence", () => {
   const cite = (path: string, quote: string) => ({ path, tree: "base" as const, start: 3, end: 4, quote });
   const finding = { kind: "over-strict-scope" as const, claim: "c".repeat(800), explanation: "e".repeat(800), evidence: [], changed: [{ ...cite("a/b.go", "func Changed"), tree: "head" as const }], principle: "P1" };
 
-  it("keeps the citations when the prose is at its limit, and bounds the prose", () => {
+  it("keeps the citations and the whole prose when the prose is at its limit", () => {
     const text = findingDetail(finding, [{ id: "P1", verdict: "breaks", explanation: "x", citations: [cite("docs/p.md", "one thing per change")] }]);
     expect(text).toContain('`a/b.go:3-4` (head): "func Changed"');
-    expect(text.length).toBeLessThan(1500);
+    expect(text).toContain(finding.claim);
+    expect(text).toContain(finding.explanation);
+    expect(text).not.toContain("…");
   });
 
   it("shows a broken principle's citations when the finding cites no design statement itself", () => {

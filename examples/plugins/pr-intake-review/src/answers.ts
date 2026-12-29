@@ -13,7 +13,7 @@
 import { validateResultShape } from "@graphloom/sdk";
 import { createHash } from "node:crypto";
 import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
-import { COMMAND } from "./kit/constants.js";
+import { COMMAND, MAX_WORDING_CORRECTIONS } from "./kit/constants.js";
 import { agentRuns, commandRuns, reportText, succeeded, type AgentRun } from "./kit/evidence.js";
 import type { Groundwork } from "./kit/groundwork.js";
 import { sourceDirs } from "./kit/inventory.js";
@@ -31,6 +31,9 @@ import type { ReportView } from "./kit/reportview.js";
 import { MAX_RERUN_SEARCHES, readSearchReport, searchCommand, searchKey, searchProblems, searchWhere, SEARCH_SCHEMA, type MeasuredSearch, type Search } from "./kit/searches.js";
 import { packOf, type SymbolDef } from "./kit/symbols.js";
 import type { DesignLink } from "./designlink.js";
+import { answerWordProblems, settleAnswer, strippedQuoteHolds, type AnswerWords } from "./answerwords.js";
+import type { CopyCheck } from "./kit/overlap.js";
+import { QUOTE_SOURCES } from "./kit/pinned.js";
 
 export type { MeasuredSearch, Search } from "./kit/searches.js";
 
@@ -88,10 +91,14 @@ export const ANSWERS_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["question", "answer", "status", "none_found", "reusable", "equivalents", "citations", "searches", "inventory", "metrics", "proposal", "finding"],
+        required: ["question", "answer", "short", "stated", "status", "none_found", "reusable", "equivalents", "citations", "searches", "inventory", "metrics", "proposal", "finding"],
         properties: {
           question: { type: "string" },
           answer: { type: "string" },
+          // The answer in one or two sentences of everyday words, for the report's first page (design §5.8).
+          short: { type: "string" },
+          // Where the pull request's own text or its linked issue says what a purpose answer states; source "none" with an empty quote otherwise.
+          stated: { type: "object", additionalProperties: false, required: ["source", "quote"], properties: { source: { type: "string", enum: ["none", ...QUOTE_SOURCES] }, quote: { type: "string" } } },
           status: { type: "string", enum: STATUSES },
           none_found: { type: "boolean" },
           reusable: { type: "boolean" },
@@ -242,9 +249,19 @@ export interface Proposal {
   cases: Array<{ input: string; branches: string }>;
   assertion: string;
 }
+/** Where the text around the change says what an answer states. A quote of the description is checked and then not kept (answerwords.ts). */
+export interface Stated {
+  source: "none" | PinnedText["source"];
+  quote: string;
+  digest?: string;
+}
 export interface Answer {
   question: string;
   answer: string;
+  /** The answer in everyday words, for the first page; absent in an answer recorded before 0.20.0. */
+  short?: string;
+  /** Absent in an answer recorded before 0.20.0. */
+  stated?: Stated;
   status: AnswerStatus;
   none_found: boolean;
   /**
@@ -297,12 +314,22 @@ export interface AnswerContext {
   unchecked?: boolean;
   /** The design documents the pull request is linked to (designlink.ts): what D1 compares against and must cite. */
   design?: DesignLink;
+  /** The check against the pull request's description, which no answer repeats (answerwords.ts). */
+  copies?: CopyCheck;
+  /** The profile's `report.glossary`. */
+  glossary?: Readonly<Record<string, string>>;
+  /** Set by the graph's Answers stage alone: valid answers are sent back for their words a bounded number of times. A validator judges what the stage accepted, so it never asks. */
+  askWording?: boolean;
 }
 
-/** Whether a double-quoted passage of the answer lies inside the pull request's own text (a stated purpose is answered by quoting it). */
-function quotesPinned(answer: string, pinned: readonly PinnedText[]): boolean {
-  const quoted = [...answer.matchAll(/"([^"]+)"|\u201c([^\u201d]+)\u201d/g)].map((m) => m[1] ?? m[2] ?? "");
-  return quoted.some((q) => (["title", "body", "commit"] as const).some((source) => quoteInPinned(q, source, pinned)));
+const wordsOf = (ctx: AnswerContext): AnswerWords => ({ copies: ctx.copies, glossary: ctx.glossary, files: ctx.files, pinned: ctx.pinned });
+
+/** Whether the text around the change says what the answer states: its quote lies there, or did in the same text when it was checked. */
+function isStated(a: Pick<Answer, "answer" | "stated">, pinned: readonly PinnedText[]): boolean {
+  const s = a.stated;
+  // An answer recorded before 0.20.0 quoted the text in its own words.
+  if (s === undefined) return [...a.answer.matchAll(/"([^"]+)"|\u201c([^\u201d]+)\u201d/g)].map((m) => m[1] ?? m[2] ?? "").some((q) => (["title", "body", "commit"] as const).some((source) => quoteInPinned(q, source, pinned)));
+  return s.source !== "none" && (quoteInPinned(s.quote, s.source, pinned) || strippedQuoteHolds(s, pinned));
 }
 
 const isRelative = (p: string): boolean => p !== "" && !p.startsWith("/") && !p.split("/").some((s) => s === ".." || s === "") && !/[\n\u0000|]/.test(p);
@@ -390,7 +417,8 @@ function answerProblemsOf(a: Answer, q: Question, ctx: AnswerContext, dirs: read
       else out.push(...necessityProblems(a.necessity, ctx.pinned ?? [], ctx.principles ?? []));
       break;
     case "purpose":
-      if (a.status === "answered" && a.citations.length === 0 && !quotesPinned(a.answer, ctx.pinned ?? [])) out.push(`${at}: a purpose is answered only from cited code, comments or documents, or by quoting in double quotes the exact words of the pull request's title, body or a commit message that state it; otherwise it needs the author`);
+      if (a.status === "answered" && a.citations.length === 0 && !isStated(a, ctx.pinned ?? [])) out.push(`${at}: a purpose is answered only from cited code, comments or documents, or from the linked issue or the pull request's own text, whose exact words go in stated (its source and a quote of at least 12 characters); otherwise it needs the author`);
+      if (a.stated !== undefined && a.stated.source !== "none" && !isStated(a, ctx.pinned ?? [])) out.push(`${at}: the quote in stated is not in the ${a.stated.source === "issue" ? "linked issue" : `pull request's ${a.stated.source}`} (copy it exactly; at least 12 characters), or set stated.source to "none" with an empty quote`);
       break;
     case FEATURE_TYPE:
       if (a.none_found) {
@@ -587,9 +615,16 @@ export function isTestPath(packs: readonly FullPack[], path: string): boolean {
   return pack !== undefined && pack.testFiles.length > 0 && matchesGeneratedGlob(pack.testFiles, path);
 }
 
+/** A result recorded before 0.20.0 has no short answer and no `stated`: its shape is judged as if it had empty ones, and the answers keep neither. */
+function withShort(output: unknown): unknown {
+  const o = output as { answers?: unknown } | null;
+  if (o === null || typeof o !== "object" || !Array.isArray(o.answers)) return output;
+  return { ...o, answers: o.answers.map((a) => (a !== null && typeof a === "object" && !Array.isArray(a) && !("short" in a) && !("stated" in a) ? { ...a, short: "", stated: { source: "none", quote: "" } } : a)) };
+}
+
 /** The result as typed data, or what the contract refuses in it. */
 export function parseAnswers(output: unknown, listed?: ReadonlySet<string>): ParsedAnswers | { problems: string[] } {
-  const shape = validateResultShape(output, ANSWERS_SCHEMA as unknown as Record<string, unknown>);
+  const shape = validateResultShape(withShort(output), ANSWERS_SCHEMA as unknown as Record<string, unknown>);
   if (shape.length > 0) return { problems: shape.slice(0, 20) };
   const notes = new Map<string, string[]>();
   const answers = (output as AnswersOutput).answers.map((a) => {
@@ -605,8 +640,8 @@ export function parseAnswers(output: unknown, listed?: ReadonlySet<string>): Par
 
 /** The necessity result (`necessity-v1`) as the one answer N1, or what the contract refuses in it. */
 export function parseNecessity(output: unknown): ParsedAnswers | { problems: string[] } {
-  // A result recorded before 0.19.0 has no `findings`: it is read as one with none.
-  const given = typeof output === "object" && output !== null && !Array.isArray(output) && !("findings" in output) ? { ...output, findings: [] } : output;
+  // A result recorded before 0.19.0 has no `findings`, and one before 0.20.0 no short answer: it is read as one with none.
+  const given = typeof output === "object" && output !== null && !Array.isArray(output) ? { findings: [], short: "", ...output } : output;
   const shape = validateResultShape(given, NECESSITY_SCHEMA as unknown as Record<string, unknown>);
   if (shape.length > 0) return { problems: shape.slice(0, 20) };
   const capped = capSearches(given as Necessity);
@@ -978,6 +1013,7 @@ export function answersFlow(evidence: readonly EvidenceRecord[], ctx: AnswerCont
   let reading: AnswerReading | undefined;
   let pending: { problems: string[]; revision: boolean } | undefined;
   let failures = 0;
+  let wordings = 0;
   let checkTries = 0;
   let ignored: string[] = [];
   let idNotes = new Map<string, string[]>();
@@ -1013,9 +1049,12 @@ export function answersFlow(evidence: readonly EvidenceRecord[], ctx: AnswerCont
         const v = problems.length === 0 ? verificationOutcome(evidence, plan) : undefined;
         if (v?.state === "checked") problems = v.problems;
       }
-      if (problems.length > 0) {
-        failures += 1;
-        pending = { problems, revision };
+      // The words of a first answer are asked about a bounded number of times; what is left then, and a revision's, is settled (assemble).
+      const words = ctx.askWording === true && !revision && wordings < MAX_WORDING_CORRECTIONS ? answerWordProblems(parsed.answers, wordsOf(ctx)) : [];
+      if (problems.length > 0 || words.length > 0) {
+        if (problems.length > 0) failures += 1;
+        if (words.length > 0) wordings += 1;
+        pending = { problems: [...problems, ...words], revision };
         continue;
       }
       current = merged;
@@ -1067,7 +1106,7 @@ export function answersFlow(evidence: readonly EvidenceRecord[], ctx: AnswerCont
   if (measured.state === "missing") return { state: "verify", commands: measured.commands, answers: current };
   if (measured.state === "failed") return { state: "supervise", reason: measured.reason, refs: measured.refs };
   const measure = searchMeasurer(evidence, [...verificationPlan([...current.values()], ctx, base, idPrefix), ...checkerPlan], dirs);
-  return { state: "done", final: assemble(ctx.questions, current, original ?? current, reading, revised, measure, withInventoryNotes(idNotes, ctx, current)), refs: tail };
+  return { state: "done", final: assemble(ctx.questions, current, original ?? current, reading, revised, measure, withInventoryNotes(idNotes, ctx, current), wordsOf(ctx)), refs: tail };
 }
 
 /**
@@ -1097,7 +1136,7 @@ function withInventoryNotes(idNotes: ReadonlyMap<string, string[]>, ctx: AnswerC
 }
 
 /** The answers as the Q&A holds them: what the checker did not support, after the one correction, is `needs author` with both statements. */
-export function assemble(questions: readonly Question[], current: ReadonlyMap<string, Answer>, original: ReadonlyMap<string, Answer>, reading: AnswerReading, revised: boolean, measure: SearchMeasurer = () => ({}), idNotes: ReadonlyMap<string, string[]> = new Map()): FinalAnswer[] {
+export function assemble(questions: readonly Question[], current: ReadonlyMap<string, Answer>, original: ReadonlyMap<string, Answer>, reading: AnswerReading, revised: boolean, measure: SearchMeasurer = () => ({}), idNotes: ReadonlyMap<string, string[]> = new Map(), words: AnswerWords = {}): FinalAnswer[] {
   const out: FinalAnswer[] = [];
   const measured = (list: readonly Search[]): MeasuredSearch[] => list.map((s) => ({ ...s, ...measure(s) }));
   for (const q of questions) {
@@ -1120,6 +1159,6 @@ export function assemble(questions: readonly Question[], current: ReadonlyMap<st
     else if (reading.skipped === true) out.push(settle({ ...mine, check: { verdict: "unchecked", note: "no answer checker ran", searches: [], ...(reuseClaims(a).length > 0 ? { reuse: reuseClaims(a).map((n) => ({ equivalent: n, verdict: "supported" as const, note: "the use sites are added head lines of the diff naming it; no checker judged the claim" })) } : {}) }, history }));
     else out.push(settle({ ...mine, check: checked("supported", ""), history }));
   }
-  return out;
+  return out.map((f) => settleAnswer(f, words));
 }
 
