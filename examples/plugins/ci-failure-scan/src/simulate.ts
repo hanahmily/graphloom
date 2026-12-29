@@ -117,11 +117,11 @@ export function simulate(options: SimulateOptions): Simulated {
     else if (command.id === "fix-status") {
       const list = options.fixStatus ?? "A\tseries/merge_test.go\nM\tseries/merge.go\n";
       const n = list.split("\n").filter((l) => l !== "").length;
-      evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `status ${n}\n`, report: `status ${n}\n${list}`, argv: command.argv }));
+      evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `status ${n} t0\n`, report: `status ${n} t0\n${list}`, argv: command.argv }));
     }
     else if (command.id === "fix-diff") {
-      const text = "diff whole 90\ndiff --git a/series/merge.go b/series/merge.go\n-\treturn len(a) + len(b) + 1\n+\treturn len(a) + len(b)\n";
-      evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: "diff whole 90\n", report: text, argv: command.argv }));
+      const text = "diff whole 90 t0\ndiff --git a/series/merge.go b/series/merge.go\n-\treturn len(a) + len(b) + 1\n+\treturn len(a) + len(b)\n";
+      evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: "diff whole 90 t0\n", report: text, argv: command.argv }));
     }
     else if (command.id.startsWith("base-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `  FAIL TestMergeSeries\nbase ${command.id.slice(5)} ${options.baseExit ?? 1}\n`, argv: command.argv }));
     else if (command.id.startsWith("check-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `  ok\ncheck ${command.id.slice(6)} ${options.checkExit ?? 0}\n`, argv: command.argv }));

@@ -116,8 +116,10 @@ describe("Fix, Review and Deliver", () => {
     expect(changes.calls).not.toContain("deliver-branch");
     const failed = run({}, { review: { fail: "the harness crashed" } });
     expect(stopOf(failed).stop.blocker).toContain("the reviewer failed");
-    const cut = run({ override: (job: { input?: unknown }) => ((job.input as { commands?: Array<{ id: string }> })?.commands?.[0]?.id === "fix-diff" ? { stdout: "diff cut 40000 of 90000\n+x\n" } : undefined) });
+    const cut = run({ override: (job: { input?: unknown }) => ((job.input as { commands?: Array<{ id: string }> })?.commands?.[0]?.id === "fix-diff" ? { stdout: "diff cut 40000 of 90000 t0\n+x\n" } : undefined) });
     expect(stopOf(cut).stop.blocker).toContain("diff was cut");
+    const moved = run({ override: (job: { input?: unknown }) => ((job.input as { commands?: Array<{ id: string }> })?.commands?.[0]?.id === "fix-diff" ? { stdout: "diff whole 5 t9\n+x\n" } : undefined) });
+    expect(stopOf(moved).stop.blocker).toContain("changed the staged tree");
   });
 
   it("is refused by the claim, and by the open pull requests already carrying this graph's branches, and an implementer's failure is the attempt's result", () => {
@@ -179,8 +181,8 @@ describe("the scripts, in a real repository", () => {
 
   it("cuts a long diff and says so, and commits on the branch once, leaving .graphloom out and printing the pull request text", () => {
     sh(STATUS_SCRIPT);
-    expect(sh(DIFF_SCRIPT, "20").stdout.split("\n")[0]).toMatch(/^diff cut 20 of \d+$/);
-    expect(sh(DIFF_SCRIPT, "20000").stdout.split("\n")[0]).toMatch(/^diff whole \d+$/);
+    expect(sh(DIFF_SCRIPT, "20").stdout.split("\n")[0]).toMatch(/^diff cut 20 of \d+ [0-9a-f]{40}$/);
+    expect(sh(DIFF_SCRIPT, "20000").stdout.split("\n")[0]).toMatch(/^diff whole \d+ [0-9a-f]{40}$/);
     const out = sh(DELIVER_SCRIPT, "graphloom/ci-fix/abc", "fix(ci): x\n\nbody", "BODY <!-- m -->").stdout;
     expect(out).toMatch(/^branch graphloom\/ci-fix\/abc [0-9a-f]{40}\n$/);
     expect(readFileSync(path.join(repo, "..", "report.txt"), "utf8")).toContain("BODY <!-- m -->");

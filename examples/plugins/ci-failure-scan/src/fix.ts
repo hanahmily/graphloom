@@ -89,18 +89,20 @@ const MAX_CHANGED_FILES = 200;
 export const STATUS_SCRIPT = String.raw`set -u
 ${GIT}
 g add -A -- . ':!.graphloom' >/dev/null 2>&1
+tree=$(g write-tree)
 list=$(g diff --cached --name-status --no-renames)
 n=$(printf '%s\n' "$list" | grep -c . || true)
-{ printf 'status %s\n' "$n"; printf '%s\n' "$list" | head -n 201; } | head -c 60000 > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
-printf 'status %s\n' "$n"`;
+{ printf 'status %s %s\n' "$n" "$tree"; printf '%s\n' "$list" | head -n 201; } | head -c 60000 > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
+printf 'status %s %s\n' "$n" "$tree"`;
 
 /** The staged change against the base head as one diff, cut at the bound; the first line says whether it was cut. */
 export const DIFF_SCRIPT = String.raw`set -u
 ${GIT}
 g add -A -- . ':!.graphloom' >/dev/null 2>&1
+tree=$(g write-tree)
 d=$(g diff --cached --no-renames --unified=3)
 n=$(printf '%s' "$d" | wc -c)
-if [ "$n" -gt "$1" ]; then h=$(printf 'diff cut %s of %s' "$1" "$n"); else h=$(printf 'diff whole %s' "$n"); fi
+if [ "$n" -gt "$1" ]; then h=$(printf 'diff cut %s of %s %s' "$1" "$n" "$tree"); else h=$(printf 'diff whole %s %s' "$n" "$tree"); fi
 { printf '%s\n' "$h"; printf '%s\n' "$d" | head -c "$1"; } > "${"$"}{GRAPHLOOM_REPORT_FILE:-/dev/null}"
 printf '%s\n' "$h"`;
 
@@ -309,7 +311,7 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (status === undefined) return { kind: "next", step: { kind: "status" } };
   if (isProblem(status)) return { kind: "problem", problem: status.problem };
   const files = changedFiles(status.text);
-  const total = /^status (\d+)$/m.exec(status.text);
+  const total = /^status (\d+) (\S+)$/m.exec(status.text);
   if (total === null) return { kind: "problem", problem: `the status command printed no count: ${status.text.slice(0, 120)}` };
   if (Number(total[1]) > MAX_CHANGED_FILES) return { kind: "unfixed", at: "fix", reason: `the change touches ${total[1]} files, more than ${MAX_CHANGED_FILES}; the graph cannot check a list that long for protected paths` };
   if (files.length !== Number(total[1])) return { kind: "problem", problem: `the status list holds ${files.length} of ${total[1]} files` };
@@ -351,8 +353,9 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   if (diffRun === undefined) return { kind: "next", step: { kind: "diff" } };
   if (isProblem(diffRun)) return { kind: "problem", problem: diffRun.problem };
   const [head, ...rest] = diffRun.text.split("\n");
-  if (!/^diff (cut \d+ of \d+|whole \d+)$/.test(head ?? "")) return { kind: "problem", problem: `the diff command printed no header: ${diffRun.text.slice(0, 120)}` };
+  if (!/^diff (cut \d+ of \d+|whole \d+) \S+$/.test(head ?? "")) return { kind: "problem", problem: `the diff command printed no header: ${diffRun.text.slice(0, 120)}` };
   const diff = { text: rest.join("\n"), cut: /^diff cut /.test(head ?? "") };
+  if ((head ?? "").split(" ").at(-1) !== total[2]) return { kind: "unfixed", at: "fix", reason: "the checks changed the staged tree (a check created or changed files): the paths verified are not the ones to deliver" };
   const reviewAnswer = agentOutput(evidence, reviewJobId(fp), REVIEW_CONTRACT, stale);
   if (reviewAnswer === undefined) return { kind: "next", step: { kind: "review-agent", fix, diff, passed } };
   if ("failure" in reviewAnswer) return { kind: "unfixed", at: "review", reason: `the reviewer failed: ${clipText(oneLine(reviewAnswer.failure), 200)}` };
