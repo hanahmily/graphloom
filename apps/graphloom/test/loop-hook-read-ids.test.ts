@@ -56,6 +56,16 @@ describe("a loop hook's read ids over a tick", () => {
     }
   });
 
+  it("pr-maintain with route.includeAuthor false: the maintainer's own pull request is neither routed nor read for re-review, a contributor's is", async () => {
+    const { profileSet } = (await import(/* @vite-ignore */ path.join(plugins, "pr-maintain/test/fixture.ts"))) as { profileSet: (maintain: Record<string, unknown>) => unknown };
+    const profile = profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, route: { enabled: true, includeAuthor: false, reReview: { enabled: true } } });
+    const items = [{ ...pull(1), author: "Maintainer" }, pull(2)];
+    const outcome = await run("pr-maintain", profile, (read) => (read.id === "pulls" || read.id.startsWith("pulls-") ? page(items) : page([])));
+    expect(outcome.kind, JSON.stringify(outcome)).not.toBe("blocked");
+    expect(outcome.ids.filter((id) => id.startsWith("rr-reviews-"))).toEqual(["rr-reviews-2"]);
+    expect(JSON.stringify(outcome)).toContain("route.includeAuthor is false");
+  });
+
   it("pr-maintain without the re-review rounds, the intake review loop: one listing read", async () => {
     const { profileSet } = (await import(/* @vite-ignore */ path.join(plugins, "pr-maintain/test/fixture.ts"))) as { profileSet: (maintain: Record<string, unknown>) => unknown };
     const outcome = await run("pr-maintain", profileSet({ loop: { author: "dev" } }), () => page([pull(1)]));

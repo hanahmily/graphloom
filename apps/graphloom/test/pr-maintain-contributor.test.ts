@@ -527,6 +527,26 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(stageOf(dry.github)).toEqual([]);
   }, 300_000);
 
+  it("route.includeAuthor false: a run on the maintainer's own pull request ends with no stage label and no comment, green, red with nothing to rerun, or a re-review check (§15.8)", async () => {
+    const own = { maintain: { loop: { author: "maintainer", includeAuthor: true } }, route: { enabled: true, includeAuthor: false, reReview: { enabled: true } } };
+    const mine = { ...greenCi, author: "Maintainer" };
+    // Listed for its missing milestone: Describe sets it, and the run ends in Route.
+    const green = await run("prc-own-green", { ...own, pull: mine });
+    expect(green.report, `${green.report.stopReason}: ${green.report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(green.report.outcome).toMatchObject({ label: "route-waiting" });
+    expect(green.report.blocker).toContain("route.includeAuthor");
+    expect(pr(green.github).milestone).toBe(1);
+    const red = await run("prc-own-red", { ...own, ci: { triage: { enabled: true } }, pull: { ...mine, checkSuites: [{ status: "completed", conclusion: "failure" }] } });
+    expect(red.report, `${red.report.stopReason}: ${red.report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(red.report.outcome).toMatchObject({ label: "route-waiting" });
+    const asked = await run("prc-own-rereview", { ...own, reReviewCheck: true, pull: mine });
+    expect(asked.report.outcome).toMatchObject({ label: "re-review-waiting" });
+    for (const { github } of [green, red, asked]) {
+      expect(stageOf(github)).toEqual([]);
+      expect(comments(github)).toEqual([]);
+    }
+  }, 360_000);
+
   it("route.intakeFirst routes a fix to gl:intake-review too (docs/design-pr-maintain.md §17.1)", async () => {
     const { report, github } = await run("prc-route-intake-first", { route: { enabled: true, intakeFirst: true }, pull: greenCi });
     expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
@@ -1177,6 +1197,28 @@ describe("pr-maintain's CI triage: rerun an unrelated failure once (docs/design-
     expect(reruns(first.github)).toHaveLength(1);
     expect(markers(first.github)).toHaveLength(1);
   }, 240_000);
+
+  it("route.includeAuthor false: the maintainer's own red pull request is still triaged, and an unrelated failure is rerun (§15.8)", async () => {
+    const own = (): Case => ({ ...base(), maintain: { loop: { author: "maintainer", includeAuthor: true } }, route: { enabled: true, includeAuthor: false }, pull: { ...redPull(), author: "Maintainer" } });
+    const live = await run("prc-own-triage", own());
+    expect(live.report, `${live.report.stopReason}: ${live.report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(live.report.outcome).toMatchObject({ label: "ci-rerun" });
+    expect(reruns(live.github)).toHaveLength(1);
+    expect(markers(live.github)).toHaveLength(1);
+    expect(stageOf(live.github)).toEqual([]);
+    const dry = await run("prc-own-triage-dry", { ...own(), ci: { triage: { enabled: true, dryRun: true } } });
+    expect(dry.report.outcome).toMatchObject({ label: "ci-triage-dry-run" });
+    expect(reruns(dry.github)).toHaveLength(0);
+    // Its own failure: on to Route, which writes nothing.
+    const related = await run("prc-own-related", { ...own(), files: ["pkg/queue/queue.go"], setup: seed(ASSERT_LOG, "Run tests"), workflowRuns: [{ ...failedRun(), name: "CI", path: ".github/workflows/ci.yml" }] });
+    expect(related.report, `${related.report.stopReason}: ${related.report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(related.report.outcome).toMatchObject({ label: "route-waiting" });
+    expect(related.report.blocker).toContain("looks related");
+    expect(related.report.blocker).toContain("route.includeAuthor");
+    expect(stageOf(related.github)).toEqual([]);
+    expect(comments(related.github)).toEqual([]);
+    expect(reruns(related.github)).toHaveLength(0);
+  }, 360_000);
 
   it("ci.triage off: the red path as before, nothing is rerun and no job or log is read", async () => {
     const { report, github } = await run("prc-triage-off", (() => { const { ci: _ci, ...rest } = base(); return rest; })());

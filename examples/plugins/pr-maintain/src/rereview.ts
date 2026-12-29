@@ -40,7 +40,7 @@ import type { ClassifyRequest, NextJob, Stale } from "./contributor.js";
 import { diffText, type DiffFile } from "./classify.js";
 import { clip, jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import { agentRuns } from "./kit/evidence.js";
-import { pendingReviewLabel, type MaintainSection, type Profile, type ReReviewConfig } from "./profile.js";
+import { KEPT_REASON, keptFromPipeline, pendingReviewLabel, type MaintainSection, type Profile, type ReReviewConfig } from "./profile.js";
 import { ciState } from "./route.js";
 
 export const REREVIEW_CONTRACT = "pr-rereview-v1";
@@ -365,6 +365,7 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
   const read = (executorId: string, input: Record<string, unknown>, summary: string): ReReviewing => ({ kind: "job", job: { stageId: REREVIEW_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return" } });
   const waiting = (reason: string, judgment?: ItemJudgment[]): ReReviewing => ({ kind: "done", outcome: "re-review-waiting", reason: `not asked for: ${reason}`, refs, ...(judgment !== undefined ? { judgment } : {}) });
   if (!reOn && !advanceOn) return waiting("neither route.reReview nor route.advance is enabled in the profile");
+  if (keptFromPipeline(profile.maintain, p.author)) return waiting(`${KEPT_REASON}; nothing was written`);
   const reviewer = reviewerOf(profile.maintain);
   if (reviewer === undefined) return waiting("the profile names no reviewer login (route.reReview.reviewer or loop.author)");
 
