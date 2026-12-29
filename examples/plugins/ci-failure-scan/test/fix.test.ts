@@ -154,6 +154,8 @@ describe("Fix, Review and Deliver", () => {
     const split = { ...(input(r.evidence.slice(at)) as object), history: r.evidence.slice(0, at) } as never;
     expect(validator.evaluate(split)).toMatchObject({ status: "passed" });
     expect(validator.evaluate({ ...(split as object), history: undefined } as never)).not.toMatchObject({ status: "passed" });
+    // Verification moved to history does not settle a replaced candidate.
+    expect(validator.evaluate({ ...(input([]) as object), history: r.evidence } as never)).not.toMatchObject({ status: "passed" });
     const stripped = r.evidence.map((e) => ((e.payload as { command?: { id?: string } }).command?.id === "deliver-branch" ? { ...e, payload: { command: { ...(e.payload as { command: object }).command, report: { text: `branch graphloom/ci-fix/${FP} ${"f".repeat(40)}\nno marker\n`, truncated: false } } } } : e));
     expect(validator.evaluate(input(stripped as never))).toMatchObject({ status: "failed" });
   });

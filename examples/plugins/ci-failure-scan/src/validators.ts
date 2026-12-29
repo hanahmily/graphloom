@@ -160,11 +160,20 @@ const FIX_STEPS = new Set(["claim", "fix-agent", "status", "base", "check"]);
 
 /**
  * The implementer's edits change the candidate, so the controller hands the observations of the earlier generations (the ledger
- * read, the scan, the analysis, the coverage reads and the fix claim) as history. The fix validators recompute from both.
+ * read, the scan, the analysis, the coverage reads, the fix claim and the implementer's own result) as history. The fix validators
+ * recompute from those and the current evidence; the status, the checks, the diff, the review and the delivery are bound to the
+ * current candidate and are never taken from history.
  */
+const CANDIDATE_BOUND = /^(fix-status|fix-diff|deliver-branch|base-.*|check-.*)$/;
 const withHistory = (input: ValidationInput): EvidenceRecord[] => {
   const seen = new Set(input.evidence.map((e) => String(e.ref)));
-  return [...(input.history ?? []).filter((e) => !seen.has(String(e.ref))), ...input.evidence];
+  const bound = (e: EvidenceRecord): boolean => {
+    const id = isObject(e.payload) && isObject(e.payload["command"]) ? e.payload["command"]["id"] : undefined;
+    if (typeof id === "string" && CANDIDATE_BOUND.test(id)) return true;
+    const key = e.origin?.dispatchKey;
+    return typeof key === "string" && key.startsWith("review-");
+  };
+  return [...(input.history ?? []).filter((e) => !seen.has(String(e.ref)) && !bound(e)), ...input.evidence];
 };
 
 function fixCheck(input: ValidationInput): { ctx: Extract<FixContext, { kind: "target" }> } | ValidationResult {
