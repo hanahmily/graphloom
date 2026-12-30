@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.23.0";
+export const GRAPH_VERSION = "0.24.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -53,6 +53,9 @@ export const LIST_PULL_COMMITS: ExecutorPin = { id: "graphloom.github/list-pull-
 export const LIST_PULL_REVIEW_COMMENTS: ExecutorPin = { id: "graphloom.github/list-pull-review-comments", version: "1" };
 export const LIST_CHECK_SUITES: ExecutorPin = { id: "graphloom.github/list-check-suites", version: "1" };
 export const MERGE_PULL_REQUEST: ExecutorPin = { id: "graphloom.github/merge-pull-request", version: "1" };
+/** The merge queue (§19), for `merge.via: "queue"` only: the write that adds a pull request, and its queue history. */
+export const ENQUEUE_PULL_REQUEST: ExecutorPin = { id: "graphloom.github/enqueue-pull-request", version: "1" };
+export const LIST_QUEUE_HISTORY: ExecutorPin = { id: "graphloom.github/list-queue-history", version: "1" };
 export const APPROVE_PULL: ExecutorPin = { id: "graphloom.github/approve-pull", version: "1" };
 export const LIST_REVIEW_DISMISSALS: ExecutorPin = { id: "graphloom.github/list-review-dismissals", version: "1" };
 export const COMPARE_COMMITS: ExecutorPin = { id: "graphloom.github/compare-commits", version: "1" };
@@ -118,6 +121,8 @@ export const OUTCOME = {
   mergeReady: "merge-ready",
   mergeWaiting: "merge-waiting",
   mergeDryRun: "merge-dry-run",
+  queued: "queued",
+  queueDryRun: "queue-dry-run",
   routed: "routed",
   routeWaiting: "route-waiting",
   routeDryRun: "route-dry-run",

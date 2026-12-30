@@ -81,7 +81,7 @@ export interface MaintainSection {
    * "would merge" without writing; `blockLabels` are labels that stop a merge; `summarizer` is the agent that rewrites the
    * squash commit's message (without it the pull request's own title is used).
    */
-  merge?: { enabled: boolean; dryRun: boolean; blockLabels: string[]; /** `"committer"`: a pull request the maintainer wrote counts as approved when another committer approved its head (0.9.0). */ selfApproval?: "committer"; /** 0.18.0 (§14.6): approve again, as the maintainer, a pull request whose approval a push dismissed and whose change is unchanged. */ reapproveAfterUpdate?: boolean; summarizer?: { harness: string; model?: string; effort?: string; timeoutMs?: number } };
+  merge?: { enabled: boolean; dryRun: boolean; blockLabels: string[]; /** `"committer"`: a pull request the maintainer wrote counts as approved when another committer approved its head (0.9.0). */ selfApproval?: "committer"; /** 0.18.0 (§14.6): approve again, as the maintainer, a pull request whose approval a push dismissed and whose change is unchanged. */ reapproveAfterUpdate?: boolean; /** 0.24.0 (§19): `"queue"` adds a merge-ready pull request to GitHub's merge queue instead of squash-merging it; absent for `"direct"`, the default. */ via?: "queue"; /** With `via: "queue"` only. `maxQueued`: entries this loop keeps in a base's queue at a time; `firstLabel`: pull requests with it are added first. */ queue?: { maxQueued: number; firstLabel?: string }; summarizer?: { harness: string; model?: string; effort?: string; timeoutMs?: number } };
   /**
    * Routing a prepared pull request to the stage that acts next (docs/design-pr-maintain.md §15; it folds in pr-triage),
    * contributor loop only: absent or `enabled` false, the graph never routes. `dryRun` reads and decides and records
@@ -332,7 +332,7 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
 function merging(s: Record<string, unknown>, out: MaintainSection): void {
   need(isObject(s.merge), `${where("merge")} must be { "enabled": true, "summarizer": { "harness": "claude-code", "model": "haiku" } }`);
   const m = s.merge as Record<string, unknown>;
-  onlyKeys(m, where("merge"), ["enabled", "dryRun", "blockLabels", "selfApproval", "reapproveAfterUpdate", "summarizer"]);
+  onlyKeys(m, where("merge"), ["enabled", "dryRun", "blockLabels", "selfApproval", "reapproveAfterUpdate", "via", "queue", "summarizer"]);
   need(m.enabled === undefined || typeof m.enabled === "boolean", `${where("merge.enabled")} must be true or false (false, the default: a merge-ready pull request is recorded, not merged)`);
   need(m.dryRun === undefined || typeof m.dryRun === "boolean", `${where("merge.dryRun")} must be true or false (true: compose the message and record "would merge", write nothing)`);
   const block = m.blockLabels ?? [];
@@ -340,6 +340,18 @@ function merging(s: Record<string, unknown>, out: MaintainSection): void {
   need(m.selfApproval === undefined || m.selfApproval === "committer" || m.selfApproval === "none", `${where("merge.selfApproval")} must be "committer" (a pull request the maintainer wrote counts as approved when another committer approved its head) or "none" (the default: only the maintainer's approval counts)`);
   need(m.reapproveAfterUpdate === undefined || typeof m.reapproveAfterUpdate === "boolean", `${where("merge.reapproveAfterUpdate")} must be true or false (true: approve again, as the maintainer, a pull request whose approval a push dismissed when its code and changelog entry are unchanged; false, the default: GraphLoom never submits an approving review)`);
   const merge: NonNullable<MaintainSection["merge"]> = { enabled: m.enabled === true, dryRun: m.dryRun === true, blockLabels: [...(block as string[])], ...(m.selfApproval === "committer" ? { selfApproval: "committer" as const } : {}), ...(m.reapproveAfterUpdate === true ? { reapproveAfterUpdate: true } : {}) };
+  need(m.via === undefined || m.via === "direct" || m.via === "queue", `${where("merge.via")} must be "direct" (GraphLoom squash-merges, the default) or "queue" (a merge-ready pull request is added to GitHub's merge queue)`);
+  let queue: { maxQueued: number; firstLabel?: string } = { maxQueued: 3 };
+  if (m.queue !== undefined) {
+    need(isObject(m.queue), `${where("merge.queue")} must be { "maxQueued": 3, "firstLabel": "<label>" }`);
+    const q = m.queue as Record<string, unknown>;
+    onlyKeys(q, where("merge.queue"), ["maxQueued", "firstLabel"]);
+    need(q.maxQueued === undefined || (Number.isSafeInteger(q.maxQueued) && (q.maxQueued as number) >= 1), `${where("merge.queue.maxQueued")} must be a whole number of at least 1 (default 3): the pull requests this loop keeps in the merge queue at a time`);
+    need(q.firstLabel === undefined || isLabel(q.firstLabel), `${where("merge.queue.firstLabel")} must be a label name: pull requests carrying it are added to the merge queue first`);
+    queue = { maxQueued: (q.maxQueued as number | undefined) ?? 3, ...(q.firstLabel !== undefined ? { firstLabel: q.firstLabel as string } : {}) };
+  }
+  // `merge.queue` without `via: "queue"` is checked and unused, so going back to a direct merge is one line.
+  if (m.via === "queue") Object.assign(merge, { via: "queue", queue });
   if (m.summarizer !== undefined) {
     need(isObject(m.summarizer), `${where("merge.summarizer")} must be { "harness": "claude-code", "model": "haiku" }`);
     const c = m.summarizer as Record<string, unknown>;

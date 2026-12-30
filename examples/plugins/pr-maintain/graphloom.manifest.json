@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -8,7 +8,8 @@
     "reads": [
       "graphloom.github/list-pull-states",
       "graphloom.github/list-pull-reviews",
-      "graphloom.github/list-pull-commits"
+      "graphloom.github/list-pull-commits",
+      "graphloom.github/list-queue-history"
     ]
   },
   "entryPoints": {
@@ -24,22 +25,22 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "fb1aebffcb98f39047c24e36adb1591299ebe6fb82ae228bfcf8e326680e03ca",
+    "sourceTree": "0a5140032c485b1e5856a3e2479ed61fca79d30b50d64f1c61be1d0065d92fe5",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "68dfb0dc96b607b35ab6d1370c08a1a2b6aa9892b93528f92de929fa0406c6ff",
+      "package.json": "f44184216bf97c9095f968fb11e569c4b4eb18a36a0ece6c0cb23fdc0c79ed53",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "feb999c7c483b9327c38813551b9cc59a9b71ad38d09f93c75f172d38847595d",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "6cb599b44a9e6c8bffd40cd585b9017d8582ce92e7c05acd28a19bc45630d086",
-      "src/contributor.ts": "b5a297082dcb41cddd57e189ebd171bd99d0fd95e498dc300f7dd7206fab67ee",
+      "src/constants.ts": "a1af1c0b629f9161d56ca2a90281a4b2449cfbd3a0404c41672bd3466bbe07b5",
+      "src/contributor.ts": "324cd0382e0623d2dad10739374f64dd70c436e48636d982580ce9e514ad6e7d",
       "src/evidence.ts": "b09bb381419f5f72f04824c8e28ce5ad367bfe92d623e20cd26907456134f53b",
-      "src/flow.ts": "f0ed6934079e768c8d397dd5dccf00bd220fee55990c0ddc21f0afcc8ebf8092",
-      "src/graph.ts": "b9faa52f330e9f21a4e0399923a35f0c79dadc8402ef4fc6d70da143c3a9befc",
-      "src/index.ts": "6584340c7840d112d88b59f59cb0431af2a96802ab061138b662112598b274f8",
+      "src/flow.ts": "4704f3b056f386eb08e1bfec9ae545dcd7650e9b8164941b2fcb5ba4d4a59e24",
+      "src/graph.ts": "b71a7c9045148172e65866077231980d1a1ab6fbfbc66c2eaf7f1e76e038b57b",
+      "src/index.ts": "a50d9674b8f84f5493ab992e0d3a98a23abc4990d5a63906bd896a4b236db010",
       "src/kit/analysis.ts": "f466ecf2d245f1df2e9cb5f6f404e158747223b304c5bf93282ea0f3494434dd",
       "src/kit/answertext.ts": "fa4dec027be8ad4d9d7a74a108f96aa663716ef3ec28a6466a4904c28ad66009",
       "src/kit/areas.ts": "660a2790e2d233fd9a6583ea6e81eaf099b5e14ec1e1bb41362e1a73b896982a",
@@ -141,9 +142,10 @@
       "src/kit/treequotes.ts": "6bd09220894b486e1d11ed9e4520885c793f94a95b22f6d5eb3ccf4e7bbe8be7",
       "src/kit/wording.ts": "57941806be84d385da69791ea71077b9489a9849a7f228285b22ebe4c8fe4f63",
       "src/kit/write.ts": "e579d61e6e9654015e0114b9779d936cf3f1d398e97fbbb700e93f24f69d62d1",
-      "src/loop.ts": "5ea672b24ee0002f0032c7e1201ec6e1d9750fdd57c6fb6aa07ed42c9f48ed1f",
-      "src/merge.ts": "35aa75698fddc1b3e3d7a0aa7335f1c779af2489a12800d8d3af175b6eaf73dc",
-      "src/profile.ts": "c5fc5f3195561fee520943e8f82acb12578c5d40a5abb93c6420e05694904750",
+      "src/loop.ts": "e75d8e98fa007b2c6ab0d9467d07e299c9fdd3d4f00eb06ef6a932ad3641b55c",
+      "src/merge.ts": "061f46b303cb003f252aab8a1c5ba33b89637c3cfc6dba112e4f5d27211689f4",
+      "src/profile.ts": "b214cfe8fd982825d160257e323d0d0e30a285f6b500019a886c2e14889f6695",
+      "src/queue.ts": "2de9bb8adf340bdebe4ba04c2c4525304a5e979ebebcc6edca95abc4cdb07783",
       "src/reapprove.ts": "381614cc2382fb80c17dc79aaa7e6a05d95d1d650653e9bc23ae014d06c06904",
       "src/rehearsal.ts": "e434b836139c59682d90c3ed625fda2935c667078b70e2a58721f5dce0336444",
       "src/request.ts": "7cbfddb46cc889a2a60aed684093a05a66a3acd04e5f75ae70889db4d8fdfb25",
@@ -156,7 +158,7 @@
       "src/triage-classify.ts": "1fbeb2d047ea9037e2e81d96fe25a1bf48db3c4f7173c7b4c904523c2a1e8da4",
       "src/triage.ts": "d829dcc9cf7873d68c82750edb30037d6c4e8ddfa10778360724fe53f3d23426",
       "src/trust.ts": "4600eca1fdaa436bafb972aee01af89bd0fe5561ff83e26314e347971d43fe14",
-      "src/validators.ts": "fe0a31f6017eb2f8f4870ac05849a141901789b2ba02e4a0001b16c3655c13cf",
+      "src/validators.ts": "24a0a5fc5cc713bd8facb580b0157b5710de7b44e9f3d64ce68516f367ed1fb4",
       "src/yaml.ts": "eeb4f2f94e0bd83af3d7fce76fe9369ca06b96df49ddbf4ccc47096b6a7639a4",
       "tools/gometrics/analyze.go": "008fc603a06eefdcdd571678b06950fe14e15f965b64d542ea7666ea35512722",
       "tools/gometrics/analyze_test.go": "8a006b1b148465e96a1a118b7273c58748956cfd09f2cfb3e7d2b00666db5abb",
@@ -174,6 +176,7 @@
       "test/loop.test.ts": "9136101680351f8fbe53fb01719ed95524b2c9fd9da69709a633bc38cccfd1ca",
       "test/merge.test.ts": "cb2b110c8e88504c18706701da44c8a84e42d7757968600367bd0d9fd7e6248f",
       "test/profile.test.ts": "dc8e377d81cc5e1e40b187995ada84df4f154f74eae58ba94fbb7864ec565203",
+      "test/queue.test.ts": "416aa5258a569d1bd1bdb6f636c39404cfa1767cd931dbb9c1f979dc4d1ee308",
       "test/reapprove.test.ts": "b674c6c60b53e7fb627f3f6ed4f5a025a8f00f0095c7ea160b9bdf17fcbd06ed",
       "test/rereview.test.ts": "6ed6246dbf28fe817f649987e0291313b34ab95163f106993554666bba148436",
       "test/route.test.ts": "d17af01fb1d7c0a20373ee9bed0e055320bde2d1f569c7d5dfabfbcc0c66c86c",

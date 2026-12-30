@@ -16,11 +16,12 @@
  * subject also names its base's head (`@<head>-<base>`), since its run may end up to date without a new head.
  */
 import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
-import { LIST_PULL_COMMITS, LIST_PULL_REVIEWS, LIST_PULL_STATES } from "./constants.js";
+import { LIST_PULL_COMMITS, LIST_PULL_REVIEWS, LIST_PULL_STATES, LIST_QUEUE_HISTORY } from "./constants.js";
 import { approvalInForce, headApproved, maintainerApprovalInForce } from "./contributor.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./constants.js";
 import { KEPT_REASON, keptFromPipeline, kindLabels, parseMaintainProfile, pendingReviewLabel, ProfileError, type Profile } from "./profile.js";
+import { entryText, fullText, queuedBy, queueEntryOf, queueItemOf, queueMode, QUEUE_HISTORY_PAGES, removedText, standing, type QueueEntry, type QueueItem } from "./queue.js";
 import { authorResponse, graphloomReviews, NECESSITY_ITEM, pullCommits, reviewerOf } from "./rereview.js";
 import { REAPPROVAL_SUFFIX, REREVIEW_SUFFIX } from "./request.js";
 
@@ -59,14 +60,23 @@ interface PullState {
   ciState: string | null;
   /** Each reviewer's latest review: who, its state (lower-case) and the commit it was given on. */
   reviews: { user: string; state: string | null; commit: string | null; association: string | null }[];
+  /** Whether the base branch has a merge queue, and the pull request's entry in it (§19). */
+  mergeQueueEnabled: boolean;
+  queueEntry: QueueEntry | null;
 }
 
 /** The listing's read id in round 0, and in round 1's re-read: the evaluator forbids a read id repeated within a tick. */
 const LISTING_ID = "pulls";
 const LISTING_AGAIN_ID = "pulls-again";
+/** The merge queue's history of the pull requests that are queued or could be (§19.4), read beside the listing's re-read. */
+const QUEUE_HISTORY_ID = "queue-history";
+/** Pull requests one history read takes (the executor's own limit); of more, each tick reads others. */
+const MAX_QUEUE_HISTORY = 50;
 
 /** The exclusivity group of real merges: at most one starts per tick. */
 const MERGE_GROUP = "merge-live";
+/** The exclusivity group of pull requests to add to the merge queue: at most one starts per tick. */
+const QUEUE_GROUP = "merge-queue";
 const clean = (text: string): string => text.replace(/[\r\n\0]+/g, " ").slice(0, 300);
 
 export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply {
@@ -84,16 +94,22 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
   }
   const listed = listing(input.results);
   if (!listed.complete) return { refused: `more than ${PER_PAGE * MAX_PAGES} open pull requests in ${profile.owner}/${profile.repo}; graphs["pr-maintain"].loop.base narrows the listing` };
-  if (profile.maintain.holds !== "label" || (profile.maintain.route?.reReview?.enabled !== true && profile.maintain.route?.advance?.enabled !== true)) return select(profile, listed.items);
+  const contributors = profile.maintain.holds === "label";
+  const reviewing = contributors && (profile.maintain.route?.reReview?.enabled === true || profile.maintain.route?.advance?.enabled === true);
+  const queueing = contributors && queueMode(profile.maintain);
+  if (!reviewing && !queueing) return select(profile, listed.items);
   // Re-review (docs/design-pr-maintain.md §16): a round sees only the previous round's results, so the round that reads the
-  // reviews and commits of the plausible pull requests reads the listing again beside them, and the next round decides.
-  const reads = reReviewReads(input.results);
-  const first = selectContributors(profile, listed.items, { now: input.now, reads });
-  if (reads === undefined && first.plausible.length > 0) {
+  // reviews and commits of the plausible pull requests reads the listing again beside them, and the next round decides. The merge
+  // queue's history (§19.4) is read in that same round.
+  const again = input.results.some((r) => r.id === LISTING_AGAIN_ID);
+  const reads = reReviewReads(input.results) ?? (again ? new Map() : undefined);
+  const first = selectContributors(profile, listed.items, reviewing ? { now: input.now, reads } : undefined, queueing ? queueHistory(input.results) : undefined);
+  if (reads === undefined && (first.plausible.length > 0 || first.queue.length > 0)) {
     const chosen = rotate(first.plausible, input.now, MAX_REREVIEW_PULLS);
     return {
       reads: [
         { id: LISTING_AGAIN_ID, executor: LIST_PULL_STATES, input: { owner: profile.owner, repo: profile.repo, perPage: PER_PAGE, maxPages: MAX_PAGES, ...(loop.base !== undefined ? { base: loop.base } : {}) } },
+        ...(first.queue.length > 0 ? [{ id: QUEUE_HISTORY_ID, executor: LIST_QUEUE_HISTORY.id, input: { owner: profile.owner, repo: profile.repo, numbers: rotate(first.queue, input.now, MAX_QUEUE_HISTORY), maxPages: QUEUE_HISTORY_PAGES } }] : []),
         ...chosen.flatMap((n) => [
           { id: `rr-reviews-${n}`, executor: LIST_PULL_REVIEWS.id, input: { owner: profile.owner, repo: profile.repo, number: n, perPage: 100, maxPages: 3 } },
           { id: `rr-commits-${n}`, executor: LIST_PULL_COMMITS.id, input: { owner: profile.owner, repo: profile.repo, number: n, perPage: 100, maxPages: 3 } },
@@ -107,7 +123,7 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
 /** Pull requests whose reviews and commits one tick reads for re-review: two reads each, beside the listing, within a round's 8. */
 const MAX_REREVIEW_PULLS = 3;
 
-/** `count` of `numbers`, starting at a place `now` picks, so no plausible pull request is starved by the ones before it. */
+/** `count` of `numbers` (all, in their order, when there are no more), starting at a place `now` picks, so none is starved by the ones before it. */
 function rotate(numbers: readonly number[], now: string, count: number): number[] {
   if (numbers.length <= count) return [...numbers];
   let h = 0;
@@ -128,6 +144,23 @@ function reReviewReads(results: readonly LoopReadResult[]): ReReviewReads | unde
     out.set(n, { ...out.get(n), [m[1]!]: r });
   }
   return out.size > 0 ? out : undefined;
+}
+
+/** The queue history of the previous round, by pull request (`read` false: none was asked for), or why it could not be read. */
+type QueueHistory = { read: false } | { read: true; items: Map<number, QueueItem>; problem?: string };
+
+function queueHistory(results: readonly LoopReadResult[]): QueueHistory {
+  const r = results.find((x) => x.id === QUEUE_HISTORY_ID);
+  if (r === undefined && !results.some((x) => x.id === LISTING_AGAIN_ID)) return { read: false };
+  const items = new Map<number, QueueItem>();
+  if (r === undefined) return { read: true, items };
+  const list = readItems(r);
+  if ("problem" in list) return { read: true, items, problem: list.problem };
+  for (const raw of list.items) {
+    const item = queueItemOf(raw);
+    if (item !== undefined) items.set(item.number, item);
+  }
+  return { read: true, items };
 }
 
 /** A read's GitHub output, its items and whether they are all of them; undefined when the read failed. */
@@ -153,7 +186,7 @@ function suiteStampOf(suites: unknown): string | null {
 function listing(results: LoopReadResult[]): { items: PullState[]; complete: boolean } {
   // The listing of the newest round: the re-read of round 1 when there is one, else round 0's.
   const result = results.find((r) => r.id === LISTING_AGAIN_ID) ?? results.find((r) => r.id === LISTING_ID);
-  const others = results.filter((r) => r.id !== LISTING_ID && r.id !== LISTING_AGAIN_ID && !/^rr-(reviews|commits)-\d+$/.test(r.id));
+  const others = results.filter((r) => r.id !== LISTING_ID && r.id !== LISTING_AGAIN_ID && r.id !== QUEUE_HISTORY_ID && !/^rr-(reviews|commits)-\d+$/.test(r.id));
   if (result === undefined || others.length > 0) throw new Error(`expected the one pull request listing, got ${results.length} result(s)`);
   if (!result.ok) throw new Error(`listing pull requests failed: ${(result.error ?? "no reason given").slice(0, 300)}`);
   const payload = result.output as { github?: unknown } | undefined;
@@ -184,6 +217,8 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       ciState: typeof raw.ciState === "string" ? raw.ciState.toLowerCase() : null,
       suitesPassed: Array.isArray(raw.checkSuites) && raw.checkSuites.length > 0 && raw.checkSuites.every((c) => c !== null && typeof c === "object" && (c as { status?: unknown }).status === "completed" && ["success", "neutral", "skipped"].includes(String((c as { conclusion?: unknown }).conclusion))),
       suiteStamp: suiteStampOf(raw.checkSuites),
+      mergeQueueEnabled: raw.mergeQueueEnabled === true,
+      queueEntry: queueEntryOf(raw.queueEntry),
       awaitingApproval: Array.isArray(raw.checkSuites) && raw.checkSuites.some((c) => c !== null && typeof c === "object" && typeof (c as { conclusion?: unknown }).conclusion === "string" && (c as { conclusion: string }).conclusion.toLowerCase() === "action_required"),
     });
   }
@@ -216,6 +251,8 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
     const skip = (reason: string): void => {
       if (skipped.length < MAX_CANDIDATES) skipped.push({ key, reason: reason.length <= REASON_CHARS ? reason : `${reason.slice(0, REASON_CHARS - 3)}...` });
     };
+    // GitHub merges the queued head, so a push now would be left out of the merge (§19.6).
+    if (queueMode(profile.maintain) && p.queueEntry !== null) { skip(`in the merge queue: ${entryText(p.queueEntry)}`); continue; }
     if (p.draft && loop.drafts !== true) { skip("draft: the loop keeps drafts only with graphs[\"pr-maintain\"].loop.drafts"); continue; }
     if (p.crossRepository) { skip(`its head is in ${p.headRepository ?? "a deleted fork"}, which the loop does not fetch: write the task with graphloom task new pr-maintain ${ref}`); continue; }
     const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";
@@ -240,8 +277,10 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
  * Subject keys: Describe or Approve work only is `…@<head12>`, looked at once per head; branch work due is
  * `…@<head12>-<base12>`, so a moved base lists it again.
  */
-function selectContributors(profile: Profile, items: PullState[], rr?: { now: string; reads: ReReviewReads | undefined }): { reply: LoopCandidatesReply; plausible: number[] } {
+function selectContributors(profile: Profile, items: PullState[], rr?: { now: string; reads: ReReviewReads | undefined }, history?: QueueHistory): { reply: LoopCandidatesReply; plausible: number[]; /** The pull requests whose queue history the next round reads, those that could be queued first. */ queue: number[] } {
   const plausible: number[] = [];
+  const offers: Array<{ number: number; first: boolean; base: string; key: string; taskArgs: string[]; skip: (reason: string) => void }> = [];
+  const queued: number[] = [];
   const m = profile.maintain;
   const loop = m.loop!;
   const any = (loop.labels?.any ?? []).map((l) => l.toLowerCase());
@@ -266,6 +305,14 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const skip = (key: string, reason: string): void => {
       if (skipped.length < MAX_CANDIDATES) skipped.push({ key, reason: reason.length <= REASON_CHARS ? reason : `${reason.slice(0, REASON_CHARS - 3)}...` });
     };
+    // With `merge.via: "queue"` (§19) a queued pull request is left alone: GitHub tests and merges the queued head, and a push now would be left out.
+    if (history !== undefined && p.queueEntry !== null) {
+      queued.push(p.number);
+      const read = history.read ? history.items.get(p.number)?.queueEntry : undefined;
+      const gone = headApproved(p.reviews, loop.author, p.author, p.headSha, m.merge?.selfApproval) ? "" : "; its current head is not approved";
+      skip(head, `in the merge queue: ${entryText({ ...p.queueEntry, ...(read !== null && read !== undefined ? { atHead: read.atHead ?? null } : {}) })}${gone}`);
+      continue;
+    }
     // A hold applies no label (docs/design-pr-maintain.md §13.9): the next head or base is a new subject and is judged afresh, and
     // the hold's comment is one per head and reason. A label the maintainer sets by hand is theirs; `loop.labels.none` names one the loop must skip.
     // A rename's old path is not in the listing, so a listing with one never calls it documents-only (Describe judges both paths).
@@ -285,6 +332,21 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const branchWork = documentsOnly ? behindDue : conflicting || behindDue;
     // Merge-ready (§14): approved by the maintainer on this head, GitHub says clean, every check passed.
     const mergeReady = m.merge !== undefined && !conflicting && p.mergeState === "clean" && approved && p.suitesPassed;
+    if (history !== undefined && mergeReady) {
+      // Added to the merge queue (§19.4), or why not. Nothing here merges it directly.
+      const block = m.merge!.blockLabels.find((b) => labels.includes(b.toLowerCase()));
+      if (block !== undefined) { skip(head, `ready for the merge queue, but it carries ${block}`); continue; }
+      if (!p.mergeQueueEnabled) { skip(head, `not queued: merge.via is "queue" and ${p.baseRef} has no merge queue`); continue; }
+      const first = m.merge!.queue?.firstLabel !== undefined && labels.includes(m.merge!.queue.firstLabel.toLowerCase());
+      const live = m.merge!.enabled && !m.merge!.dryRun;
+      const offer = { number: p.number, first, base: p.baseRef, key: `${head}-queue${live ? `${p.baseSha !== null ? `-${p.baseSha.slice(0, 12)}` : ""}-live` : ""}`, taskArgs: [`${ref} at ${p.headSha}`], skip: (reason: string) => skip(head, reason) };
+      if (!history.read) { offers.push(offer); continue; }
+      const item = history.items.get(p.number);
+      const s = item !== undefined && item.headSha === p.headSha ? standing(item) : undefined;
+      if (s?.kind === "free") offers.push(offer);
+      else skip(head, s === undefined ? `not queued: ${history.problem !== undefined ? `its merge queue history could not be read (${history.problem})` : "its merge queue history was not read this tick; looked at again next tick"}` : s.kind === "removed" ? removedText(s) : s.kind === "unknown" ? `not queued: ${s.why}` : "not queued: the merge queue changed while it was read; looked at again next tick");
+      continue;
+    }
     // Re-approval (§14.6): the maintainer's latest decision is a dismissal (GitHub dismisses a stale approval on a push), nothing
     // else is due on the branch, and the profile asks for it. Whether a push dismissed it, and whether the change is the one the
     // person approved, are the run's to read (the listing names neither); a dismissal by hand ends such a run with its reason.
@@ -398,7 +460,15 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
   }
   mergeLive.sort((a, b) => a.number - b.number);
   for (const m of mergeLive) if (candidates.length < MAX_CANDIDATES) candidates.push({ key: m.key, taskArgs: m.taskArgs, exclusive: MERGE_GROUP });
-  return { reply: skipped.length > 0 ? { candidates, skipped } : { candidates }, plausible };
+  // The merge queue (§19.4): the first label's, then the lowest number; one starts per tick and one runs at a time, so two runs do not both take the last place.
+  offers.sort((a, b) => Number(b.first) - Number(a.first) || a.number - b.number);
+  const maxQueued = m.merge?.queue?.maxQueued ?? 3;
+  for (const o of offers) {
+    const mine = queuedBy(items.flatMap((p) => (p.queueEntry !== null && p.baseRef === o.base ? [{ number: p.number, enqueuer: p.queueEntry.enqueuer }] : [])), loop.author);
+    if (mine.length >= maxQueued) o.skip(fullText(mine, maxQueued));
+    else if (candidates.length < MAX_CANDIDATES) candidates.push({ key: o.key, taskArgs: o.taskArgs, ...(o.key.endsWith("-live") ? { exclusive: QUEUE_GROUP, group: `${QUEUE_GROUP}:${profile.owner}/${profile.repo}` } : {}) });
+  }
+  return { reply: skipped.length > 0 ? { candidates, skipped } : { candidates }, plausible, queue: [...offers.map((o) => o.number), ...queued] };
 }
 
 /**

@@ -53,6 +53,7 @@ import { classifyAssignment, CLASSIFY_CONTRACT, diffText, parseClassification, t
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { kindLabels, pendingReviewLabel, titleLabels, type MaintainSection, type Profile } from "./profile.js";
+import { heldText, queueMode, queueRead, queueReadJob } from "./queue.js";
 import { parseTitlePrefix, titleTypeTarget } from "./titlekind.js";
 import { diffProblem, judgeWorkflow, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, type ParsedWorkflow } from "./trust.js";
 import type { YamlMap } from "./yaml.js";
@@ -104,7 +105,8 @@ export function branchState(p: PullSnapshot): { conflict: boolean; behind: boole
 // ---------------------------------------------------------------------------
 // Describe
 
-export type Route = "end" | "hold" | "update" | "approve" | "integrate" | "merge";
+/** `queued`: the pull request is in the merge queue (§19.6), so the run ends at Describe. */
+export type Route = "end" | "hold" | "update" | "approve" | "integrate" | "merge" | "queued";
 
 /** Pages of 100 reviews one read returns; a pull request with more has no approval taken as in force. */
 const REVIEW_PAGES = 3;
@@ -136,7 +138,7 @@ export interface ClassifyRequest {
 export type Describing =
   | { kind: "job"; job: NextJob }
   | { kind: "classify"; request: ClassifyRequest }
-  | { kind: "done"; documentsOnly: boolean; added: string[]; milestone: string | undefined; choices: string[]; route: Route; hold?: HoldReason; reason: string; refs: string[]; approval: ApprovalState; changelogConflict: boolean };
+  | { kind: "done"; documentsOnly: boolean; added: string[]; milestone: string | undefined; choices: string[]; route: Route; hold?: HoldReason; reason: string; refs: string[]; approval: ApprovalState; changelogConflict: boolean; /** With `queued`: whether the entry is of this head. */ queuedHere?: boolean };
 
 /** The repository's label names, as `list-labels` read them; undefined when the read failed. */
 function repositoryLabels(r: JobResult | undefined): string[] | undefined {
@@ -289,13 +291,23 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   const head12 = short(p.headSha);
   const read = (executorId: string, input: Record<string, unknown>, summary: string): Describing => ({ kind: "job", job: { stageId: DESCRIBE_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return" } });
 
+  // With `merge.via: "queue"` (§19.6) a queued pull request is left alone: read first, before anything is written.
+  const queue = queueMode(m) ? queueRead(evidence, p.number, DESCRIBE_STAGE, stale) : undefined;
+  if (queue?.kind === "none") return { kind: "job", job: queueReadJob(profile, p, DESCRIBE_STAGE, `read whether pull request #${p.number} is in the merge queue`) };
+  if (queue?.kind === "read" && queue.item.queueEntry !== null) {
+    const entry = queue.item.queueEntry;
+    return { kind: "done", documentsOnly: false, added: [], milestone: undefined, choices: [], route: "queued", queuedHere: entry.atHead === true && queue.item.headSha === p.headSha, reason: heldText(p, entry), refs: queue.refs, approval: { inForce: false, read: false, text: "the maintainer's reviews were not read" }, changelogConflict: false };
+  }
+
   const labelsRead = latest(evidence, LIST_LABELS.id, DESCRIBE_STAGE, stale);
   if (labelsRead === undefined) return read(LIST_LABELS.id, { perPage: 100, maxPages: 3 }, "read the repository's labels: Describe adds only existing ones");
   const filesRead = latest(evidence, LIST_PULL_FILES.id, DESCRIBE_STAGE, stale);
   if (filesRead === undefined) return read(LIST_PULL_FILES.id, { number: p.number, perPage: 100, maxPages: MAX_DESCRIBE_FILES / 100 }, `read the files pull request #${p.number} changes`);
 
   const choices: string[] = [];
-  const refs = [labelsRead.record.ref, filesRead.record.ref];
+  const refs = [...(queue?.refs ?? []), labelsRead.record.ref, filesRead.record.ref];
+  // Update, Push and Merge read the queue again and write nothing without it.
+  if (queue?.kind === "failed") choices.push(queue.reason);
   const known = repositoryLabels(labelsRead);
   if (known === undefined) choices.push(`no label set: the repository's labels could not be read (${labelsRead.failure ?? "no items"})`);
   const files = changedFiles(filesRead);
@@ -516,8 +528,9 @@ export const MAX_UPDATE_ATTEMPTS = 2;
 export type Updating =
   | { kind: "job"; job: NextJob; attempt: number }
   | { kind: "hold"; hold: HoldReason; refs: string[]; reason: string }
-  | { kind: "done"; outcome: "updated" | "superseded"; reason: string; refs: string[]; newHead?: string }
-  | { kind: "failed"; reason: string; refs: string[] };
+  /** `queued` (§19.6): it is in the merge queue, read right before the write, and nothing was updated. */
+  | { kind: "done"; outcome: "updated" | "superseded" | "queued"; reason: string; refs: string[]; newHead?: string }
+  | { kind: "failed"; reason: string; refs: string[]; /** The merge queue could not be read, so nothing was written. */ unread?: true };
 
 /**
  * The pull request as its branch update left it, for Approve to go on with (§13.7): Describe routed it to Update, and
@@ -546,7 +559,15 @@ export function updating(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   const notEnabled = (detail: string, refs: string[]): Updating => ({ kind: "hold", refs, reason: `updating branches is not enabled (${detail})`, hold: { id: "update-not-enabled", reason: `its branch is behind ${p.baseRef} and should be updated before it merges, but updating branches is not enabled for GraphLoom here` } });
   // The push grant is the run view's (`executors[].effectGranted`), which a validator does not see: with no update
   // dispatched, the graph held because the grant was missing (it dispatches whenever the grant is there).
-  if (last === undefined) return granted ? job(1) : notEnabled("the runner config sets no github.pushTokenEnv, so graphloom.github/update-pull-branch may not write", []);
+  // With the merge queue (§19.6) the queue is read right before each attempt: GitHub would merge the queued head without the update.
+  const queue = queueMode(profile.maintain) ? queueRead(evidence, p.number, UPDATE_STAGE, stale, last?.index) : undefined;
+  if (queue?.kind === "read" && queue.item.queueEntry !== null) return { kind: "done", outcome: "queued", refs: queue.refs, reason: `not updated: ${heldText(p, queue.item.queueEntry)}` };
+  const next = (attempt: number): Updating => {
+    if (queue?.kind === "none") return { kind: "job", attempt, job: queueReadJob(profile, p, UPDATE_STAGE, `read whether pull request #${p.number} is in the merge queue right before updating its branch`) };
+    if (queue?.kind === "failed") return { kind: "failed", unread: true, refs: queue.refs, reason: `pull request #${p.number}'s branch was not updated: ${queue.reason}` };
+    return job(attempt);
+  };
+  if (last === undefined) return granted ? next(1) : notEnabled("the runner config sets no github.pushTokenEnv, so graphloom.github/update-pull-branch may not write", []);
   const refs = [last.record.ref];
   const outcome = typeof last.github?.outcome === "string" ? last.github.outcome : undefined;
   const summary = typeof (last.record.payload as { summary?: unknown } | undefined)?.summary === "string" ? String((last.record.payload as { summary: string }).summary) : "";
@@ -573,7 +594,7 @@ export function updating(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   }
   if (last.failure !== undefined && last.github === undefined && NOT_ENABLED.test(last.failure)) return notEnabled(last.failure.slice(0, 300), refs);
   // A failure, or an outcome that stayed unknown: the executor re-reads the head first, so another attempt cannot apply twice.
-  if (stale(last.record) || all.length < MAX_UPDATE_ATTEMPTS) return job(all.length + 1);
+  if (stale(last.record) || all.length < MAX_UPDATE_ATTEMPTS) return next(all.length + 1);
   return { kind: "failed", refs, reason: `updating pull request #${p.number}'s branch failed or its outcome stayed unknown ${all.length} times: ${(last.failure ?? summary).slice(0, 600)}` };
 }
 

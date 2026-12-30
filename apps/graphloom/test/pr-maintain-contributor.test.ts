@@ -514,6 +514,124 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(github.merges).toEqual([]);
   }, 120_000);
 
+  describe("merge.via: queue puts the pull request in GitHub's merge queue (docs/design-pr-maintain.md §19)", () => {
+    const VIA = { enabled: true, via: "queue" };
+    const passed = ["bug", "enhancement", "documentation", "area/server", "gl:review-passed"];
+    const withQueue = (more?: (g: FakeGitHub) => void) => (g: FakeGitHub): void => { g.mergeQueues.set("main", []); more?.(g); };
+    const base = (more: Case = {}): Case => ({ merge: VIA, mergeToken: true, reviews: approvedHead, pull: clean, labels: passed, setup: withQueue(), ...more });
+    const wrote = (g: FakeGitHub) => writes(g).map((r) => `${r.method} ${r.path}`);
+    /** Once `when` holds at a request, `act` once. */
+    const once = (when: (g: FakeGitHub) => boolean, act: (g: FakeGitHub) => void) => (g: FakeGitHub): void => {
+      let done = false;
+      const before = g.onRequest;
+      g.onRequest = (req) => {
+        before?.(req);
+        if (!done && when(g)) { done = true; act(g); }
+      };
+    };
+    const reviewReads = (g: FakeGitHub): number => g.requests.filter((r) => r.method === "GET" && r.path.startsWith(REVIEWS_PATH)).length;
+
+    it("an approved, clean, green one is queued at the judged head, labelled gl:review-passed first, and the run ends without waiting; the next run finds it there", async () => {
+      const { report, github, agentJobs } = await run("prc-queue", base());
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "queued", nothingToDeliver: true });
+      expect(github.enqueues).toEqual([{ number: 7, head: HEAD, enqueuer: "graphloom-bot" }]);
+      expect(github.merges).toEqual([]);
+      // GitHub writes the queue's commit from the repository's settings: no message is composed.
+      expect(agentJobs).toEqual([]);
+      expect(pr(github)).toMatchObject({ state: "open", labels: expect.arrayContaining(["gl:review-passed"]) });
+      const state = await loadRunState(report.stateDir);
+      expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "merge"]);
+      const before = writes(github).length;
+      const again = await run("prc-queue-2", base(), github);
+      expect(again.report.outcome).toMatchObject({ label: "queued" });
+      expect(github.enqueues).toHaveLength(1);
+      expect(writes(github)).toHaveLength(before);
+    }, 240_000);
+
+    it("never queues one the queue took out at this head, one past maxQueued, or one whose base has no queue, and merges none directly", async () => {
+      const removed = await run("prc-queue-removed", base({ setup: withQueue((g) => { g.queueAdd(7, "maintainer"); g.queueRemove(7, "failed_checks"); }) }));
+      const full = await run("prc-queue-full", base({ merge: { ...VIA, queue: { maxQueued: 1 } }, setup: withQueue((g) => { g.pulls.push({ number: 8, title: "Other", state: "open", head: "maintainer:other", base: "main", body: "", author: "maintainer", headSha: "e".repeat(40) } as FakePull); g.queueAdd(8, "maintainer"); }) }));
+      const none = await run("prc-queue-none", base({ setup: () => {} }));
+      for (const [out, text] of [[removed, "removed from the merge queue at this head (failed_checks"], [full, "queue full: 1 of 1 (#8)"], [none, "main has no merge queue"]] as const) {
+        expect(out.report, `${out.report.stopReason}: ${out.report.blocker}`).toMatchObject({ status: "succeeded" });
+        expect(out.report.outcome).toMatchObject({ label: "merge-waiting" });
+        expect(out.report.blocker).toContain(text);
+        expect([...out.github.enqueues, ...out.github.merges]).toEqual([]);
+      }
+    }, 300_000);
+
+    it("a dry run and a missing merge token queue nothing and write no label", async () => {
+      const dry = await run("prc-queue-dry", base({ merge: { ...VIA, dryRun: true } }));
+      expect(dry.report.outcome).toMatchObject({ label: "queue-dry-run" });
+      const ungranted = await run("prc-queue-ungranted", base({ mergeToken: false }));
+      expect(ungranted.report.outcome).toMatchObject({ label: "merge-ready" });
+      for (const out of [dry, ungranted]) {
+        expect(out.github.enqueues).toEqual([]);
+        expect(pr(out.github).labels).not.toContain("gl:review-passed");
+      }
+    }, 240_000);
+
+    it("a head pushed, or an approval dismissed, while the run judges queues nothing", async () => {
+      // Merge writes the label before its last reads.
+      const inMerge = (g: FakeGitHub) => (pr(g).labels ?? []).includes("gl:review-passed");
+      const moved = await run("prc-queue-moved", base({ setup: withQueue(once(inMerge, (g) => g.pushHead(7, "e".repeat(40)))) }));
+      expect(moved.report, `${moved.report.stopReason}: ${moved.report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(moved.report.outcome).toMatchObject({ label: "superseded" });
+      const dismissed = await run("prc-queue-dismissed", base({ setup: withQueue(once(inMerge, (g) => g.reviews.set(7, [{ ...approvedHead[0]!, state: "DISMISSED" }]))) }));
+      expect(dismissed.report.outcome, dismissed.report.blocker).toMatchObject({ label: "merge-waiting" });
+      expect(reviewReads(dismissed.github)).toBeGreaterThanOrEqual(2);
+      for (const out of [moved, dismissed]) expect(out.github.enqueues).toEqual([]);
+    }, 240_000);
+
+    it("an enqueue GitHub refuses ends the run with the reason, not as a merge", async () => {
+      const { report, github } = await run("prc-queue-forbidden", base({ pull: { ...clean, enqueueResult: "forbidden" } }));
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "merge-waiting" });
+      expect(report.blocker).toContain("may lack the permission");
+      expect([...github.enqueues, ...github.merges]).toEqual([]);
+    }, 120_000);
+
+    it("a queued one is left alone: behind, conflicting, with runs awaiting approval or without its labels, nothing is written", async () => {
+      const route = { enabled: true, reReview: { enabled: true } };
+      const queued = withQueue((g) => g.queueAdd(7, "maintainer"));
+      const maintain = { update: { scope: "all" } };
+      for (const [id, pull] of Object.entries({
+        behind: { ...clean, mergeState: "BEHIND" },
+        conflict: { ...clean, mergeable: "CONFLICTING", mergeState: "DIRTY" },
+        ci: { ...clean, labels: [], checkSuites: [{ status: "completed", conclusion: "action_required" }] },
+      } as Record<string, Partial<FakePull>>)) {
+        const { report, github } = await run(`prc-queued-${id}`, base({ pull, route, maintain, setup: queued }));
+        expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+        expect(report.outcome).toMatchObject({ label: "queued" });
+        expect(wrote(github)).toEqual([]);
+        expect(pr(github).headSha).toBe(HEAD);
+      }
+      const older = await run("prc-queued-older", base({ setup: withQueue((g) => { g.queueAdd(7, "maintainer"); g.pushHead(7, HEAD); }) }));
+      expect(older.report.outcome).toMatchObject({ label: "merge-waiting" });
+      expect(older.report.blocker).toContain("older head");
+      expect(wrote(older.github)).toEqual([]);
+    }, 480_000);
+
+    it("one queued by hand after Describe is not updated: Update reads the queue right before its write", async () => {
+      const setup = withQueue(once((g) => (pr(g).labels ?? []).includes("area/server"), (g) => { g.queueAdd(7, "maintainer"); }));
+      const { report, github } = await run("prc-queued-late", base({ pull: { ...clean, mergeState: "BEHIND" }, maintain: { update: { scope: "all" } }, setup }));
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "queued" });
+      expect(wrote(github).filter((w) => w.startsWith("PUT"))).toEqual([]);
+      expect(pr(github).headSha).toBe(HEAD);
+      const state = await loadRunState(report.stateDir);
+      expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "update"]);
+    }, 120_000);
+
+    it("without merge.via nothing reads the queue, on a repository that has one too", async () => {
+      const { report, github } = await run("prc-queue-off", base({ merge: { enabled: true, dryRun: true } }));
+      expect(report.outcome).toMatchObject({ label: "merge-dry-run" });
+      expect(github.requests.filter((r) => /queue/i.test(JSON.stringify(r)))).toEqual([]);
+      expect(github.enqueues).toEqual([]);
+    }, 120_000);
+  });
+
   const ROUTE = { enabled: true };
   const greenCi: Partial<FakePull> = { labels: ["bug"], checkSuites: [{ status: "completed", conclusion: "success" }], commitStatuses: [{ context: "ci/legacy", state: "success" }] };
   const stageOf = (g: FakeGitHub): string[] => (pr(g).labels ?? []).filter((l) => l.startsWith("gl:"));
@@ -823,11 +941,11 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
  * A same-repository pull request #7 (`fix` off the root, one commit of `pr`) on a clone whose `origin` is a local bare
  * repository, `main` moved on by `upstream` since, and the fake GitHub naming #7 at its head as conflicting.
  */
-async function branchRun(id: string, pr: Record<string, string>, upstream: Record<string, string>, options: { push?: boolean; fork?: boolean; maintain?: Record<string, unknown>; ci?: Record<string, unknown>; pull?: Partial<FakePull>; reviews?: FakeReview[]; githubTimeoutMs?: number; baseFiles?: FakeFile[]; approve?: boolean; setup?: (github: FakeGitHub, helpers: { remote: (...args: string[]) => string }) => void } = {}) {
+async function branchRun(id: string, pr: Record<string, string>, upstream: Record<string, string>, options: { push?: boolean; fork?: boolean; maintain?: Record<string, unknown>; ci?: Record<string, unknown>; pull?: Partial<FakePull>; reviews?: FakeReview[]; githubTimeoutMs?: number; baseFiles?: FakeFile[]; approve?: boolean; merge?: Record<string, unknown>; setup?: (github: FakeGitHub, helpers: { remote: (...args: string[]) => string }) => void } = {}) {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: "Keep acme/widget#7 current.",
-    config: { name: "profile.json", value: profile(options.ci, undefined, undefined, undefined, options.maintain) },
+    config: { name: "profile.json", value: profile(options.ci, undefined, options.merge, undefined, options.maintain) },
     files: { "go.mod": "module example.com/widget\n", "widget.go": WIDGET, "CHANGES.md": CHANGES },
     budgets: { jobs: 32, agentInvocations: 4 },
   });
@@ -889,7 +1007,7 @@ async function branchRun(id: string, pr: Record<string, string>, upstream: Recor
     fallback: noAgents,
   });
   const report = await createController().run({ taskPath: ws.taskPath, runner, stateRoot: ws.stateRoot, runId: id });
-  return { report, github, remote, base, head };
+  return { report, github, remote, base, head, runner };
 }
 
 const WIDGET = "package widget\n\n// Hello greets.\nfunc Hello() string { return \"hello\" }\n";
@@ -938,6 +1056,27 @@ describe("pr-maintain's contributor loop: a changelog-only conflict (docs/design
     expect(commands).toEqual(["pr-apply", "changelog-write", "pr-compose"]);
     expect(comments(github)).toEqual([]);
   }, 180_000);
+
+  it("with merge.via: queue the push reads the queue right before it: one queued meanwhile is not pushed, and an unreadable queue stops the run until a resume reads it (§19.6)", async () => {
+    // Describe lists the repository's labels right after its own read of the queue: there the test acts.
+    const conflict = [{ "greet.go": "package widget\n", "CHANGES.md": withEntry("- Greet the widget.") }, { "CHANGES.md": withEntry("- Bye parts.") }] as const;
+    const merge = { via: "queue" };
+    let reads = 0;
+    const held = await branchRun("prc-push-queued", ...conflict, { merge, setup: (g) => { g.mergeQueues.set("main", []); g.onRequest = (req) => { if (req.path.includes("/widget/labels") && reads++ === 0) g.queueAdd(7, "maintainer"); }; } });
+    expect(held.report, `${held.report.stopReason}: ${held.report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(held.report.outcome).toMatchObject({ label: "queued" });
+    expect(held.remote("rev-parse", "fix")).toBe(held.head);
+    expect((await loadRunState(held.report.stateDir)).receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "integrate", "push"]);
+
+    reads = 0;
+    const unread = await branchRun("prc-push-unread", ...conflict, { merge, setup: (g) => { g.mergeQueues.set("main", []); g.onRequest = (req) => { if (req.path.includes("/widget/labels") && reads++ === 0) g.refuseNext("POST", "/graphql", 403, "Resource not accessible"); }; } });
+    expect(unread.report).toMatchObject({ status: "stopped", stopReason: "merge queue cannot be read" });
+    expect(unread.remote("rev-parse", "fix")).toBe(unread.head);
+    const resumed = await createController().resume({ runRef: unread.report.stateDir, runner: unread.runner });
+    expect(resumed, `${resumed.stopReason}: ${resumed.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(resumed.outcome).toMatchObject({ label: "pushed" });
+    expect(unread.remote("rev-parse", "fix")).not.toBe(unread.head);
+  }, 300_000);
 
   it("holds a same-repository pull request whose conflict is not only the changelog, writing nothing to its branch", async () => {
     const { report, github, remote, head } = await branchRun(

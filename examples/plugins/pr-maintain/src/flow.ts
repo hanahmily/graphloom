@@ -15,6 +15,7 @@ import { CHECK_STAGE, INSPECT_STAGE, INTEGRATE_STAGE, MAX_BASE_MOVES, PUSH_STAGE
 import { applyRuns, composeRuns, observedFile, pullSnapshot, pushResults, refreshes, runs, statusRuns, type ApplyRun, type PullSnapshot, type PushResult, type Refresh, type Run } from "./evidence.js";
 import type { ApplyReport, ComposeReport } from "./scripts.js";
 import type { Profile } from "./profile.js";
+import { heldText, queueRead } from "./queue.js";
 import type { PullRef } from "./request.js";
 import { pullTests, type PullTest } from "./tests.js";
 
@@ -385,7 +386,9 @@ export function checking(evidence: readonly EvidenceRecord[], history: readonly 
 export type Pushing =
   | { kind: "compose"; base: string }
   | { kind: "failed"; reason: string; refs: string[]; retryable: boolean; record?: EvidenceRecord }
-  | { kind: "push"; compose: ComposeReport & { kind: "composed" }; attempts: number; last?: PushResult }
+  | { kind: "push"; compose: ComposeReport & { kind: "composed" }; attempts: number; last?: PushResult; /** The evidence index of the last attempt, or of the compose: a merge queue read counts only after it. */ since: number }
+  /** In the merge queue (docs/design-pr-maintain.md §19.6), read right before the push, which was not made. */
+  | { kind: "queued"; reason: string; refs: string[] }
   | { kind: "done"; outcome: "pushed" | "superseded"; compose: ComposeReport & { kind: "composed" }; result: PushResult; reason: string };
 
 /** The run's current base: the latest Integrate refresh's, else the pull request's apply base. */
@@ -414,7 +417,11 @@ export function pushing(evidence: readonly EvidenceRecord[], pull: PullSnapshot,
   if (last !== undefined && last.outcome === "lease-lost" && last.expectedHead === pull.headSha && last.remoteHead !== undefined && last.remoteHead !== pull.headSha) {
     return { kind: "done", outcome: "superseded", compose: composed, result: last, reason: `${pull.headRef} moved to ${last.remoteHead.slice(0, 12)} during the run (the lease was ${pull.headSha.slice(0, 12)}): nothing was pushed or overwritten` };
   }
-  return { kind: "push", compose: composed, attempts: results.length, ...(last !== undefined ? { last } : {}) };
+  const since = last?.index ?? compose.run.index;
+  // Only a profile with `merge.via: "queue"` has this read made (graph.ts).
+  const queue = queueRead(evidence, pull.number, PUSH_STAGE, stale, since);
+  if (queue.kind === "read" && queue.item.queueEntry !== null) return { kind: "queued", refs: queue.refs, reason: `not pushed: ${heldText(pull, queue.item.queueEntry)}` };
+  return { kind: "push", compose: composed, attempts: results.length, since, ...(last !== undefined ? { last } : {}) };
 }
 
 /** The pull request as a push left it, for Approve to go on with (§13.7): the head is the commit the push put there. */

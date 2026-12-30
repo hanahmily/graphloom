@@ -12,6 +12,7 @@ export { dismissalsOf, filesOf, reapproving, REAPPROVAL_MARKER_PREFIX, reviewsOf
 export { triaging, rerunMarker, type Triaging, type TriageOutcome } from "./triage.js";
 export { classify, classifyJob, SIGNATURES, type Classification, type FailedJob, type JobVerdict, type PullFiles, type RowId } from "./triage-classify.js";
 export { merging, type Merging, type MergeOutcome, type SummarizeRequest } from "./merge.js";
+export { queueItemOf, queuedBy, queueMode, removedText, standing, type QueueItem, type Standing as QueueStanding } from "./queue.js";
 export { closingLines, coAuthorLines, COMMIT_MESSAGE_CONTRACT, composeCommit, parseCommitText, summarizeAssignment } from "./commitmsg.js";
 export { diffProblem, HOSTED_LABEL, judgeWorkflow, matrixValues, MAX_MATRIX_COMBINATIONS, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, readWorkflow, runnerProblem, runsOnProblem, underPath, type ParsedWorkflow, type WorkflowCall, type WorkflowReading } from "./trust.js";
 export { parseYaml, YamlError, type YamlMap, type YamlValue } from "./yaml.js";

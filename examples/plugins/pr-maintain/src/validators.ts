@@ -83,6 +83,7 @@ export const pushedValidator: Validator = {
     if (snap === undefined) return inconclusive("the pull request was not read");
     const s = pushing(t.all, snap.pull, input.candidateDigest);
     if (s.kind === "done") return passed(s.reason, [s.result.record.ref]);
+    if (s.kind === "queued") return passed(s.reason, s.refs);
     // The contributor loop holds a push it may not make (docs/design-pr-maintain.md §13.5).
     const held = t.profile.maintain.holds === "label" ? pushHold(s, snap.pull) : undefined;
     if (held !== undefined) return passed(`the push is held: ${held.reason}`);
