@@ -106,6 +106,10 @@ describe("the pull request's verdict", () => {
     expect(judged({ introducedByPull: { ...pullAnswer, citations: [{ ...pullAnswer.citations[0]!, path: "other.go" }] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("not a file the pull request changed")]) });
     expect(judged({}, { pullFiles: new Set() })).toMatchObject({ introducedByPull: "unverified" });
   });
+  it("does not take a mention of a changed file's base name as a tie", () => {
+    const j = judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[0], pullAnswer.citations[2]] } }, { pullFiles: new Set(["go.mod", "series/merge.go"]), texts: new Map([[FP, "expected 3 series, got 4 (see go.mod and merge.go)"]]) });
+    expect(j).toMatchObject({ introducedByPull: "unverified" });
+  });
   it("holds a yes that cites a changed file but ties it to the failure by nothing, and a no that cites only a file", () => {
     expect(judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[0], pullAnswer.citations[2]] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("ties no changed file")]) });
     // An excerpt that names a changed file ties it too.
@@ -254,6 +258,10 @@ describe("the analysis on the day's page", () => {
     expect(html).toContain("Introduced by the pull request's own change?");
     expect(html).toContain("YES: the pull request's own change introduced it");
     expect(stopOf(r).outcome).toBe("analyzed");
+  });
+  it("is not published again under the default scope: a profile of 0.6 publishes the one page, as before", () => {
+    const consistent = run(CONSISTENT_WORLD, { config: sampleConfig({ analyze: { enabled: true }, report: { publish: true, repo: "acme/pages" } }) });
+    expect(consistent.jobs.filter((j) => j.executor?.id === PUBLISH_REPORT.id).map((j) => j.stageId)).toEqual(["summarize"]);
   });
   it("is not published again when nothing was analysed, when the profile does not publish, or when the first page was the only grant", () => {
     expect(run(PR_SINGLE_WORLD).jobs.filter((j) => j.executor?.id === PUBLISH_REPORT.id)).toHaveLength(0);

@@ -154,7 +154,7 @@ export interface Candidate {
 
 /** The ledger key of a candidate's claim: `<fingerprint>` or, for a pull request's cluster, `<fingerprint>-p<number>`. */
 export const claimKeyOf = (cluster: Cluster, pulls: readonly PullRef[] = []): string => {
-  const number = cluster.owner === "author" ? pulls[0]?.number : undefined;
+  const number = cluster.owner === "author" ? pulls.find((p) => p.number !== null)?.number : undefined;
   return number !== undefined && number !== null ? `${cluster.fingerprint}-p${number}` : cluster.fingerprint;
 };
 
@@ -394,11 +394,11 @@ function citationProblem(c: Citation, given: Given4Judge, cites: ReadonlyMap<str
   return squash(got.text).includes(squash(c.quote)) ? undefined : `${repoSpec(c)} does not say "${clipText(squash(c.quote), 60)}"`;
 }
 
-/** Whether the text names one of the files (its path or, for a file with a distinctive name, its base name). */
+/** Whether the text names one of the files by its whole path (a stack trace or a lint line does; a mention of a base name does not). */
 function namesChangedFile(text: string, files: ReadonlySet<string> | undefined): boolean {
   if (files === undefined) return false;
   const squashed = squash(text);
-  return [...files].some((f) => squashed.includes(f) || (f.split("/").at(-1)!.length >= 6 && squashed.includes(f.split("/").at(-1)!)));
+  return [...files].some((f) => f.includes("/") && squashed.includes(f));
 }
 
 /**
@@ -621,7 +621,8 @@ export function analysisLines(list: readonly Analysis[]): string[] {
     if (a.status === "failed") return `${a.fingerprint}: the analysis failed (${a.reason})`;
     const problems = a.problems !== undefined && a.problems.length > 0 ? ` [${a.problems.slice(0, 2).join("; ")}]` : "";
     const pull = a.introducedByPull === undefined ? "" : ` [pull request${a.pulls !== undefined && a.pulls.length > 0 ? ` ${a.pulls.map((n) => `#${n}`).join(", ")}` : ""}: introduced by its change: ${a.introducedByPull}${a.pullStatement !== undefined && a.pullStatement !== "" ? ` (${clipText(a.pullStatement, 160)})` : ""}]`;
-    return `${a.fingerprint}: ${a.verdict}: ${a.rootCause}${a.merges !== undefined && a.merges.length > 0 ? ` (same cause as ${a.merges.join(", ")})` : ""}${pull}${problems}`;
+    // The pull request's answer comes before the cause: the result text is cut at a fixed length, and the answer is what the maintainer asked.
+    return `${a.fingerprint}: ${a.verdict}${pull}: ${a.rootCause}${a.merges !== undefined && a.merges.length > 0 ? ` (same cause as ${a.merges.join(", ")})` : ""}${problems}`;
   });
 }
 

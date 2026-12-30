@@ -166,7 +166,7 @@ export const historyDays = (profile: Profile): number => (profile.analyze.enable
 
 export function jobsBudget(profile: Profile, w = { startMs: 0, endMs: 0, key: "", name: "", start: "", end: "" }): number {
   const reads = listings(profile, w).length + profile.scan.maxRuns + profile.scan.maxJobs + 4;
-  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + (profile.analyze.scope === "any" ? 2 * profile.analyze.maxPerRun : 0) + (profile.report.publish ? 2 : 0) + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length + (profile.deliver.mode === "draft-pr" ? 8 : 0) : 0) : 0);
+  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + (profile.analyze.scope === "any" ? 2 * profile.analyze.maxPerRun : 0) + (profile.report.publish && profile.analyze.scope === "any" ? 2 : 0) + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length + (profile.deliver.mode === "draft-pr" ? 8 : 0) : 0) : 0);
 }
 
 function definitionFor(profile: Profile): GraphDefinition {
@@ -579,12 +579,12 @@ function pagePublish(view: RunView, task: Task, clustered: ReturnType<typeof loa
 
 /**
  * The second publication of the day's page, after Analyze: the page again with the analysis section (and the analysis file beside it).
- * Wanted when the profile publishes, the runner grants the report executor and a cluster was analysed. Never a stop: two attempts,
+ * Wanted when the profile publishes and has `analyze.scope: "any"` (the profiles of 0.6 publish one page, as before), the runner grants the report executor and a cluster was analysed. Never a stop: two attempts,
  * then the result says why not.
  */
 function analysisPagePublish(view: RunView, clustered: ReturnType<typeof loadClustered>, analyses: readonly Analysis[]): GraphDecision | undefined {
   const profile = clustered.profile;
-  if (!profile.report.publish || !analyses.some((a) => a.status !== "refused")) return undefined;
+  if (!profile.report.publish || profile.analyze.scope !== "any" || !analyses.some((a) => a.status !== "refused")) return undefined;
   if (view.executors?.find((e) => e.id === PUBLISH_REPORT.id)?.effectGranted !== true) return undefined;
   const status = pageStatus(view.evidence, clustered.window, ANALYZE_STAGE);
   if (status.state === "published" || (status.state === "failed" && status.attempts >= 2)) return undefined;
