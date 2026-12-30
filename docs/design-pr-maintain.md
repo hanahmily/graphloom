@@ -2401,7 +2401,8 @@ are command jobs and the existing GitHub reads, it asks no model and it holds no
    checks that tree out into a fresh, disposable checkout. When the head is already on the base's head the two are
    the same tree. Both shas and the result's tree sha are in the record. A conflict is not Verify's: Integrate, Update
    and Hold come first (§13.2), and Verify never resolves one.
-2. **What runs.** The issue-fix profile's checks, from the same parser and runners as §7 (the review kit's `fixprofile.ts`
+2. **What runs.** The issue-fix profile's checks, **read from the profile the run is pinned to (the operator's config, with the base
+   branch's files for anything it reads), never from the pull request's tree**, from the same parser and runners as §7 (the review kit's `fixprofile.ts`
    and `runners/`), selected by data in `merge.localSmall.checks`:
    - the pull request's own regression tests, named by `runners/select.ts` exactly as Check does (at most 8);
    - the profile's `cheap` commands and `full` commands, the same ids the profile declares, minus any listed in
@@ -2415,7 +2416,10 @@ are command jobs and the existing GitHub reads, it asks no model and it holds no
      not small (§20.2), never "no tests";
    - a build of the whole module or workspace and the profile's lint command, if it declares one (`builds` requirement,
      `kit/fixprofile.ts`), since a small change that breaks a distant package is exactly what package-scoped tests miss.
-   A command passes as in §7: it succeeds and changes no file; a test also passes by its runner's report.
+   A command passes as in §7: it succeeds and changes no file; a test also passes by its runner's report. The checks run the pull request's
+   own code by design, so a pull request that changes a file a command runs (a script, a Makefile, a test harness, a generator) could
+   change what "pass" means: Verify therefore also treats as protected, besides `protectedPaths`, any changed file that a selected
+   command's argv or a Makefile or package script it calls names, and the pull request is then not small. The residue is §20.6.
 3. **Where.** Every command runs in the **Docker sandbox of the review kit** ([PR review §12.2](design-pr-review-graph.md#122-confinement)):
    `--network none`, `--read-only` root, `--cap-drop ALL`, `no-new-privileges`, a pinned image by digest, `--cpus`, `--memory`,
    `--pids-limit`, a tmpfs `/tmp`, the checkout and a per-run build cache as the only writable mounts, dependency caches
@@ -2428,7 +2432,9 @@ are command jobs and the existing GitHub reads, it asks no model and it holds no
 4. **Timeouts.** Each command has its profile `timeoutMs` (capped by `localSmall.sandbox.wallClockMs`, default 15 minutes);
    the whole Verify node has `localSmall.budgetMs` (default 30 minutes). A timeout is a failure of the verification, not a pass
    and not a reason to retry.
-5. **Exactly this head.** The subject key of a Verify run is `github:<owner>/<repo>#<N>@<head12>-localverify-<base12>`. The
+5. **Exactly this head.** Verify is a node of the existing merge run, not a run of its own: its subject key is the merge run's
+   `github:<owner>/<repo>#<N>@<head12>-<base12>-merge-live` (with `local-small` the `-merge-live` key gains the base's 12 hex, so a base move
+   is a new subject), in the same `exclusive: "merge-live"` group (§14.2), so one verification starts per tick. The
    result is valid for that head and that base head only. Right before Merge writes, it reads the pull request and the base
    branch again: a head that moved (GitHub's own `sha` guard on the merge call refuses it too, §14.4) or a base that moved since
    Verify ends the run `superseded` and the next tick verifies again on the new pair. The window between that read and
@@ -2440,7 +2446,10 @@ are command jobs and the existing GitHub reads, it asks no model and it holds no
    limits, the hub host's name, and start and end times. The validator recomputes "small" from the pull request's own file
    listing and refuses a record whose shas differ from the ones Merge reads.
 
-A failing verification ends the run `local-verification-failed` with the failing command and its tail. It writes nothing
+A failing verification ends the run `local-verification-failed` (a completed run, so the loop does not list the same head and base
+again; a new head or a moved base is a new subject) with the failing command and its tail. `local-verification-unavailable` is
+also a completed run: it is not retried by the next tick, the hub's inbox reports it, and the operator releases it after fixing
+Docker. It writes nothing
 to GitHub: no label, no comment, no merge. Verify does not rerun a failing test to see it pass (flaky triage is §18, which is
 about GitHub's CI and is not used here); only an infrastructure failure of the sandbox itself (`docker run` could not
 start, the daemon died) is retried once, and recorded as such.
@@ -2482,7 +2491,8 @@ cannot be trusted or the change is not a plain text edit.
 - **Counts.** `maxFiles`, `maxChangedLines` (additions plus deletions) and `maxPackages` (distinct package directories under
   the language's rule) are positive integers; absent means the pull request is not small (there is no built-in size). The
   numbers above are an illustration, not a recommendation: the maintainer chooses them.
-- **Rules.** Every changed file must match one rule; a file no rule names makes the pull request not small. A rule's `kind` is
+- **Rules.** Rules are tried in order and the first match decides a file's kind (so a test rule goes before the source rule that
+  would also match it, as above); a file no rule names makes the pull request not small. A rule's `kind` is
   `source`, `test` or `documents`, and `language` selects the sandbox image and the runner. A documents-only pull request
   is small by `maxFiles` and `maxChangedLines` alone and runs no tests (the build and lint still run, if the profile declares
   them), since §14.1 already treats the approval as the whole policy for it.
@@ -2512,7 +2522,7 @@ GitHub checks. Nothing else in §14.1 or §19 is relaxed:**
 |---|---|
 | The maintainer's approval on the head (§14.1 condition 2, `merge.selfApproval` included) | Required, read again right before the write. Never forged: GraphLoom submits no approving review for this (the re-approval of §14.6 is the one existing exception and is separate) |
 | Open, not a draft, into `loop.base`, no `merge.blockLabels`, no hold label | Required |
-| `mergeStateStatus` clean | Required, except that a state GitHub gives only because required checks did not report is not an excuse (§20.4): Merge writes and lets GitHub's answer decide |
+| `mergeStateStatus` (§14.1 condition 1) | `CLEAN` as today. Under `local-small` the loop also lists, and Merge also tries, a small approved pull request whose state is `UNSTABLE` or `BLOCKED` with the approval in force and no red check, because GitHub reports `BLOCKED` when a required check never reported (§20.4). GraphLoom cannot tell that apart from another block (a code-owner review, an unresolved conversation), so GitHub's refusal (405) is the authority: it is recorded as `merge-refused`, costs one write attempt per head and base, and never leads to a retry. Every other guardrail in this table is checked by the graph before that attempt and does not depend on this state |
 | Trusted author policy | The `small.authors` rule of §20.2 (stricter than the approval alone, because code is run on the hub) |
 | Head binding | `sha` on the merge call, and Verify's record must name the head and base heads Merge reads |
 | Lease / no writes while verifying | Verify writes nothing to the branch; the pushes of §9 keep their lease. A pull request GraphLoom updates or pushes is verified at its new head, never at an older one |
@@ -2532,7 +2542,7 @@ of the maintainer's decision: a small, unapproved pull request is never merged, 
 | Where | For | Against |
 |---|---|---|
 | The run's outcome, the evidence record and the report page (default) | No write; the maintainer's hub inbox and `inspect` show it; it cannot be mistaken for anything else | Not visible to anybody who reads only the pull request |
-| A trailer in the squash commit (`Local-verification: <head12> on <base12>, <n> checks, no CI`, `evidenceTrailer`, default true) | Durable in git history where a later reader looks for "why did this merge with no CI"; no extra write, it is part of the merge's own message; added by Merge, not composed by the summarizer, like `Co-authored-by` | Only appears after the merge |
+| A trailer in the squash commit (`Local-verification: passed <n> checks at <head12> on <base12>`, `evidenceTrailer`, default true) | Durable in git history where a later reader looks for "why did this merge with no CI"; no extra write, it is part of the merge's own message; added by Merge, not composed by the summarizer, like `Co-authored-by` | Only appears after the merge |
 | One issue comment on the pull request, with a marker per head (`comment: true`, default false) | Visible before and after | It is a write from the maintainer's account with `writeTokenEnv`, noisy for very small pull requests, and reads as the person's own statement. It is a plain `COMMENT` on the conversation and never a review |
 | A commit status on the head (`POST /statuses/{sha}`, context named by the profile) | Can satisfy a required status check without a bypass (below) | A status can read as a green CI check; it is a new kind of GitHub write (no graph posts one today) and needs a permission the write token may lack. Not part of the first phases (§20.7) |
 
@@ -2582,7 +2592,7 @@ section handles best; with required checks, §20.4 applies.
 - **The hub is not the CI runner.** Another OS (a CI matrix with Windows and macOS), another architecture, another Go or Node
   version, other system packages and environment, a different cache state. A pull request that passes here and fails there
   would have been caught. Mitigation is data and the maintainer's judgement: the sandbox image is pinned to the version the
-  repository's CI uses (a documented step, not checked automatically in phase 1), and `small.rules` restrict "small" to
+  repository's CI uses (a documented step, not checked automatically in phase 2, the first to run the sandbox), and `small.rules` restrict "small" to
   platform-neutral file kinds; a repository whose CI matrix is the point should not enable `local-small`.
 - **Flaky local runs.** No rerun-to-pass, so a flaky test blocks a merge rather than letting a bad one through; the cost is the
   maintainer's time. A repeating failure of the same test across pull requests is evidence to read, not something
@@ -2595,6 +2605,8 @@ section handles best; with required checks, §20.4 applies.
 - **Merge result versus the moment of merge.** The base may move between Verify's last read and GitHub's merge when the repository
   does not require up-to-date branches; the merged tree was then verified against the older base. The head is bound by `sha`,
   the base is not bound by the API. The window is seconds and the loop's one merge per tick (§14.2) bounds it.
+- **Protected paths are a list.** A script or manifest a command runs that neither the list nor the argv scan names lets the author shape the
+  verdict; the approval of the maintainer who read the change is then the only gate. Keep the list broad.
 - **A weaker gate than CI for everything outside the small rule.** Package-scoped tests miss behaviour in distant code;
   `dependents` and the whole-module build narrow that and cannot close it.
 - **Disk.** Checkouts and build caches grow with each verification; they live in the run's scratch and follow its lifetime
