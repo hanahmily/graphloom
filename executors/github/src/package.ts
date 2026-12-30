@@ -38,6 +38,7 @@ export const GITHUB_EXECUTOR_IDS = [
   "graphloom.github/list-commits",
   "graphloom.github/list-review-dismissals",
   "graphloom.github/compare-commits",
+  "graphloom.github/list-queue-history",
   "graphloom.github/create-issue-comment",
   "graphloom.github/create-pull",
   "graphloom.github/create-pull-review",
@@ -137,11 +138,12 @@ export function githubPushBinding(options: GitHubPushBindingOptions = {}): Execu
 
 /** The credential binding the merge executor reads (the runner config's `github.mergeTokenEnv`). */
 export const GITHUB_MERGE_CREDENTIAL = "github-merge";
-/** The merge package's executors. */
-export const GITHUB_MERGE_EXECUTOR_IDS = ["graphloom.github/merge-pull-request"] as const;
+/** The merge package's executors: each lands a pull request on its base branch, directly or through GitHub's merge queue. */
+export const GITHUB_MERGE_EXECUTOR_IDS = ["graphloom.github/merge-pull-request", "graphloom.github/enqueue-pull-request"] as const;
 
 /**
- * The merge package (`merge.ts`, docs/design-pr-maintain.md §14): a squash merge of a pull request. It makes GitHub API
+ * The merge package (`merge.ts`, docs/design-pr-maintain.md §14): a squash merge of a pull request, and adding one to its base
+ * branch's merge queue (`enqueue-pull-request`, `enqueue.ts`, §19), which merges it once its checks pass. It makes GitHub API
  * calls only, so it is sandboxed like the main package, but it is its own package with its own credential: the merge token
  * reaches no other package, and no other token reaches this one.
  */
@@ -154,7 +156,7 @@ export const githubMergeExecutorPackage: ExecutorPackageManifest = {
 };
 
 export interface GitHubMergeBindingOptions {
-  /** Token for the `github-merge` credential; without one the binding grants only the read effect, so a merge is refused. */
+  /** Token for the `github-merge` credential; without one the binding grants only the read effect, so a merge or an enqueue is refused. */
   token?: string;
   /** GitHub API base URL (GitHub Enterprise or a test server). */
   baseUrl?: string;

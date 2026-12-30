@@ -69,7 +69,7 @@ export interface FakePull {
   createdAt?: string;
   maintainerCanModify?: boolean;
   /** The head commit's check suites (`action_required`: workflow runs waiting for a maintainer's approval). */
-  checkSuites?: { status: string; conclusion: string | null; updatedAt?: string }[];
+  checkSuites?: { status: string; conclusion: string | null; updatedAt?: string; /** When the suite was created; the pull request's own creation time when absent. */ createdAt?: string; /** The branch it ran for; GitHub names none for a fork. */ branch?: string }[];
   /** The head commit's statuses (`GET .../commits/:sha/status`); the combined state is derived (failure/error > pending > success). */
   commitStatuses?: { context: string; state: "success" | "failure" | "error" | "pending" }[];
   /** Each reviewer's latest review, as list-pull-states returns them (GraphQL `latestReviews`). */
@@ -103,6 +103,35 @@ export interface FakePull {
    * `FakeGitHub.merges`); `notmergeable` is a 405; `moved` a 409 (the head moved after the read); `forbidden` a 403.
    */
   mergeResult?: "merge" | "notmergeable" | "moved" | "forbidden";
+  /**
+   * How GraphQL's `enqueuePullRequest` answers on a base with a merge queue: `enqueue` (the default) adds the pull request, as the
+   * token's account; `forbidden` is a FORBIDDEN error, `unprocessable` GitHub's refusal of one that does not meet the requirements,
+   * `moved` that of a head pushed just before the write (the head moves too).
+   */
+  enqueueResult?: "enqueue" | "forbidden" | "unprocessable" | "moved";
+}
+
+/** A pull request in a base branch's merge queue; its position is its place in the list. */
+export interface FakeQueueEntry {
+  number: number;
+  state: "QUEUED" | "AWAITING_CHECKS" | "MERGEABLE" | "UNMERGEABLE" | "LOCKED";
+  enqueuedAt: string;
+  enqueuer: string;
+  /** The pull request's head when it was added, which is the one GitHub tests and merges whatever is pushed after. */
+  head: string;
+  /** The queue's own commit (the `head_sha` of its `merge_group` workflow runs). */
+  groupSha: string;
+}
+
+/** A pull request's queue event, as its timeline has it. */
+export interface FakeQueueEvent {
+  id: string;
+  event: "added" | "removed";
+  createdAt: string;
+  actor: string;
+  /** Of a removal: GitHub's reason (`merged`, `failed_checks`, `merge_conflict`, `manual`, ...). */
+  reason?: string;
+  beforeCommit?: string | null;
 }
 
 /** A repository as `GET /repos/:owner/:repo` and its branches answer. */
@@ -287,6 +316,21 @@ export interface FakeGitHub {
   reportRepo(fullName: string, files?: Record<string, string>): FakeGitRepo;
   /** The squash merges `PUT .../merge` accepted. */
   merges: { number: number; method: string; sha: string; title: string; message: string }[];
+  /** The merge queue of each base branch that has one, its entries from the front. A base with one refuses `PUT .../merge` (405). */
+  mergeQueues: Map<string, FakeQueueEntry[]>;
+  /** Per pull request number: its additions to and removals from the queue, oldest first. */
+  queueEvents: Map<number, FakeQueueEvent[]>;
+  /** The additions `enqueuePullRequest` accepted. */
+  enqueues: { number: number; head: string; enqueuer: string }[];
+  /** Adds a pull request to its base's queue at its current head, as a person (`by`) or the token's account does. */
+  queueAdd(number: number, by?: string): FakeQueueEntry;
+  /**
+   * Takes a pull request out of the queue with GitHub's `reason`; `merged` merges it at the head that was queued. `by` is who did it
+   * (GitHub's queue account when absent); `beforeCommit` the queue's commit, the entry's when absent (GitHub has none for a conflict).
+   */
+  queueRemove(number: number, reason: string, options?: { by?: string; beforeCommit?: string | null }): FakeQueueEvent;
+  /** A force push to a pull request's branch. As on GitHub, an entry in the merge queue stays, with the head it was added at. */
+  pushHead(number: number, sha: string): void;
   /** Per pull request number. */
   pullFiles: Map<number, FakePullFile[]>;
   pullCommits: Map<number, FakeCommit[]>;
@@ -348,6 +392,8 @@ export async function startFakeGitHub(
     branchCommits?: FakeBranchCommit[];
     jobs?: FakeJob[];
     jobLogs?: Record<number, string | "expired">;
+    /** Base branches with a merge queue. */
+    mergeQueues?: string[];
   } = {},
 ): Promise<FakeGitHub> {
   const branchCommits = [...(seed.branchCommits ?? [])];
@@ -366,6 +412,12 @@ export async function startFakeGitHub(
   const closingPulls = new Map<number, FakeClosingPull[]>();
   const reviews = new Map<number, FakeReview[]>();
   const merges: { number: number; method: string; sha: string; title: string; message: string }[] = [];
+  const mergeQueues = new Map<string, FakeQueueEntry[]>((seed.mergeQueues ?? []).map((base) => [base, []]));
+  const queueEvents = new Map<number, FakeQueueEvent[]>();
+  const enqueues: { number: number; head: string; enqueuer: string }[] = [];
+  /** Per pull request number: the force pushes to its branch, oldest first. */
+  const headPushes = new Map<number, { sha: string; before: string; createdAt: string }[]>();
+  let queueSeq = 0;
   const gitRepos = new Map<string, FakeGitRepo>();
   let gitSeq = 0;
   const gitId = (kind: string): string => `${kind}${String(++gitSeq).padStart(39 - kind.length, "0")}`;
@@ -525,7 +577,115 @@ export async function startFakeGitHub(
     if (delay > 0) pendingUpdates.set(pull.number, { head, reads: delay });
     else { pull.headSha = head; pull.behindBy = 0; }
     pull.updatedAt = touch();
+    suitesOfNewHead(pull, pull.updatedAt);
     return { status: 202, message: "Updating pull request branch." };
+  }
+
+  /** GitHub starts the checks of a new head anew: the pull request's suites, whatever they say, are now that head's. */
+  function suitesOfNewHead(pull: FakePull, createdAt: string): void {
+    if (pull.checkSuites !== undefined) pull.checkSuites = pull.checkSuites.map((s) => ({ ...s, createdAt }));
+  }
+
+  function pullNumbered(number: number): FakePull {
+    const pull = pulls.find((p) => p.number === number);
+    if (pull === undefined) throw new Error(`the fake has no pull request #${number}`);
+    return pull;
+  }
+
+  function queueEvent(number: number, event: Omit<FakeQueueEvent, "id">): FakeQueueEvent {
+    const added: FakeQueueEvent = { id: `${event.event === "added" ? "ATMQE" : "RFMQE"}_${++queueSeq}`, ...event };
+    queueEvents.set(number, [...(queueEvents.get(number) ?? []), added]);
+    return added;
+  }
+
+  function queueAdd(number: number, by: string = fake.viewer ?? FAKE_VIEWER): FakeQueueEntry {
+    const pull = pullNumbered(number);
+    const queue = mergeQueues.get(pull.base);
+    if (queue === undefined) throw new Error(`the fake's ${pull.base} has no merge queue`);
+    if (queue.some((e) => e.number === number)) throw new Error(`#${number} is already in the merge queue`);
+    const head = pull.headSha ?? "abc123";
+    const enqueuedAt = touch();
+    const entry: FakeQueueEntry = { number, state: "AWAITING_CHECKS", enqueuedAt, enqueuer: by, head, groupSha: createHash("sha1").update(`group ${number} ${head} ${enqueuedAt}`).digest("hex") };
+    queue.push(entry);
+    queueEvent(number, { event: "added", createdAt: enqueuedAt, actor: by });
+    return entry;
+  }
+
+  function queueRemove(number: number, reason: string, options: { by?: string; beforeCommit?: string | null } = {}): FakeQueueEvent {
+    const pull = pullNumbered(number);
+    const queue = mergeQueues.get(pull.base) ?? [];
+    const at = queue.findIndex((e) => e.number === number);
+    if (at < 0) throw new Error(`#${number} is not in the merge queue`);
+    const [entry] = queue.splice(at, 1);
+    if (reason === "merged") {
+      pull.merged = true;
+      pull.state = "closed";
+    }
+    return queueEvent(number, { event: "removed", createdAt: touch(), actor: options.by ?? "github-merge-queue", reason, beforeCommit: options.beforeCommit !== undefined ? options.beforeCommit : reason === "merge_conflict" ? null : entry!.groupSha });
+  }
+
+  function pushHead(number: number, sha: string): void {
+    const pull = pullNumbered(number);
+    const createdAt = touch();
+    const before = pull.headSha ?? "abc123";
+    pull.headSha = sha;
+    pull.updatedAt = createdAt;
+    suitesOfNewHead(pull, createdAt);
+    headPushes.set(number, [...(headPushes.get(number) ?? []), { sha, before, createdAt }]);
+  }
+
+  /** GraphQL's `enqueuePullRequest`: the entry, or the error GitHub answers with. */
+  function enqueue(pull: FakePull | undefined, expected: string): FakeQueueEntry | { type: string; message: string } {
+    if (pull === undefined) return { type: "NOT_FOUND", message: "Could not resolve to a node" };
+    if (pull.enqueueResult === "forbidden") return { type: "FORBIDDEN", message: "Resource not accessible by personal access token" };
+    if (pull.enqueueResult === "moved") pushHead(pull.number, createHash("sha1").update(`pushed ${expected}`).digest("hex"));
+    const queue = mergeQueues.get(pull.base);
+    const refusal =
+      queue === undefined ? "Merge queue is not enabled for this branch"
+        : pull.state !== "open" ? "Pull request is not open"
+          : queue.some((e) => e.number === pull.number) ? "Pull request is already in the merge queue"
+            : (pull.headSha ?? "abc123") !== expected ? "Head sha didn't match the expected head sha"
+              : pull.enqueueResult === "unprocessable" || pull.draft === true ? "Pull request does not meet the requirements to be added to the merge queue"
+                : undefined;
+    if (refusal !== undefined) return { type: "UNPROCESSABLE", message: refusal };
+    const entry = queueAdd(pull.number);
+    enqueues.push({ number: pull.number, head: entry.head, enqueuer: entry.enqueuer });
+    return entry;
+  }
+
+  const queueEntryOf = (p: FakePull): Record<string, unknown> | null => {
+    const queue = mergeQueues.get(p.base) ?? [];
+    const at = queue.findIndex((e) => e.number === p.number);
+    return at < 0 ? null : rawQueueEntry(queue[at]!, at);
+  };
+
+  /** The queue fields of one pull request (list-queue-history, and enqueue-pull-request's reads), its newest 100 events before `before`. */
+  function rawQueuePull(p: FakePull, before?: unknown): Record<string, unknown> {
+    const at = p.createdAt ?? "2026-09-01T00:00:00Z";
+    const events = [
+      ...(queueEvents.get(p.number) ?? []).map((e) =>
+        e.event === "added"
+          ? { __typename: "AddedToMergeQueueEvent", id: e.id, createdAt: e.createdAt, actor: { login: e.actor } }
+          : { __typename: "RemovedFromMergeQueueEvent", id: e.id, createdAt: e.createdAt, reason: e.reason ?? null, actor: { login: e.actor }, beforeCommit: e.beforeCommit === null || e.beforeCommit === undefined ? null : { oid: e.beforeCommit } },
+      ),
+      ...(headPushes.get(p.number) ?? []).map((h) => ({ __typename: "HeadRefForcePushedEvent", createdAt: h.createdAt, beforeCommit: { oid: h.before }, afterCommit: { oid: h.sha } })),
+    ].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+    const end = typeof before === "string" ? indexOf(before) : events.length;
+    const start = Math.max(0, end - 100);
+    return {
+      id: `PR_${p.number}`,
+      number: p.number,
+      state: p.merged === true ? "MERGED" : p.state.toUpperCase(),
+      isDraft: p.draft ?? false,
+      headRefOid: p.headSha ?? "abc123",
+      headRefName: p.head.split(":").at(-1),
+      baseRefName: p.base,
+      mergeCommit: p.merged === true ? { oid: `m${String(p.number).padStart(39, "0")}` } : null,
+      isMergeQueueEnabled: mergeQueues.has(p.base),
+      mergeQueueEntry: queueEntryOf(p),
+      commits: { nodes: [{ commit: { oid: p.headSha ?? "abc123", checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ createdAt: c.createdAt ?? at, branch: c.branch === undefined ? null : { name: c.branch } })) } } }] },
+      timelineItems: { pageInfo: { hasPreviousPage: start > 0, startCursor: cursorOf(start) }, nodes: events.slice(start, end) },
+    };
   }
 
   /** A read of the pull request: an accepted update shows once its reads are spent. */
@@ -601,7 +761,34 @@ export async function startFakeGitHub(
         if (interruptWrite(req)) return;
         return send(res, 200, { data: { updatePullRequestBranch: { pullRequest: { headRefOid: pull.headSha ?? "abc123" } } } });
       }
-      graphql(res, gq, pulls, reviewThreads, issues, closingPulls, milestones, pullFiles);
+      if ((gq.query ?? "").includes("enqueuePullRequest(")) {
+        const entry = enqueue(pulls.find((p) => `PR_${p.number}` === gq.variables?.id), String(gq.variables?.oid ?? ""));
+        if ("message" in entry) return send(res, 200, { data: { enqueuePullRequest: null }, errors: [{ type: entry.type, path: ["enqueuePullRequest"], message: entry.message }] });
+        if (interruptWrite(req)) return;
+        const queue = mergeQueues.get(pullNumbered(entry.number).base)!;
+        return send(res, 200, { data: { enqueuePullRequest: { mergeQueueEntry: rawQueueEntry(entry, queue.indexOf(entry)) } } });
+      }
+      if ((gq.query ?? "").includes("ADDED_TO_MERGE_QUEUE_EVENT")) {
+        const vars = gq.variables ?? {};
+        const find = (n: unknown): FakePull | undefined => pulls.find((p) => p.number === Number(n));
+        if (vars.number !== undefined) {
+          const pull = find(vars.number);
+          return send(res, 200, { data: { repository: { pullRequest: pull === undefined ? null : { timelineItems: rawQueuePull(pull, vars.before).timelineItems } } } });
+        }
+        const repository: Record<string, unknown> = {};
+        const missing: number[] = [];
+        for (let k = 0; vars[`n${k}`] !== undefined; k++) {
+          const pull = find(vars[`n${k}`]);
+          repository[`p${k}`] = pull === undefined ? null : rawQueuePull(pull);
+          if (pull === undefined) missing.push(Number(vars[`n${k}`]));
+        }
+        if (vars.base !== undefined) {
+          const queue = mergeQueues.get(String(vars.base));
+          repository.queue = queue === undefined ? null : { entries: { totalCount: queue.length, nodes: queue.slice(0, 100).map((e, i) => ({ ...rawQueueEntry(e, i), pullRequest: { number: e.number } })) } };
+        }
+        return send(res, 200, { data: { repository }, ...(missing.length > 0 ? { errors: missing.map((n) => ({ type: "NOT_FOUND", message: `Could not resolve to a PullRequest with the number of ${n}.` })) } : {}) });
+      }
+      graphql(res, gq, pulls, reviewThreads, issues, closingPulls, milestones, pullFiles, (p) => ({ isMergeQueueEnabled: mergeQueues.has(p.base), mergeQueueEntry: queueEntryOf(p) }));
       return;
     }
 
@@ -885,6 +1072,7 @@ export async function startFakeGitHub(
       const b = body as { merge_method?: string; sha?: string; commit_title?: string; commit_message?: string };
       const mode = pull.mergeResult ?? "merge";
       if (mode === "forbidden") return send(res, 403, { message: "Resource not accessible by personal access token" });
+      if (mergeQueues.has(pull.base)) return send(res, 405, { message: "Changes must be made through the merge queue" });
       if (mode === "notmergeable") return send(res, 405, { message: "Pull Request is not mergeable" });
       if (mode === "moved" || (b.sha !== undefined && b.sha !== (pull.headSha ?? "abc123"))) return send(res, 409, { message: "Head branch was modified. Review and try the merge again." });
       if (interruptWrite(req)) return;
@@ -1022,6 +1210,12 @@ export async function startFakeGitHub(
     pulls,
     reviews,
     merges,
+    mergeQueues,
+    queueEvents,
+    enqueues,
+    queueAdd,
+    queueRemove,
+    pushHead,
     gitRepos,
     reportRepo(fullName, files) {
       const created = makeGitRepo(files);
@@ -1071,6 +1265,10 @@ export async function startFakeGitHub(
 }
 
 const FAKE_NOW = "2026-09-01T00:00:00Z";
+
+function rawQueueEntry(e: FakeQueueEntry, index: number): Record<string, unknown> {
+  return { state: e.state, position: index + 1, enqueuedAt: e.enqueuedAt, enqueuer: { login: e.enqueuer } };
+}
 
 function rawRunOf(owner: string, repo: string): (r: FakeWorkflowRun) => Record<string, unknown> {
   return (r) => ({
@@ -1366,6 +1564,7 @@ function graphql(
   closing: Map<number, FakeClosingPull[]> = new Map(),
   milestones: FakeMilestone[] = [],
   pullFiles: Map<number, FakePullFile[]> = new Map(),
+  queueFields: (p: FakePull) => Record<string, unknown> = () => ({ isMergeQueueEnabled: false, mergeQueueEntry: null }),
 ): void {
   const query = body.query ?? "";
   const vars = body.variables ?? {};
@@ -1402,6 +1601,7 @@ function graphql(
                 mergeable: p.mergeable ?? "UNKNOWN",
                 mergeStateStatus: p.mergeState ?? "UNKNOWN",
                 maintainerCanModify: p.maintainerCanModify ?? false,
+                ...queueFields(p),
                 milestone: (() => {
                   const m = p.milestone === undefined || p.milestone === null ? undefined : milestones.find((x) => x.number === p.milestone);
                   return m === undefined ? null : { number: m.number, title: m.title };

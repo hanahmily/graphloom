@@ -85,7 +85,8 @@ export interface RunnerConfig {
    * `graphloom.github/publish-branch`, which creates a branch the run made, and
    * `graphloom.github/update-pull-branch`, GitHub's own branch update); without it those executors are served with the
    * write effect withheld. `mergeTokenEnv` names a third variable whose token only the merge package gets
-   * (`graphloom.github/merge-pull-request`, a squash merge: docs/design-pr-maintain.md §14); without it that executor is
+   * (`graphloom.github/merge-pull-request`, a squash merge: docs/design-pr-maintain.md §14, and
+   * `graphloom.github/enqueue-pull-request`, which adds a pull request to its base's merge queue: §19); without it they are
    * served with the write effect withheld. `approveTokenEnv` names a variable whose token only the approve package gets
    * (`graphloom.github/approve-pull`, the automatic re-approval of a pull request whose approval a push dismissed:
    * docs/design-pr-maintain.md §14.6); likewise withheld without it. `reportTokenEnv` names a fifth variable whose token only the report package gets

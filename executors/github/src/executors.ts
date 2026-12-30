@@ -29,6 +29,7 @@ import {
   MAX_SCAN_BYTES,
 } from "./job-log.js";
 import { GITHUB_CREDENTIAL } from "./package.js";
+import { MAX_QUEUE_PULLS, QUEUE_ENTRY_FIELDS, queueEntryItem, readQueuePulls, type RawQueueEntry } from "./queue.js";
 
 export const GITHUB_EXECUTOR_VERSION = "1";
 
@@ -2714,6 +2715,8 @@ interface RawPullState {
   milestone?: { number?: number; title?: string } | null;
   files?: { totalCount?: number; nodes?: ({ path?: string; changeType?: string } | null)[] } | null;
   commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null; updatedAt?: string | null } | null)[] } | null; statusCheckRollup?: { state?: string | null } | null } | null } | null)[] } | null;
+  isMergeQueueEnabled?: boolean;
+  mergeQueueEntry?: RawQueueEntry | null;
   latestReviews?: { nodes?: ({ state?: string | null; authorAssociation?: string | null; author?: { login?: string } | null; commit?: { oid?: string } | null } | null)[] } | null;
 }
 
@@ -2736,6 +2739,7 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
         files(first: 100) { totalCount nodes { path changeType } }
         commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion updatedAt } } statusCheckRollup { state } } } }
         latestReviews(first: 20) { nodes { state authorAssociation author { login } commit { oid } } }
+        isMergeQueueEnabled mergeQueueEntry { ${QUEUE_ENTRY_FIELDS} }
       }
       pageInfo { hasNextPage endCursor }
     }
@@ -2778,6 +2782,10 @@ function pullStateItem(p: RawPullState) {
     ),
     // GitHub's rollup of the head's checks and commit statuses: `success`, `failure`, `error`, `pending` or `expected`; null when the head has none.
     ciState: typeof p.commits?.nodes?.at(-1)?.commit?.statusCheckRollup?.state === "string" ? p.commits.nodes.at(-1)!.commit!.statusCheckRollup!.state!.toLowerCase() : null,
+    // Whether the base branch has a merge queue, and the pull request's entry in it; null when it is not queued. The entry does not
+    // say which head was queued: `list-queue-history` does.
+    mergeQueueEnabled: p.isMergeQueueEnabled === true,
+    queueEntry: queueEntryItem(p.mergeQueueEntry),
   };
 }
 
@@ -3011,6 +3019,62 @@ export const compareCommits = defineExecutor<CompareInput, JobOutput>({
   },
 });
 
+interface QueueHistoryInput extends RepoInput {
+  numbers: number[];
+  base?: string;
+  maxPages?: number;
+}
+
+/**
+ * What happened to up to {@link MAX_QUEUE_PULLS} pull requests in their base branch's merge queue (docs/design-pr-maintain.md §19):
+ * per pull request its state and head, its entry when it is queued now, and every addition to and removal from the queue, oldest
+ * first (`added`, `removed` with GitHub's `reason` as it is spelled there and the queue's commit `beforeCommit`, whose sha is the
+ * `head_sha` of the queue's workflow runs). GitHub names no head on those events, so each item carries when its current head
+ * appeared (`headSince`: the earliest sign of it, `headSetAt`: when the branch last came to it): an entry added before that is of
+ * an older head. A pull request's `complete` is false when older events were not read. With `base`, that branch's queue too: its
+ * entries in order and who added each. One GraphQL query, and up to `maxPages` in all while a pull request has older events.
+ */
+export const listQueueHistory = defineExecutor<QueueHistoryInput, JobOutput>({
+  id: "graphloom.github/list-queue-history",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    ["numbers"],
+    {
+      numbers: { type: "array", minItems: 1, maxItems: MAX_QUEUE_PULLS, uniqueItems: true, items: NUMBER },
+      base: { type: "string", pattern: "^[A-Za-z0-9_.\\/-]{1,255}$", description: "Also return this branch's merge queue." },
+      maxPages: { ...PAGE_PROPERTIES.maxPages, description: "GraphQL queries this read may send; 1 when absent. A query holds the newest 100 events of each pull request, a further one the next older 100 of one of them." },
+    },
+    { numbers: [1, 2], base: "main" },
+  ),
+  inputSchema: (v): v is QueueHistoryInput => {
+    if (!isRepoInput(v) || !isPageInput({ maxPages: field(v, "maxPages") })) return false;
+    const base = field(v, "base");
+    if (base !== undefined && (typeof base !== "string" || !/^[A-Za-z0-9_.\/-]{1,255}$/.test(base) || base.includes(".."))) return false;
+    const numbers = field(v, "numbers");
+    return Array.isArray(numbers) && numbers.length > 0 && numbers.length <= MAX_QUEUE_PULLS && numbers.every(isPositiveInt) && new Set(numbers).size === numbers.length;
+  },
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, numbers: [...input.numbers], ...(input.base !== undefined ? { base: input.base } : {}) };
+    return runRead(ctx, "list-queue-history", query, async (client) => {
+      const read = await readQueuePulls(client, { ...query, maxPages: input.maxPages ?? 1 });
+      const missing = read.pulls.findIndex((p) => p === null);
+      if (missing >= 0) throw new GitHubHttpError(`GitHub GraphQL returned 404: no pull request #${input.numbers[missing]} in ${input.owner}/${input.repo}`, 404);
+      const items = read.pulls.flatMap((p) => {
+        if (p === null) return [];
+        const { nodeId: _nodeId, mergeCommit: _mergeCommit, ...item } = p;
+        return [item];
+      });
+      const complete = items.every((i) => i.complete);
+      return {
+        summary: `read the merge queue history of ${items.length} pull request(s)${complete ? "" : "; older events of some were not read"}${read.queue !== undefined ? `; ${read.queue.enabled ? `${read.queue.total} queued on ${read.queue.base}` : `${read.queue.base} has no merge queue`}` : ""}`,
+        github: { items, ...(read.queue !== undefined ? { queue: read.queue } : {}), page: { pagesFetched: read.queries, complete }, rateLimit: read.rateLimit },
+      };
+    });
+  },
+});
+
 /** The lines a patch adds and removes (their text without the leading sign), in order, bounded. */
 function changedLines(patch: string): { added: string[]; removed: string[] } | undefined {
   const added: string[] = [];
@@ -3052,6 +3116,7 @@ export const executors = [
   listCommits,
   listReviewDismissals,
   compareCommits,
+  listQueueHistory,
   createIssueComment,
   createPull,
   createPullReview,
