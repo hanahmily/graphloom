@@ -2695,6 +2695,10 @@ interface PullStatesInput extends RepoInput {
   cursor?: string;
 }
 
+interface RawLatestReviews {
+  nodes?: ({ state?: string | null; authorAssociation?: string | null; author?: { login?: string } | null; commit?: { oid?: string } | null } | null)[];
+}
+
 interface RawPullState {
   number?: number;
   title?: string;
@@ -2717,7 +2721,8 @@ interface RawPullState {
   commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null; updatedAt?: string | null } | null)[] } | null; statusCheckRollup?: { state?: string | null } | null } | null } | null)[] } | null;
   isMergeQueueEnabled?: boolean;
   mergeQueueEntry?: RawQueueEntry | null;
-  latestReviews?: { nodes?: ({ state?: string | null; authorAssociation?: string | null; author?: { login?: string } | null; commit?: { oid?: string } | null } | null)[] } | null;
+  latestReviews?: RawLatestReviews | null;
+  latestOpinionatedReviews?: RawLatestReviews | null;
 }
 
 interface RawPullStatesPage {
@@ -2739,12 +2744,19 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
         files(first: 100) { totalCount nodes { path changeType } }
         commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion updatedAt } } statusCheckRollup { state } } } }
         latestReviews(first: 20) { nodes { state authorAssociation author { login } commit { oid } } }
+        latestOpinionatedReviews(first: 20) { nodes { state authorAssociation author { login } commit { oid } } }
         isMergeQueueEnabled mergeQueueEntry { ${QUEUE_ENTRY_FIELDS} }
       }
       pageInfo { hasNextPage endCursor }
     }
   }
 }`;
+
+function latestReviewItems(reviews: RawLatestReviews | null | undefined) {
+  return (reviews?.nodes ?? []).flatMap((r) =>
+    r === null || r === undefined || typeof r.author?.login !== "string" ? [] : [{ user: r.author.login, state: typeof r.state === "string" ? r.state.toLowerCase() : null, commit: typeof r.commit?.oid === "string" ? r.commit.oid : null, association: typeof r.authorAssociation === "string" ? r.authorAssociation : null }],
+  );
+}
 
 function pullStateItem(p: RawPullState) {
   const mergeable = p.mergeable === "MERGEABLE" ? "mergeable" : p.mergeable === "CONFLICTING" ? "conflicting" : "unknown";
@@ -2771,11 +2783,13 @@ function pullStateItem(p: RawPullState) {
     fileTotal: typeof p.files?.totalCount === "number" ? p.files.totalCount : null,
     // Renames among them: GraphQL names only a rename's new path, so a caller cannot judge its old one from the listing.
     fileRenames: (p.files?.nodes ?? []).filter((f) => f !== null && f.changeType === "RENAMED").length,
-    // Each reviewer's latest review (GitHub's `latestReviews`: at most one per reviewer, dismissed ones left out): who, its
-    // state (`approved`, `changes_requested`, `commented`) and the commit it was given on.
-    reviews: (p.latestReviews?.nodes ?? []).flatMap((r) =>
-      r === null || r === undefined || typeof r.author?.login !== "string" ? [] : [{ user: r.author.login, state: typeof r.state === "string" ? r.state.toLowerCase() : null, commit: typeof r.commit?.oid === "string" ? r.commit.oid : null, association: typeof r.authorAssociation === "string" ? r.authorAssociation : null }],
-    ),
+    // Each reviewer's latest review of any kind (GitHub's `latestReviews`: at most one per reviewer, none for one whose review is
+    // requested again): who, its state (`approved`, `changes_requested`, `commented`, `dismissed`) and the commit it was given on. A
+    // comment takes the place of the reviewer's earlier approval here.
+    reviews: latestReviewItems(p.latestReviews),
+    // Each reviewer's standing decision (GitHub's `latestOpinionatedReviews`): their latest `approved` or `changes_requested`, whatever
+    // they commented since; none for one whose latest decision was dismissed. Null when GitHub did not say.
+    opinionatedReviews: p.latestOpinionatedReviews === undefined || p.latestOpinionatedReviews === null ? null : latestReviewItems(p.latestOpinionatedReviews),
     // The head commit's check suites; `action_required` is a workflow run waiting for a maintainer's approval.
     checkSuites: (p.commits?.nodes?.at(-1)?.commit?.checkSuites?.nodes ?? []).flatMap((c) =>
       c === null ? [] : [{ status: typeof c.status === "string" ? c.status.toLowerCase() : null, conclusion: typeof c.conclusion === "string" ? c.conclusion.toLowerCase() : null, updatedAt: typeof c.updatedAt === "string" ? c.updatedAt : null }],

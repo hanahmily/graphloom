@@ -440,7 +440,7 @@ describe("list-pull-states", () => {
     expect(g.items[0]).toEqual({
       number: 8, title: "older", author: "alice", draft: false, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-02T00:00:00Z", labels: [],
       headRef: "fix/8", headSha: "8".repeat(40), headRepository: "acme/demo", crossRepository: false, baseRef: "main", baseSha: null,
-      mergeable: "mergeable", mergeState: "behind", maintainerCanModify: true, milestone: null, files: [], fileTotal: 0, fileRenames: 0, checkSuites: [], ciState: null, reviews: [], mergeQueueEnabled: false, queueEntry: null,
+      mergeable: "mergeable", mergeState: "behind", maintainerCanModify: true, milestone: null, files: [], fileTotal: 0, fileRenames: 0, checkSuites: [], ciState: null, reviews: [], opinionatedReviews: [], mergeQueueEnabled: false, queueEntry: null,
     });
     expect(g.items[1]).toMatchObject({ headRef: "fix/10", headRepository: "bob/demo", crossRepository: true, mergeable: "unknown", mergeState: "unknown" });
     expect(g.items[2]).toMatchObject({ mergeable: "conflicting", mergeState: "dirty", labels: ["graphloom"] });
@@ -487,6 +487,24 @@ describe("the contributor loop's reads", () => {
     cleanups.push(() => server.close());
     const g = github(await run(server, "list-pull-states", { owner: "acme", repo: "demo" }));
     expect(g.items[0].reviews).toEqual([{ user: "maint", state: "approved", commit: "5".repeat(40), association: "OWNER" }, { user: "other", state: "changes_requested", commit: "4".repeat(40), association: null }]);
+    expect(server.requests.filter((r) => r.path === "/graphql")).toHaveLength(1);
+  });
+
+  it("list-pull-states returns each reviewer's standing decision beside it, which a later comment does not hide", async () => {
+    const head = "5".repeat(40);
+    const pull = { title: "x", state: "open" as const, base: "main", body: "", author: "bob", headSha: head };
+    const server = await startFakeGitHub({
+      pulls: [
+        { ...pull, number: 5, head: "bob:a", latestReviews: [{ user: "maint", state: "commented", association: "OWNER" }], latestOpinionatedReviews: [{ user: "maint", state: "approved", commit: "4".repeat(40), association: "OWNER" }] },
+        { ...pull, number: 6, head: "bob:b", latestReviews: [{ user: "maint", state: "dismissed" }] },
+        { ...pull, number: 7, head: "bob:c", latestReviews: [{ user: "maint", state: "approved" }], latestOpinionatedReviews: null },
+      ],
+    });
+    cleanups.push(() => server.close());
+    const { items } = github(await run(server, "list-pull-states", { owner: "acme", repo: "demo" }));
+    expect(items[0]).toMatchObject({ reviews: [{ user: "maint", state: "commented", commit: head, association: "OWNER" }], opinionatedReviews: [{ user: "maint", state: "approved", commit: "4".repeat(40), association: "OWNER" }] });
+    expect(items[1]).toMatchObject({ reviews: [{ user: "maint", state: "dismissed" }], opinionatedReviews: [] });
+    expect(items[2]).toMatchObject({ reviews: [{ user: "maint", state: "approved" }], opinionatedReviews: null });
     expect(server.requests.filter((r) => r.path === "/graphql")).toHaveLength(1);
   });
 

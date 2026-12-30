@@ -225,7 +225,12 @@ described below, but not effects elsewhere on the machine.
   conclusion, lower-cased), all in the same one query per page; labels are read up to 50.
   Since 0.21.0 each also says whether its base branch has a merge queue (`mergeQueueEnabled`) and
   carries its entry (`queueEntry`: `state` lower-cased, `position`, `enqueuedAt`, `enqueuer`; null
-  when it is not queued), in the same query and at the same cost. What a queue did earlier is
+  when it is not queued), in the same query and at the same cost. Its `reviews` (0.8.0) are GitHub's
+  `latestReviews`: each reviewer's last review of any kind, so a comment takes the place of an earlier
+  approval, and none for a reviewer who is asked to review again. `opinionatedReviews` (0.21.1) are
+  `latestOpinionatedReviews`: each reviewer's latest approval or request for changes, whatever they
+  commented since, and none for one whose latest decision was dismissed (null when GitHub gives none);
+  one more connection in the same query. What a queue did earlier is
   `list-queue-history` (0.21.0): for up to 50 pull requests by number, in one GraphQL query, the
   additions and removals (`reason` as GitHub spells it, `beforeCommit`: the commit the queue tested)
   oldest first, when the current head appeared (`headSince`), whether the entry was made for it

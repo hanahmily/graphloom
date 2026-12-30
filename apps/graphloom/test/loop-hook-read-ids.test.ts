@@ -6,7 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluate, type EvaluateOutcome, type ReadOutcome } from "@graphloom/loop";
 import type { LoopCandidatesInput, LoopCandidatesReply, LoopRead } from "@graphloom/sdk";
+import { startFakeGitHub } from "@graphloom/executor-github/testing";
 import { describe, expect, it } from "vitest";
+import { createLoopReadHost } from "../src/loop-read-host.js";
 
 /**
  * Every shipped loop hook, driven through the real evaluator (the path the hub uses) over several rounds: the evaluator
@@ -64,6 +66,29 @@ describe("a loop hook's read ids over a tick", () => {
     expect(outcome.kind, JSON.stringify(outcome)).not.toBe("blocked");
     expect(outcome.ids.filter((id) => id.startsWith("rr-reviews-"))).toEqual(["rr-reviews-2"]);
     expect(JSON.stringify(outcome)).toContain("route.includeAuthor is false");
+  });
+
+  it("pr-maintain through the real list-pull-states: a comment review after the maintainer's approval does not hide it, a dismissal does", async () => {
+    const { profileSet } = (await import(/* @vite-ignore */ path.join(plugins, "pr-maintain/test/fixture.ts"))) as { profileSet: (maintain: Record<string, unknown>) => unknown };
+    const profile = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, ci: { autoApprove: true, approveWhen: "approved", trustedWorkflows: [".github/workflows/ci.yml"] } });
+    const waiting = (n: number) => ({ number: n, title: `PR ${n}`, state: "open" as const, head: `contributor:fix-${n}`, base: "main", body: "", author: "contributor", headSha: sha(String(n)), labels: ["bug"], milestone: 1, checkSuites: [{ status: "completed", conclusion: "action_required" }] });
+    const github = await startFakeGitHub({
+      milestones: [{ number: 1, title: "0.9.0", state: "open" }],
+      pulls: [
+        { ...waiting(1), latestReviews: [{ user: "maintainer", state: "commented" }], latestOpinionatedReviews: [{ user: "maintainer", state: "approved" }] },
+        { ...waiting(2), latestReviews: [{ user: "maintainer", state: "commented" }], latestOpinionatedReviews: [] },
+        { ...waiting(3), latestReviews: [{ user: "maintainer", state: "dismissed" }] },
+      ],
+    });
+    const host = await createLoopReadHost({ config: { github: { tokenEnv: "READ_TOKEN", baseUrl: github.baseUrl } }, env: { READ_TOKEN: "read-token" }, loopName: "maintain", tickId: "t1" });
+    try {
+      const candidates = await hook("pr-maintain");
+      const outcome = await evaluate({ hook: async (input) => candidates(input), read: (read) => host.read(read, new AbortController().signal) }, { protocol: 1, profile, now: NOW, allowedReads: allowed("pr-maintain") });
+      expect(outcome).toMatchObject({ candidates: [{ key: `github:acme/widget#1@${sha("1").slice(0, 12)}-ci-approval` }] });
+    } finally {
+      await host.close();
+      await github.close();
+    }
   });
 
   it("pr-maintain without the re-review rounds, the intake review loop: one listing read", async () => {

@@ -74,6 +74,8 @@ export interface FakePull {
   commitStatuses?: { context: string; state: "success" | "failure" | "error" | "pending" }[];
   /** Each reviewer's latest review, as list-pull-states returns them (GraphQL `latestReviews`). */
   latestReviews?: { user: string; state: string; commit?: string; association?: string }[];
+  /** Each reviewer's standing decision (GraphQL `latestOpinionatedReviews`): the approvals and requests for changes of `latestReviews` when absent, null for a GitHub that gives none. */
+  latestOpinionatedReviews?: { user: string; state: string; commit?: string; association?: string }[] | null;
   /** Commits of the base branch the head lacks (GitHub's compare `behind_by`); 0 when absent. */
   behindBy?: number;
   /**
@@ -1607,7 +1609,11 @@ function graphql(
                   return m === undefined ? null : { number: m.number, title: m.title };
                 })(),
                 files: { totalCount: (pullFiles.get(p.number) ?? []).length, nodes: (pullFiles.get(p.number) ?? []).slice(0, 100).map((f) => ({ path: f.filename, changeType: (f.status ?? "modified").toUpperCase() })) },
-                latestReviews: { nodes: (p.latestReviews ?? []).map((r) => ({ state: r.state.toUpperCase(), author: { login: r.user }, ...(r.association !== undefined ? { authorAssociation: r.association } : {}), commit: { oid: r.commit ?? p.headSha ?? "abc123" } })) },
+                ...(() => {
+                  const nodes = (reviews: FakePull["latestReviews"] = []) => ({ nodes: reviews.map((r) => ({ state: r.state.toUpperCase(), author: { login: r.user }, ...(r.association !== undefined ? { authorAssociation: r.association } : {}), commit: { oid: r.commit ?? p.headSha ?? "abc123" } })) });
+                  const standing = p.latestOpinionatedReviews === undefined ? (p.latestReviews ?? []).filter((r) => ["approved", "changes_requested"].includes(r.state.toLowerCase())) : p.latestOpinionatedReviews;
+                  return { latestReviews: nodes(p.latestReviews), latestOpinionatedReviews: standing === null ? null : nodes(standing) };
+                })(),
                 commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase(), ...(c.updatedAt !== undefined ? { updatedAt: c.updatedAt } : {}) })) }, statusCheckRollup: rollupOf(p) } }] },
               };
             }),
