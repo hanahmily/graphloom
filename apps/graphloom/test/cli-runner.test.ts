@@ -354,6 +354,9 @@ describe("configured CLI runner", () => {
     const merging = createCliRunner(parseRunnerConfig({ ...base, github: { tokenEnv: "GL_TEST_GITHUB_TOKEN", mergeTokenEnv: "GL_TEST_GITHUB_MERGE" } }), { GL_TEST_GITHUB_TOKEN: "t0ken", GL_TEST_GITHUB_MERGE: "m3rge" });
     const mergeDescribed = await merging.describeExecutors!();
     expect(merge(mergeDescribed)).toMatchObject({ effect: "write", effectGranted: true });
+    const enqueue = (list: typeof described) => list.find((e) => e.id === "graphloom.github/enqueue-pull-request");
+    expect(enqueue(mergeDescribed)).toMatchObject({ effect: "write", effectGranted: true });
+    expect(enqueue(await writable.describeExecutors!())).toMatchObject({ effect: "write", effectGranted: false });
     expect(grant(mergeDescribed)).toMatchObject({ effectGranted: false });
     expect(push(mergeDescribed)).toMatchObject({ effectGranted: false });
     expect(JSON.stringify(mergeDescribed)).not.toContain("m3rge");

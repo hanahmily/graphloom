@@ -223,6 +223,15 @@ described below, but not effects elsewhere on the machine.
   changed `files`' paths with `fileTotal` and `fileRenames` (GraphQL names only a
   rename's new path), and the head commit's `checkSuites` (status and
   conclusion, lower-cased), all in the same one query per page; labels are read up to 50.
+  Since 0.21.0 each also says whether its base branch has a merge queue (`mergeQueueEnabled`) and
+  carries its entry (`queueEntry`: `state` lower-cased, `position`, `enqueuedAt`, `enqueuer`; null
+  when it is not queued), in the same query and at the same cost. What a queue did earlier is
+  `list-queue-history` (0.21.0): for up to 50 pull requests by number, in one GraphQL query, the
+  additions and removals (`reason` as GitHub spells it, `beforeCommit`: the commit the queue tested)
+  oldest first, when the current head appeared (`headSince`), whether the entry was made for it
+  (`queueEntry.atHead`), and with `base` that branch's queue; the newest 100 events of each, older ones
+  up to `maxPages`, `complete` saying whether that was all
+  ([pr-maintain §19.8](design-pr-maintain.md#198-the-executors-executor-github-0210)).
   `get-pull` (0.6.0) adds `maintainerCanModify`, GitHub's `mergeable` (true, false on a
   conflict, null while GitHub computes it) and `mergeableState`, and `closes`: the issues
   its title and body close with GitHub's closing keywords, as lower-case `owner/repo#N`. GitHub caps a pull request at 3000 files
@@ -432,6 +441,16 @@ with `sha: expectedHead`, so GitHub itself refuses a head that moved (409, `supe
 403 and 422, `refused`). An ambiguous failure re-reads the pull request: merged means `merged`,
 otherwise one retry, then `ambiguous`. Without the grant it is served with the write effect
 withheld. pr-maintain's Merge node uses it ([pr-maintain §14](design-pr-maintain.md#14-merge)).
+
+The merge package's second executor is `graphloom.github/enqueue-pull-request` (0.21.0, effect `write`,
+the same credential): it adds a pull request at a judged head to its base branch's merge queue, with
+GraphQL's `enqueuePullRequest` and `expectedHeadOid`, and does not wait for the queue. Input `{ owner, repo,
+number, expectedHead, lastAddition, idempotencyKey }`; `lastAddition` is the id of the newest addition the
+caller saw in `list-queue-history`, or null, and an addition since then writes nothing. Outcomes:
+`enqueued`, `reconciled` (merged, or already queued at that head), `superseded`, `stale-entry` (queued at an
+older head: a push does not take an entry out), `no-queue`, `refused` (with `permission: true` when the token
+may be the reason), `rate-limited` and `ambiguous`. It never jumps the queue and never merges directly
+([pr-maintain §19.8](design-pr-maintain.md#198-the-executors-executor-github-0210)).
 
 The close package (0.19.0) is `graphloom.github/close-pull` (effect `write`), served on its own
 credential `github-close`, filled only by the runner config's `github.closeTokenEnv`; no other

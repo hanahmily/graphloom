@@ -45,6 +45,12 @@ export class GitHubHttpError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /**
+     * The `type` of each error of a GraphQL answer (`FORBIDDEN`, `UNPROCESSABLE`, ...; empty for one without a type); undefined
+     * for a REST answer or an HTTP failure. GraphQL answers 200 whatever went wrong, so `status` alone cannot tell a refusal
+     * (a typed error) from a query that failed half way (an untyped one).
+     */
+    readonly graphqlTypes?: readonly string[],
   ) {
     super(message);
     this.name = "GitHubHttpError";
@@ -259,6 +265,7 @@ export async function githubGraphql<T>(
     throw new GitHubHttpError(
       `GitHub GraphQL returned ${errors.some((e) => e.type === "NOT_FOUND") ? 404 : 400}: ${text}`,
       errors.some((e) => e.type === "NOT_FOUND") ? 404 : 400,
+      errors.map((e) => e.type ?? ""),
     );
   }
   if (res.data?.data === undefined || res.data.data === null) {

@@ -15,6 +15,7 @@
  */
 import { readFileSync } from "node:fs";
 import { defineExecutor, jsonSchemaProblem } from "@graphloom/sdk";
+import { enqueuePullRequest } from "./enqueue.js";
 import { GITHUB_MERGE_CREDENTIAL } from "./package.js";
 import { DEFAULT_GITHUB_API_URL, GITHUB_API_URL_ENV, GitHubHttpError, GitHubRateLimitError, githubRequest, isAmbiguous, type GitHubClientOptions } from "./client.js";
 
@@ -144,7 +145,8 @@ export const mergePullRequest = defineExecutor<MergeInput, MergeJobOutput>({
   },
 });
 
-export const executors = [mergePullRequest];
+/** The merge package's executors: this module is its entry, so the queue's (`enqueue.ts`) is served here too. */
+export const executors = [mergePullRequest, enqueuePullRequest];
 
 const short = (sha: string): string => sha.slice(0, 12);
 const clip = (text: string): string => (text.length <= 600 ? text : `${text.slice(0, 599)}…`);

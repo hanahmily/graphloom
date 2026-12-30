@@ -80,7 +80,7 @@ describe("github rehearsal stand-in (--offline, §4.6)", () => {
   });
 
   it("serves every pull request snapshot read from the scenario's recordings", async () => {
-    const ids = ["list-pull-files", "list-pull-commits", "list-pull-reviews", "list-pull-review-comments", "list-review-threads", "list-check-runs", "get-pull", "list-issue-timeline", "list-review-dismissals", "compare-commits", "list-jobs", "get-job-log"].map((n) => `graphloom.github/${n}`);
+    const ids = ["list-pull-files", "list-pull-commits", "list-pull-reviews", "list-pull-review-comments", "list-review-threads", "list-check-runs", "get-pull", "list-issue-timeline", "list-review-dismissals", "compare-commits", "list-queue-history", "list-jobs", "get-job-log"].map((n) => `graphloom.github/${n}`);
     const reads = Object.fromEntries(ids.map((id) => [id, [{ operation: id, items: [{ id }], page: { complete: true } }]]));
     await withScenario({ results: {}, reads, expect: { status: "succeeded" } });
     for (const id of ids) {
@@ -105,6 +105,7 @@ describe("github rehearsal stand-in (--offline, §4.6)", () => {
     expect(executor("graphloom.github/publish-branch").effect).toBe("write");
     expect(executor("graphloom.github/approve-pull").effect).toBe("write");
     expect(executor("graphloom.github/close-pull").effect).toBe("write");
+    expect(executor("graphloom.github/enqueue-pull-request").effect).toBe("write");
     await withScenario({ results: {}, expect: { status: "succeeded" } });
     const result = (await executor("graphloom.github/create-pull-review").execute({}, ctx)) as { status: string; summary: string };
     expect(result).toEqual({ status: "failed", summary: expect.stringContaining("a rehearsal never writes to GitHub") });

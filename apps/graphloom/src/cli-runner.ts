@@ -171,8 +171,8 @@ export function createCliRunner(
         }),
       }]
     : [];
-  // The merge package (`graphloom.github/merge-pull-request`, a squash merge) is its own package on its own token, which reaches
-  // no other package; it is served whenever GitHub is, and only `mergeTokenEnv`'s token grants its write effect.
+  // The merge package (`graphloom.github/merge-pull-request`, a squash merge, and `graphloom.github/enqueue-pull-request`, the
+  // merge queue) is its own package on its own token, which reaches no other package; it is served whenever GitHub is, and only `mergeTokenEnv`'s token grants its write effect.
   const mergeToken = config.github?.mergeTokenEnv !== undefined ? env[config.github.mergeTokenEnv] : undefined;
   const githubMergePackages = config.github !== undefined
     ? [{

@@ -48,7 +48,7 @@ const github = (o: Output): Record<string, unknown> => o.evidence?.[0]?.payload.
 
 describe("merge-pull-request", () => {
   it("is the merge package's alone, on its own credential, and a write", () => {
-    expect(GITHUB_MERGE_EXECUTOR_IDS).toEqual(["graphloom.github/merge-pull-request"]);
+    expect(GITHUB_MERGE_EXECUTOR_IDS).toEqual(["graphloom.github/merge-pull-request", "graphloom.github/enqueue-pull-request"]);
     expect(githubMergeExecutorPackage.credentials).toEqual([GITHUB_MERGE_CREDENTIAL]);
     expect(merge.effect).toBe("write");
     expect(githubMergeBinding({}).allowedEffects).toEqual(["read"]);
