@@ -130,12 +130,6 @@ export const rootCauseEvidencedValidator: Validator = {
     const taken = done.filter((a) => a.status !== "refused").length;
     if (taken > loaded.value.profile.analyze.maxPerRun) return { status: "failed", reason: `${taken} clusters were analysed, over analyze.maxPerRun ${loaded.value.profile.analyze.maxPerRun}`, evidenceRefs: refer(input) };
     for (const a of done) if (a.status === "analyzed" && a.verdict === "established" && (a.problems?.length ?? 0) > 0) return { status: "failed", reason: `${a.fingerprint} is established with open problems`, evidenceRefs: refer(input) };
-    // A pull request's cluster is answered for the maintainer's question, and a yes or no stands only on evidence that holds.
-    for (const a of done) {
-      if (a.status !== "analyzed" || a.owner !== "author") continue;
-      if (a.introducedByPull === undefined || a.introducedByPull === "not-applicable") return { status: "failed", reason: `${a.fingerprint} is a pull request's failure with no answer to whether the pull request introduced it`, evidenceRefs: refer(input) };
-      if ((a.introducedByPull === "yes" || a.introducedByPull === "no") && (a.pullProblems?.length ?? 0) > 0) return { status: "failed", reason: `${a.fingerprint}: introducedByPull ${a.introducedByPull} has open problems`, evidenceRefs: refer(input) };
-    }
     return { status: "passed", reason: analysisLines(done).join(" | ").slice(0, 400), evidenceRefs: refer(input) };
   },
 };

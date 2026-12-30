@@ -269,7 +269,7 @@ is not retried and the agent is told the files are unknown) and the assignment a
 the pull request's head, its changed files and what the graph knows of the base
 branch. The result gains `introducedByPull` (`yes`, `no`, `unknown`, or
 `not-applicable` for a repository cluster) with a statement and citations, held like
-the claims (a `yes` must cite a file the pull request changed and tie it to the failure by a repository line of a changed file or an excerpt that names one; a pull request's cluster is claimed per pull request, `<fingerprint>-p<number>`; a `yes` or `no` whose
+the claims (a `yes` must cite a file the pull request changed and tie it to the failure by a repository line of a changed file or an excerpt with its `path:line`; a pull request's cluster is claimed per pull request, `<fingerprint>-p<number>`; a `yes` or `no` whose
 evidence does not hold is `unverified`). Only a repository cluster's established cause
 goes on to Already covered? and Fix: a pull request's cause stays a lead in the result
 and on the day's page (published again after Analyze, with an `analysis-<window>.html`

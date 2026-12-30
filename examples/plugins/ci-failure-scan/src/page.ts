@@ -17,7 +17,7 @@ const link = (url: string | null, text: string): string => (url !== null && /^ht
 
 export const MAX_PAGE_BYTES = 150_000;
 
-const PULL_WORDS: Record<string, string> = { yes: "YES: the pull request's own change introduced it", no: "NO: it comes from the base branch, a flaky test or the infrastructure", unknown: "unknown: the analysis could not tell", unverified: "unverified: the agent answered but its evidence does not hold" };
+const PULL_WORDS: Record<string, string> = { yes: "YES: the pull request's own change introduced it (a lead: it rests on the changed files and the code, not on the diff)", no: "NO: it comes from the base branch, a flaky test or the infrastructure (a lead: it rests on the cited evidence, not on a comparison run)", unknown: "unknown: the analysis could not tell", unverified: "unverified: the agent answered but its evidence does not hold" };
 
 /** The page's analysis section: one block per cluster Analyze took, with the answer to whether a pull request introduced its failure. */
 export function renderAnalyses(summary: Summary, analyses: readonly Analysis[]): string {
@@ -45,11 +45,11 @@ export function renderAnalyses(summary: Summary, analyses: readonly Analysis[]):
 /** The analysis file published beside the day's page: it stays when a later scan of the day rewrites `index.html`. */
 export const analysisFileName = (w: Window): string => `analysis-${w.name.toLowerCase()}.html`;
 
-export function renderPage(profile: Profile, w: Window, summary: Summary, earlier: ReadonlyMap<string, string>, analyses: readonly Analysis[] = []): string {
+export function renderPage(profile: Profile, w: Window, summary: Summary, earlier: ReadonlyMap<string, string>, analyses: readonly Analysis[] = [], analysisFile = true): string {
   const day = w.name.slice(0, 10);
   const rows = [...earlier.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, text]) => `<li><code>${esc(name)}</code> ${esc(text)}</li>`);
   const analysisSection = renderAnalyses(summary, analyses);
-  rows.push(`<li><code>${esc(w.name)}</code> ${esc(summary.headline)} (this scan${analysisSection !== "" ? `; <a href="${esc(analysisFileName(w))}">analysis</a>` : ""})</li>`);
+  rows.push(`<li><code>${esc(w.name)}</code> ${esc(summary.headline)} (this scan${analysisSection !== "" && analysisFile ? `; <a href="${esc(analysisFileName(w))}">analysis</a>` : ""})</li>`);
   const clusters = summary.clusters.map((c) => {
     const recurrence = c.recurrence === null ? "new" : c.recurrence === "unknown" ? "recurrence unknown (the history was truncated)" : `recurring: ${c.recurrence.priorWindows} earlier window(s), ${c.recurrence.priorFailures} failure(s), first ${c.recurrence.firstWindow}`;
     const jobs = c.jobs.map((j) => `<li>${link(j.url, `${j.name} (run ${j.runId}, attempt ${j.attempt})`)}</li>`).join("");
@@ -90,11 +90,13 @@ export const pagePath = (profile: Profile, w: Window): string => {
  */
 export function planPage(profile: Profile, w: Window, summary: Summary, earlier: ReadonlyMap<string, string>, analyses?: readonly Analysis[]): PagePlan {
   if (profile.report.repo === null) return { state: "skip", reason: "no pages repository" };
-  const html = renderPage(profile, w, summary, earlier, analyses);
+  const section = analyses === undefined ? "" : renderAnalyses(summary, analyses);
+  const fullHtml = section === "" ? undefined : scrubText(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>CI failure analysis ${esc(profile.project)} ${esc(w.name)}</title></head><body>\n<h1>CI failure analysis of ${esc(profile.project)}, ${esc(w.name)}</h1>\n${section}\n</body></html>`);
+  // The file beside the page is published (and linked) only when it fits.
+  const analysisHtml = fullHtml !== undefined && Buffer.byteLength(fullHtml, "utf8") <= MAX_PAGE_BYTES / 2 ? fullHtml : undefined;
+  const html = renderPage(profile, w, summary, earlier, analyses, analysisHtml !== undefined);
   const bytes = Buffer.byteLength(html, "utf8");
   if (bytes > MAX_PAGE_BYTES) return { state: "skip", reason: `the page is ${bytes} bytes, more than ${MAX_PAGE_BYTES}` };
-  const section = analyses === undefined ? "" : renderAnalyses(summary, analyses);
-  const analysisHtml = section === "" || section.length > MAX_PAGE_BYTES / 2 ? undefined : scrubText(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>CI failure analysis ${esc(profile.project)} ${esc(w.name)}</title></head><body>\n<h1>CI failure analysis of ${esc(profile.project)}, ${esc(w.name)}</h1>\n${section}\n</body></html>`);
   const [owner, repo] = profile.report.repo.split("/") as [string, string];
   const path = pagePath(profile, w);
   return {

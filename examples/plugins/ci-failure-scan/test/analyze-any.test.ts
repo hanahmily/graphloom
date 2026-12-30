@@ -110,6 +110,17 @@ describe("the pull request's verdict", () => {
     const j = judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[0], pullAnswer.citations[2]] } }, { pullFiles: new Set(["go.mod", "series/merge.go"]), texts: new Map([[FP, "expected 3 series, got 4 (see go.mod and merge.go)"]]) });
     expect(j).toMatchObject({ introducedByPull: "unverified" });
   });
+  it("ties by a path:line at a path boundary, root-level files included, and not by a longer path that ends the same", () => {
+    const only = { ...pullAnswer, citations: [pullAnswer.citations[0], pullAnswer.citations[2]] };
+    const tie = (text: string, files: string[]) => judged({ introducedByPull: { ...only, citations: [{ ...pullAnswer.citations[0]!, path: files[0]! }, pullAnswer.citations[2]] } }, { pullFiles: new Set(files), texts: new Map([[FP, `expected 3 series, got 4 ${text}`]]) }).introducedByPull;
+    expect(tie("at main.go:12", ["main.go"])).toBe("yes");
+    expect(tie("at vendor/x/api/server.go:12", ["api/server.go"])).toBe("unverified");
+    expect(tie("(see go.mod)", ["go.mod"])).toBe("unverified");
+  });
+  it("takes a pull citation only in the verdict: a claim of the cause cites excerpts or repository lines", () => {
+    const j = judged({ claims: [{ statement: "the change broke Merge", citations: [pullAnswer.citations[0]] }] });
+    expect(j).toMatchObject({ verdict: "unverified", problems: [expect.stringContaining("claims cite excerpts or repository lines")] });
+  });
   it("holds a yes that cites a changed file but ties it to the failure by nothing, and a no that cites only a file", () => {
     expect(judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[0], pullAnswer.citations[2]] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("ties no changed file")]) });
     // An excerpt that names a changed file ties it too.

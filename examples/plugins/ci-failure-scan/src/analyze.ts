@@ -327,9 +327,9 @@ export function givenFor(profile: Profile, w: Window, candidate: Candidate, clus
     "- merges: the other clusters above that share the same cause, each with the reason (empty when none)",
     "- rootCause: the cause in one or two sentences",
     "- claims: each claim you rely on, with its citations; a claim without a citation is not a finding",
-    '- a citation is {"source":"excerpt","fingerprint":<cluster above>,"path":"","line":0,"quote":<words copied from the excerpt>} or {"source":"repo","fingerprint":"","path":<file>,"line":<line number at the base head>,"quote":<words copied from that line>}' + (author ? ' or {"source":"pull","fingerprint":"","path":<a file listed as changed by the pull request>,"line":0,"quote":""}' : ""),
+    '- a citation is {"source":"excerpt","fingerprint":<cluster above>,"path":"","line":0,"quote":<words copied from the excerpt>} or {"source":"repo","fingerprint":"","path":<file>,"line":<line number at the base head>,"quote":<words copied from that line>}' + (author ? ' or, in introducedByPull only, {"source":"pull","fingerprint":"","path":<a file listed as changed by the pull request>,"line":0,"quote":""}' : ""),
     author
-      ? '- introducedByPull: {"verdict","statement","citations"}: the maintainer\'s question. "yes": the pull request\'s own change introduced the failure (cite at least one changed file with a "pull" citation, and the excerpt or repository lines that show it); "no": it comes from the base branch, a flaky test or the infrastructure, not from the change (cite the evidence); "unknown": you cannot tell, which is a good answer. Never answer not-applicable.'
+      ? '- introducedByPull: {"verdict","statement","citations"}: the maintainer\'s question. "yes": the pull request\'s own change introduced the failure (cite at least one changed file with a "pull" citation, and tie it to the failure: a repository line of a changed file, or an excerpt with the changed file\'s path:line; you see the names of the changed files, not their diff, so say so when that is all you have); "no": it comes from the base branch, a flaky test or the infrastructure, not from the change (cite the evidence); "unknown": you cannot tell, which is a good answer. Never answer not-applicable.'
       : '- introducedByPull: {"verdict":"not-applicable","statement":"","citations":[]} (this cluster is not a pull request\'s)',
     author ? "- proposedChange: what the pull request's author should change (do not make it)" : "- proposedChange: the change that would fix it, in prose (do not make it)",
     '- confidence: "established" only when every claim is cited and the cause explains the failure; "likely" when it is the best explanation but not shown; "unknown" when you cannot say. Saying unknown is a good answer.',
@@ -378,7 +378,8 @@ export interface Judgement {
 type Given4Judge = Pick<Given, "texts" | "fingerprints"> & Partial<Pick<Given, "author" | "pullFiles">>;
 
 /** One citation against what the agent was given and what the check read: the problem with it, or undefined when it holds. */
-function citationProblem(c: Citation, given: Given4Judge, cites: ReadonlyMap<string, CiteResult>): string | undefined {
+function citationProblem(c: Citation, given: Given4Judge, cites: ReadonlyMap<string, CiteResult>, pullAllowed = false): string | undefined {
+  if (c.source === "pull" && !pullAllowed) return "a claim cites a changed file of the pull request: claims cite excerpts or repository lines, the pull citation is for introducedByPull";
   if (c.source === "pull") return given.pullFiles?.has(c.path) === true ? undefined : `${clipText(c.path, 80)} is not a file the pull request changed (as far as it was given)`;
   if (c.quote.trim().length < 3) return "a citation quotes nothing";
   if (c.quote.length > MAX_QUOTE) return `a quote is longer than ${MAX_QUOTE} characters`;
@@ -394,11 +395,17 @@ function citationProblem(c: Citation, given: Given4Judge, cites: ReadonlyMap<str
   return squash(got.text).includes(squash(c.quote)) ? undefined : `${repoSpec(c)} does not say "${clipText(squash(c.quote), 60)}"`;
 }
 
-/** Whether the text names one of the files by its whole path (a stack trace or a lint line does; a mention of a base name does not). */
+/** Whether the text names one of the files as a `path:line` of its own (a stack frame or a lint line does; a mention of the name does not). */
 function namesChangedFile(text: string, files: ReadonlySet<string> | undefined): boolean {
   if (files === undefined) return false;
   const squashed = squash(text);
-  return [...files].some((f) => f.includes("/") && squashed.includes(f));
+  return [...files].some((f) => {
+    for (let at = squashed.indexOf(`${f}:`); at !== -1; at = squashed.indexOf(`${f}:`, at + 1)) {
+      const before = at === 0 ? "" : squashed[at - 1]!;
+      if (!/[A-Za-z0-9_.\/-]/.test(before) && /^\d/.test(squashed.slice(at + f.length + 1))) return true;
+    }
+    return false;
+  });
 }
 
 /**
@@ -415,11 +422,11 @@ function judgePull(r: RootCause, given: Given4Judge, cites: ReadonlyMap<string, 
   if (p.statement === "") problems.push("introducedByPull states no reason");
   if (p.citations.length === 0) problems.push("introducedByPull has no citation");
   if (p.verdict === "yes" && !p.citations.some((c) => c.source === "pull")) problems.push("introducedByPull is yes but cites no file the pull request changed");
-  // A yes ties a changed file to the failure: a repository line (it holds) in a file the pull request changed, or an excerpt that names a changed file.
-  if (p.verdict === "yes" && !p.citations.some((c) => (c.source === "repo" && given.pullFiles?.has(c.path) === true) || (c.source === "excerpt" && namesChangedFile(given.texts.get(c.fingerprint) ?? "", given.pullFiles)))) problems.push("introducedByPull is yes but ties no changed file to the failure (no repository line of a changed file, no excerpt that names one)");
+  // A yes ties a changed file to the failure: a repository line (it holds) in a file the pull request changed, or an excerpt that names a changed file as `path:line`.
+  if (p.verdict === "yes" && !p.citations.some((c) => (c.source === "repo" && given.pullFiles?.has(c.path) === true) || (c.source === "excerpt" && namesChangedFile(given.texts.get(c.fingerprint) ?? "", given.pullFiles)))) problems.push("introducedByPull is yes but ties no changed file to the failure (no repository line of a changed file, no excerpt with a path:line of one)");
   if (p.verdict === "no" && !p.citations.some((c) => c.source !== "pull")) problems.push("introducedByPull is no but cites no excerpt or repository line");
   for (const c of p.citations) {
-    const problem = citationProblem(c, given, cites);
+    const problem = citationProblem(c, given, cites, true);
     if (problem !== undefined) problems.push(`introducedByPull: ${problem}`);
   }
   return { answer: problems.length === 0 ? p.verdict : "unverified", problems: problems.slice(0, 6) };
