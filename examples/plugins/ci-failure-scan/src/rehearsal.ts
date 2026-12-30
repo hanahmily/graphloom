@@ -130,8 +130,8 @@ export const anyRehearsalConfig = (): Record<string, unknown> => sampleConfig({ 
 /**
  * `pr-introduced`: one failed job on one pull request, analysed on its own (a single failure of class unknown, owned by the pull
  * request's author): the graph reads the pull request's changed files, the agent answers whether the change introduced the failure,
- * and the run ends analyzed with no covered check, no fix and no GitHub write. The answer cites only the excerpt and a changed file,
- * so no repository line is checked and the scenario needs nothing in the task's repository.
+ * and the run ends analyzed with no covered check, no fix and no GitHub write. The answer cites a changed file, the excerpt and a line
+ * of `series/merge.go`, which the citation check reads in the task's repository (`FIX_REHEARSAL_HEAD_FILES`).
  */
 export function pullScenarioOf(config: unknown): RehearsalScenario {
   const rootCause = {
@@ -142,12 +142,16 @@ export function pullScenarioOf(config: unknown): RehearsalScenario {
     introducedByPull: {
       verdict: "yes",
       statement: "the pull request rewrote Merge, the function the failing test calls",
-      citations: [{ source: "pull", fingerprint: "", path: "series/merge.go", line: 0, quote: "" }, { source: "excerpt", fingerprint: FIX_FINGERPRINT, path: "", line: 0, quote: "expected 3 series, got 4" }],
+      citations: [
+        { source: "pull", fingerprint: "", path: "series/merge.go", line: 0, quote: "" },
+        { source: "repo", fingerprint: "", path: "series/merge.go", line: 4, quote: "len(a) + len(b) + 1" },
+        { source: "excerpt", fingerprint: FIX_FINGERPRINT, path: "", line: 0, quote: "expected 3 series, got 4" },
+      ],
     },
     proposedChange: "the author drops the extra count in Merge",
     confidence: "established",
   };
-  const ran = simulate({ config, world: PR_SINGLE_WORLD, executors: GRANTED as never, agent: (() => ({ output: rootCause })) as never });
+  const ran = simulate({ config, world: PR_SINGLE_WORLD, executors: GRANTED as never, repo: { "series/merge.go": FIX_REHEARSAL_HEAD_FILES["series/merge.go"]!.split("\n") }, agent: (() => ({ output: rootCause })) as never });
   if (ran.last.action.type !== "stop") throw new Error(`the pull request sample world did not reach a stop: ${ran.last.action.type}`);
   const executorCalls: Record<string, number> = {};
   for (const [id, list] of Object.entries(ran.reads)) executorCalls[id] = list.length;

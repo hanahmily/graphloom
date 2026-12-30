@@ -74,6 +74,8 @@ export const COMMAND = { ledgerRead: "ledger-read", ledgerWrite: "ledger-write",
 export const claimCommandId = (fp: string): string => `claim-${fp}`;
 export const fixClaimCommandId = (fp: string): string => `fixclaim-${fp}`;
 export const citeCommandId = (fp: string): string => `cite-${fp}`;
+/** Recorded in place of the claim when the runner does not serve the read of a pull request's files: that cluster is skipped, not claimed. */
+export const pullSkipCommandId = (fp: string): string => `pullskip-${fp}`;
 /** `ledger-write` exits with this code when the compare-and-swap lost three races. */
 export const LEDGER_MOVED = 75;
 

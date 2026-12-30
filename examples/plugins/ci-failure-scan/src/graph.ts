@@ -45,6 +45,7 @@ import {
   GRAPH_ID,
   GRAPH_VERSION,
   LIST_PULL_FILES,
+  pullSkipCommandId,
   PUBLISH_REPORT,
   PUBLISH_BRANCH,
   CREATE_PULL,
@@ -478,20 +479,16 @@ function advanceAnalyze(view: RunView, clustered: ReturnType<typeof loadClustere
     const page = done !== undefined ? analysisPagePublish(view, clustered, done) : undefined;
     return page ?? settle(view, ANALYZE_STAGE, REQUIREMENT_ROOT_CAUSE);
   }
-  // A pull request's cluster needs the read of its files: without the grant the clusters before it stay analysed, it is not even claimed, and the run says so.
-  const author = state.kind === "claim" || state.kind === "pulls" ? state.candidate.cluster.owner === "author" : false;
-  if (author && view.executors !== undefined && !view.executors.some((e) => e.id === LIST_PULL_FILES.id && e.effectGranted !== false)) {
-    const before = analysis.states.flatMap((st) => (st.kind === "done" ? [st.analysis] : []));
-    const lines = analysisLines(before);
-    const skipped = `${resultText(clustered.summary)}. ${lines.length > 0 ? `Analysis: ${lines.join(" | ")}. ` : ""}Analysis skipped for the rest: a pull request's failure qualifies (analyze.scope any) but the runner does not serve ${LIST_PULL_FILES.id}, which gives the agent the files the pull request changed`.slice(0, 1_900);
-    return stop({ reason: "complete", blocker: skipped, outcome: analysisOutcomeIsAnalyzed(before) ? ANALYZED_OUTCOME : SCANNED_OUTCOME, nothingToDeliver: true }, skipped);
-  }
   if (state.kind === "pulls") return sendReads(view, ANALYZE_STAGE, state.reads);
   if (state.kind === "problem") return supervise({ reason: state.problem, evidenceRefs: refs(view) }, "escalate an analysis step that failed");
   const profile = clustered.profile;
   const fp = state.candidate.cluster.fingerprint;
+  // A pull request's cluster needs the read of its files: without the grant it is not claimed (it is analysed once the runner serves the read), the node goes on.
+  if (state.kind === "claim" && state.candidate.cluster.owner === "author" && view.executors !== undefined && !view.executors.some((e) => e.id === LIST_PULL_FILES.id && e.effectGranted !== false)) {
+    return commandJob(view, ANALYZE_STAGE, `Skip cluster ${fp}: the runner does not serve ${LIST_PULL_FILES.id}, so the pull request's files cannot be read`, { id: pullSkipCommandId(fp), argv: ["sh", "-c", 'echo "skipped $0"', fp], timeoutMs: 10_000 });
+  }
   if (state.kind === "claim") {
-    return commandJob(view, ANALYZE_STAGE, `Claim cluster ${fp} for an analysis (at most ${profile.analyze.maxPerDay} a day, once in ${profile.analyze.cooldownDays} days)`, claimCommand(clustered.window, fp, profile.analyze.maxPerDay, profile.analyze.cooldownDays, profile.ledger.retainDays));
+    return commandJob(view, ANALYZE_STAGE, `Claim cluster ${fp} for an analysis (at most ${profile.analyze.maxPerDay} a day, once in ${profile.analyze.cooldownDays} days)`, claimCommand(clustered.window, fp, profile.analyze.maxPerDay, profile.analyze.cooldownDays, profile.ledger.retainDays, "claims", state.candidate.claimKey ?? fp));
   }
   if (state.kind === "cite") return commandJob(view, ANALYZE_STAGE, `Check ${state.specs.length} repository citation(s) of the analysis of ${fp} against the base head`, citeCommand(fp, state.specs));
   if (view.budgets.jobs <= 0 || view.budgets.agentInvocations <= 0) return stop({ reason: "budgets exhausted", blocker: "no job or agent invocation left for the analysis", retryable: false }, "cannot analyse: budgets");

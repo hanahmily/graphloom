@@ -7,13 +7,14 @@ import { candidatesOf, judge, parseRootCause, ROOT_CAUSE_SCHEMA, type Analysis, 
 import { parseProfile, simulate, validatorById } from "../src/index.js";
 import { renderAnalyses, planPage } from "../src/page.js";
 import type { Cluster } from "../src/cluster.js";
-import { CONSISTENT_WORLD, ONE_CLUSTER_WORLD, PR_SINGLE_WORLD, SINGLE_BOTH_WORLD, WINDOW, sampleConfig, type World } from "../src/samples.js";
+import { readLedger } from "../src/ledger.js";
+import { commandEvidence, CONSISTENT_WORLD, ONE_CLUSTER_WORLD, PR_SINGLE_WORLD, SINGLE_BOTH_WORLD, WINDOW, sampleConfig, type World } from "../src/samples.js";
 
 const FP = "fdf026ad633b";
 const any = (over: Record<string, unknown> = {}, rest: Record<string, unknown> = {}) => sampleConfig({ analyze: { enabled: true, scope: "any", minFailures: 1, minRuns: 1, ...over }, ...rest });
 const served = (ids: string[] = []) => [LIST_WORKFLOW_RUNS, LIST_JOBS, GET_JOB_LOG, CODING_AGENT, ...COVERED_READS, PUBLISH_REPORT].filter((e) => !ids.includes(e.id)).map((e) => ({ id: e.id, version: e.version, effectGranted: true })) as never;
 const stopOf = (r: ReturnType<typeof simulate>) => (r.last.action as { stop: { blocker: string; outcome: string } }).stop;
-const pullAnswer = { verdict: "yes", statement: "the pull request rewrote Merge, the function the test calls", citations: [{ source: "pull", fingerprint: "", path: "series/merge.go", line: 0, quote: "" }, { source: "excerpt", fingerprint: FP, path: "", line: 0, quote: "expected 3 series, got 4" }] };
+const pullAnswer = { verdict: "yes", statement: "the pull request rewrote Merge, the function the test calls", citations: [{ source: "pull", fingerprint: "", path: "series/merge.go", line: 0, quote: "" }, { source: "repo", fingerprint: "", path: "series/merge.go", line: 3, quote: "len(a) + len(b) + 1" }, { source: "excerpt", fingerprint: FP, path: "", line: 0, quote: "expected 3 series, got 4" }] };
 const answer = (over: Record<string, unknown> = {}) => ({
   fingerprint: FP,
   merges: [],
@@ -58,6 +59,14 @@ describe("eligibility under both scopes", () => {
     expect(candidatesOf(strict, [cluster()], none)).toHaveLength(0);
     expect(candidatesOf(strict, [cluster({ failures: 2, runs: 2 })], none)).toHaveLength(1);
   });
+  it("any: a pull request's cluster is claimed per pull request, so a second pull request failing the same test is analysed too", () => {
+    const pull = (number: number) => [{ number, actor: "a", headSha: null, headBranch: null, headRepository: null, runId: 1 }];
+    const claimed = { history: new Map(), claims: new Map([[`${FP}-p10`, "2026-12-28"]]) };
+    expect(candidatesOf(wide, [cluster({ owner: "author" })], claimed, () => pull(10))).toHaveLength(0);
+    expect(candidatesOf(wide, [cluster({ owner: "author" })], claimed, () => pull(12))).toMatchObject([{ claimKey: `${FP}-p12` }]);
+    // The repository's cluster stays keyed on its fingerprint.
+    expect(candidatesOf(wide, [cluster()], { history: new Map(), claims: new Map([[FP, "2026-12-28"]]) }, () => pull(10))).toHaveLength(0);
+  });
   it("any: the repository's first, then the most recent, then the most failures, so the caps fall on the newest repository failure", () => {
     const list = candidatesOf(wide, [
       cluster({ fingerprint: "a".repeat(12), owner: "author", lastSeen: "2026-12-28T14:00:00Z" }),
@@ -68,9 +77,18 @@ describe("eligibility under both scopes", () => {
   });
 });
 
+describe("claims of a pull request's cluster", () => {
+  it("reads a claim keyed on the fingerprint and the pull request back from the ledger", () => {
+    const out = `ledger ${"b".repeat(40)}\nclaim 2026-12-28 ${FP}-p731\nclaim 2026-12-28 ${FP}\nend\n`;
+    const l = readLedger([commandEvidence("e1", "ledger-read", { exitCode: 0, stdout: out })]);
+    expect(l.ok && [...l.value.claims.keys()].sort()).toEqual([FP, `${FP}-p731`].sort());
+  });
+});
+
 describe("the pull request's verdict", () => {
   const given = { texts: new Map([[FP, "expected 3 series, got 4"]]), fingerprints: new Set([FP]), author: true, pullFiles: new Set(["series/merge.go"]) };
-  const judged = (over: Record<string, unknown>, g: Partial<typeof given> = {}) => judge(parseRootCause(answer(over)) as RootCause, { ...given, ...g }, FP, new Map());
+  const cites = new Map([["series/merge.go:3", { state: "ok" as const, text: "\treturn len(a) + len(b) + 1" }]]);
+  const judged = (over: Record<string, unknown>, g: Partial<typeof given> = {}) => judge(parseRootCause(answer(over)) as RootCause, { ...given, ...g }, FP, cites);
   it("is part of the contract: the schema requires it and the parser reads it", () => {
     expect(JSON.parse(ROOT_CAUSE_SCHEMA).required).toContain("introducedByPull");
     expect((parseRootCause(answer()) as RootCause).introducedByPull.verdict).toBe("yes");
@@ -84,12 +102,15 @@ describe("the pull request's verdict", () => {
     expect(judged({})).toMatchObject({ introducedByPull: "yes", pullProblems: [] });
   });
   it("holds a yes without a changed file, or naming one the pull request did not change, as unverified", () => {
-    expect(judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[1]] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("cites no file the pull request changed")]) });
+    expect(judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[2]] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("cites no file the pull request changed")]) });
     expect(judged({ introducedByPull: { ...pullAnswer, citations: [{ ...pullAnswer.citations[0]!, path: "other.go" }] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("not a file the pull request changed")]) });
     expect(judged({}, { pullFiles: new Set() })).toMatchObject({ introducedByPull: "unverified" });
   });
   it("holds a yes that cites a changed file but ties it to the failure by nothing, and a no that cites only a file", () => {
-    expect(judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[0]] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("ties the changed file")]) });
+    expect(judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[0], pullAnswer.citations[2]] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("ties no changed file")]) });
+    // An excerpt that names a changed file ties it too.
+    expect(judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[0], pullAnswer.citations[2]] } }, { texts: new Map([[FP, "expected 3 series, got 4 at series/merge.go:3"]]) })).toMatchObject({ introducedByPull: "yes" });
+    expect(judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[0]] } })).toMatchObject({ introducedByPull: "unverified" });
     expect(judged({ introducedByPull: { verdict: "no", statement: "x", citations: [pullAnswer.citations[0]] } })).toMatchObject({ introducedByPull: "unverified" });
   });
   it("holds no when the evidence holds, and not when its quote is not in the excerpt or it cites nothing", () => {
@@ -113,7 +134,9 @@ describe("the pull request's verdict", () => {
 describe("a pull request's single failure through Analyze", () => {
   it("is claimed, given the pull request's changed files and the maintainer's question, answered, and ends analyzed: no covered check, no fix", () => {
     const r = run(PR_SINGLE_WORLD, { config: any({}, { fix: { enabled: true, checks: [{ id: "unit", argv: ["true"] }] } }) });
-    expect(r.calls.slice(-3)).toEqual([`claim-${FP}`, LIST_PULL_FILES.id, CODING_AGENT.id]);
+    expect(r.calls.slice(-4)).toEqual([`claim-${FP}`, LIST_PULL_FILES.id, CODING_AGENT.id, `cite-${FP}`]);
+    const claim = r.jobs.find((j) => (j.input as { commands?: Array<{ id: string; argv: string[] }> }).commands?.[0]?.id === `claim-${FP}`)!;
+    expect((claim.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv).toContain(`${FP}-p731`);
     expect(r.reads[LIST_PULL_FILES.id]).toHaveLength(1);
     expect(r.reads[LIST_PULLS.id]).toBeUndefined();
     const job = r.jobs.find((j) => j.kind === "agent")!;
@@ -177,7 +200,7 @@ describe("a pull request's single failure through Analyze", () => {
     const r = run(SINGLE_BOTH_WORLD, { config: any({ maxPerRun: 2 }), executors: served([LIST_PULL_FILES.id]) });
     expect(r.calls.filter((c) => c === CODING_AGENT.id)).toHaveLength(1);
     expect(stopOf(r).outcome).toBe("analyzed");
-    expect(stopOf(r).blocker).toContain("Analysis skipped for the rest");
+    expect(stopOf(r).blocker).toContain(`not analysed (the runner does not serve ${LIST_PULL_FILES.id}`);
     expect(r.calls.filter((c) => c.startsWith("claim-"))).toHaveLength(1);
   });
 

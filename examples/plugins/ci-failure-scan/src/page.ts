@@ -94,7 +94,7 @@ export function planPage(profile: Profile, w: Window, summary: Summary, earlier:
   const bytes = Buffer.byteLength(html, "utf8");
   if (bytes > MAX_PAGE_BYTES) return { state: "skip", reason: `the page is ${bytes} bytes, more than ${MAX_PAGE_BYTES}` };
   const section = analyses === undefined ? "" : renderAnalyses(summary, analyses);
-  const analysisHtml = section === "" ? undefined : scrubText(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>CI failure analysis ${esc(profile.project)} ${esc(w.name)}</title></head><body>\n<h1>CI failure analysis of ${esc(profile.project)}, ${esc(w.name)}</h1>\n${section}\n</body></html>`);
+  const analysisHtml = section === "" || section.length > MAX_PAGE_BYTES / 2 ? undefined : scrubText(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>CI failure analysis ${esc(profile.project)} ${esc(w.name)}</title></head><body>\n<h1>CI failure analysis of ${esc(profile.project)}, ${esc(w.name)}</h1>\n${section}\n</body></html>`);
   const [owner, repo] = profile.report.repo.split("/") as [string, string];
   const path = pagePath(profile, w);
   return {

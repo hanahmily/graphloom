@@ -13,7 +13,7 @@
  * validator judges the same way.
  */
 import { evidenceOriginOf, executorFailureOf, type EvidenceRecord } from "@graphloom/sdk";
-import { ANALYZE_STAGE, CODING_AGENT, LIST_PULL_FILES, ROOT_CAUSE_CONTRACT, citeCommandId, claimCommandId } from "./constants.js";
+import { ANALYZE_STAGE, CODING_AGENT, LIST_PULL_FILES, ROOT_CAUSE_CONTRACT, citeCommandId, claimCommandId, pullSkipCommandId } from "./constants.js";
 import { groupFailures, type Cluster } from "./cluster.js";
 import { commandRuns, githubReads, isObject } from "./evidence.js";
 import type { Excerpt } from "./extract.js";
@@ -148,7 +148,15 @@ export interface Candidate {
   runs: number;
   /** The pull requests the cluster's failed jobs ran on (at most three, newest first); empty for a cluster with no pull request run. */
   pulls?: PullRef[];
+  /** What the claim and the cooldown are keyed on: the fingerprint, and for a pull request's cluster also its newest pull request, so a second pull request failing the same test is analysed too. */
+  claimKey?: string;
 }
+
+/** The ledger key of a candidate's claim: `<fingerprint>` or, for a pull request's cluster, `<fingerprint>-p<number>`. */
+export const claimKeyOf = (cluster: Cluster, pulls: readonly PullRef[] = []): string => {
+  const number = cluster.owner === "author" ? pulls[0]?.number : undefined;
+  return number !== undefined && number !== null ? `${cluster.fingerprint}-p${number}` : cluster.fingerprint;
+};
 
 const classOk = (profile: Profile, c: Cluster): boolean => c.class === "consistent" || (c.class === "flaky" && profile.analyze.flaky);
 /** `any` scope: also the class `unknown`, which is what one failed job is. */
@@ -159,19 +167,22 @@ const classOkAny = (profile: Profile, c: Cluster): boolean => classOk(profile, c
  * not infra, with at least `minFailures` failed jobs in `minRuns` runs counting the history within the horizon, and not claimed
  * within the cooldown; most failures first, then fingerprint. Scope `any`: the same thresholds, but a cluster of class unknown (a
  * single failure) and a pull request author's cluster qualify too; the repository's first, then the most recent, then the most
- * failures, so the per-run and per-day caps fall on the newest repository failure. Infra never qualifies.
+ * failures, so the per-run and per-day caps fall on the newest repository failure. Infra never qualifies. A pull request's cluster is
+ * claimed per pull request (`claimKeyOf`): a second pull request failing the same test is analysed too, within the day cap.
  */
-export function candidatesOf(profile: Profile, clusters: readonly Cluster[], ledger: Pick<LedgerState, "history" | "claims">): Candidate[] {
+export function candidatesOf(profile: Profile, clusters: readonly Cluster[], ledger: Pick<LedgerState, "history" | "claims">, pullsOf: (c: Cluster) => PullRef[] = () => []): Candidate[] {
   const any = profile.analyze.scope === "any";
   const out: Candidate[] = [];
   for (const cluster of clusters) {
-    if (cluster.class === "infra" || ledger.claims.has(cluster.fingerprint)) continue;
+    const pulls = any ? pullsOf(cluster) : [];
+    const claimKey = claimKeyOf(cluster, pulls);
+    if (cluster.class === "infra" || ledger.claims.has(claimKey)) continue;
     if (any ? !classOkAny(profile, cluster) : cluster.owner !== "repo" || !classOk(profile, cluster)) continue;
     const prior = recurrenceOf(ledger.history, cluster.fingerprint);
     const failures = cluster.failures + (prior?.priorFailures ?? 0);
     // A run whose attempts failed in two windows is in both counts and the ids are not kept: the lower bound is the safe one.
     const runs = Math.max(cluster.runs, prior?.priorRuns ?? 0);
-    if (failures >= profile.analyze.minFailures && runs >= profile.analyze.minRuns) out.push({ cluster, failures, runs });
+    if (failures >= profile.analyze.minFailures && runs >= profile.analyze.minRuns) out.push({ cluster, failures, runs, ...(any ? { pulls, claimKey } : {}) });
   }
   if (!any) return out.sort((a, b) => b.failures - a.failures || a.cluster.fingerprint.localeCompare(b.cluster.fingerprint));
   const rank = (c: Cluster): number => (c.owner === "repo" ? 0 : 1);
@@ -383,9 +394,16 @@ function citationProblem(c: Citation, given: Given4Judge, cites: ReadonlyMap<str
   return squash(got.text).includes(squash(c.quote)) ? undefined : `${repoSpec(c)} does not say "${clipText(squash(c.quote), 60)}"`;
 }
 
+/** Whether the text names one of the files (its path or, for a file with a distinctive name, its base name). */
+function namesChangedFile(text: string, files: ReadonlySet<string> | undefined): boolean {
+  if (files === undefined) return false;
+  const squashed = squash(text);
+  return [...files].some((f) => squashed.includes(f) || (f.split("/").at(-1)!.length >= 6 && squashed.includes(f.split("/").at(-1)!)));
+}
+
 /**
  * The answer to the maintainer's question for a pull request's cluster. `yes` and `no` need a statement and citations that hold,
- * and `yes` a changed file of the pull request among them; `unknown` needs nothing. A cluster that is not a pull request's has
+ * and `yes` a changed file of the pull request among them and a tie of it to the failure; `unknown` needs nothing. A cluster that is not a pull request's has
  * the answer `not-applicable` whatever the agent wrote.
  */
 function judgePull(r: RootCause, given: Given4Judge, cites: ReadonlyMap<string, CiteResult>): { answer: Judgement["introducedByPull"]; problems: string[] } {
@@ -397,7 +415,8 @@ function judgePull(r: RootCause, given: Given4Judge, cites: ReadonlyMap<string, 
   if (p.statement === "") problems.push("introducedByPull states no reason");
   if (p.citations.length === 0) problems.push("introducedByPull has no citation");
   if (p.verdict === "yes" && !p.citations.some((c) => c.source === "pull")) problems.push("introducedByPull is yes but cites no file the pull request changed");
-  if (p.verdict === "yes" && !p.citations.some((c) => c.source !== "pull")) problems.push("introducedByPull is yes but ties the changed file to the failure by no excerpt or repository line");
+  // A yes ties a changed file to the failure: a repository line (it holds) in a file the pull request changed, or an excerpt that names a changed file.
+  if (p.verdict === "yes" && !p.citations.some((c) => (c.source === "repo" && given.pullFiles?.has(c.path) === true) || (c.source === "excerpt" && namesChangedFile(given.texts.get(c.fingerprint) ?? "", given.pullFiles)))) problems.push("introducedByPull is yes but ties no changed file to the failure (no repository line of a changed file, no excerpt that names one)");
   if (p.verdict === "no" && !p.citations.some((c) => c.source !== "pull")) problems.push("introducedByPull is no but cites no excerpt or repository line");
   for (const c of p.citations) {
     const problem = citationProblem(c, given, cites);
@@ -511,6 +530,11 @@ export function candidateStates(
   for (const candidate of candidates) {
     if (analysed >= profile.analyze.maxPerRun) break;
     const fp = candidate.cluster.fingerprint;
+    const skip = candidate.cluster.owner === "author" ? commandRuns(evidence, pullSkipCommandId(fp)).at(-1) : undefined;
+    if (skip !== undefined && skip.ok) {
+      out.push({ kind: "done", candidate, analysis: { fingerprint: fp, status: "refused", reason: `the runner does not serve ${LIST_PULL_FILES.id}, which gives the agent the files the pull request changed` } });
+      continue;
+    }
     const claim = commandRuns(evidence, claimCommandId(fp)).at(-1);
     if (claim === undefined || (!claim.ok && stale(claim.record))) {
       out.push({ kind: "claim", candidate });
@@ -609,7 +633,8 @@ export interface AnalysisView {
 /** The candidates of a scan the profile asks to analyse, and where each stands in the evidence. */
 export function analysisOf(c: Clustered, evidence: readonly EvidenceRecord[], stale: (record: EvidenceRecord) => boolean): AnalysisView {
   const groups = c.profile.analyze.enabled && c.profile.analyze.scope === "any" ? groupFailures(c.scan, c.excerpts) : undefined;
-  const candidates = (c.profile.analyze.enabled ? candidatesOf(c.profile, c.clusters, c.ledger).slice(0, MAX_CANDIDATES_TRIED) : []).map((x) => (x.cluster.owner === "author" && groups !== undefined ? { ...x, pulls: pullRefsOf(groups.get(x.cluster.fingerprint)?.failures ?? []) } : x));
+  const pullsOf = (cluster: Cluster): PullRef[] => (groups !== undefined && cluster.owner === "author" ? pullRefsOf(groups.get(cluster.fingerprint)?.failures ?? []) : []);
+  const candidates = c.profile.analyze.enabled ? candidatesOf(c.profile, c.clusters, c.ledger, pullsOf).slice(0, MAX_CANDIDATES_TRIED) : [];
   return { candidates, states: candidateStates(c.profile, candidates, c.clusters, c.excerpts, c.ledger, c.window, evidence, stale) };
 }
 

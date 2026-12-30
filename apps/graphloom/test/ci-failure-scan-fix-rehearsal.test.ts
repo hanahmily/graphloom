@@ -79,7 +79,7 @@ describe("ci-failure-scan: the fix path through the real controller", () => {
     const bundle = exampleBundle("ci-failure-scan");
     const plugin = (await import(pathToFileURL(path.join(bundle, "dist", "rehearsal.js")).href)) as Plugin;
     const config = plugin.anyRehearsalConfig();
-    const workspace = await createTaskWorkspace(scope, { graph: "ci-failure-scan", repoName: "app", files: { "README.md": "app\n" }, config: { name: "profile.json", value: config }, request: plugin.REHEARSAL_REQUEST });
+    const workspace = await createTaskWorkspace(scope, { graph: "ci-failure-scan", repoName: "app", files: { "series/merge.go": plugin.FIX_REHEARSAL_HEAD_FILES["series/merge.go"]! }, config: { name: "profile.json", value: config }, request: plugin.REHEARSAL_REQUEST });
     const agents = await writeFakeCodingAgents(workspace.dir);
     const runnerConfig = path.join(workspace.dir, "runner.json");
     await writeFile(runnerConfig, JSON.stringify(fakeRunnerConfig(agents)));

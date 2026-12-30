@@ -130,11 +130,11 @@ export function ledgerReadCommand(w: Window, marginHours = GAP_HOURS, retainDays
 
 const dayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
-/** The claim of the cluster `fp` by a scan of window `w` (see `CLAIM`): the cap is `maxPerDay` claims of the window's UTC day. */
-export function claimCommand(w: Window, fp: string, maxPerDay: number, cooldownDays: number, retainDays: number, tree: "claims" | "fixes" = "claims"): EnvironmentCommand {
+/** The claim of the cluster `fp` by a scan of window `w` (see `CLAIM`): the cap is `maxPerDay` claims of the window's UTC day. `key` is the ledger entry when it is not the fingerprint (a pull request's cluster is claimed per pull request). */
+export function claimCommand(w: Window, fp: string, maxPerDay: number, cooldownDays: number, retainDays: number, tree: "claims" | "fixes" = "claims", key: string = fp): EnvironmentCommand {
   const day = w.name.slice(0, 10);
   const id = tree === "claims" ? claimCommandId(fp) : fixClaimCommandId(fp);
-  return { id, argv: ["sh", "-c", CLAIM, id, LEDGER_REF, day, fp, String(maxPerDay), dayOf(w.startMs - cooldownDays * DAY_MS), dayOf(w.startMs - Math.max(retainDays, cooldownDays) * DAY_MS), tree], timeoutMs: 60_000 };
+  return { id, argv: ["sh", "-c", CLAIM, id, LEDGER_REF, day, key, String(maxPerDay), dayOf(w.startMs - cooldownDays * DAY_MS), dayOf(w.startMs - Math.max(retainDays, cooldownDays) * DAY_MS), tree], timeoutMs: 60_000 };
 }
 
 export function ledgerWriteCommand(w: Window, entries: readonly string[], hist: readonly string[], headline: string, retainDays: number): EnvironmentCommand {
@@ -227,7 +227,7 @@ export function readLedger(evidence: readonly EvidenceRecord[]): Ledger {
       history.set(hist[1]!, { failures: Number(hist[2]), runs: Number(hist[3]), windows: Number(hist[4]), first: hist[5]! });
       continue;
     }
-    const claim = /^claim (\d{4}-\d{2}-\d{2}) ([0-9a-f]{12})$/.exec(line);
+    const claim = /^claim (\d{4}-\d{2}-\d{2}) ([0-9a-f]{12}(?:-p[0-9]{1,9})?)$/.exec(line);
     if (claim !== null) {
       if ((claims.get(claim[2]!) ?? "") < claim[1]!) claims.set(claim[2]!, claim[1]!);
       continue;
