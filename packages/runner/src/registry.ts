@@ -876,6 +876,7 @@ export function createChildExecutorRunner(
             child.kill("SIGTERM");
           }
         };
+        const gone = () => child.exitCode !== null || child.signalCode !== null;
         /** `executing`: the executor may still be running, so it gets the stop grace to clean up. */
         const finish = (result: JobResult, executing = true) => {
           if (settled) return;
@@ -889,7 +890,6 @@ export function createChildExecutorRunner(
           const settle = () => {
             void containment.end().then(() => resolve(redactCredentials(result, options.credentials)));
           };
-          const gone = () => child.exitCode !== null || child.signalCode !== null;
           if (!executing || gone()) {
             child.kill("SIGKILL");
             // Killing the sandbox kills its whole pid namespace; settle only once it has gone.
@@ -951,6 +951,8 @@ export function createChildExecutorRunner(
             finish(failed(`executor sent ${msg.kind} without a positive integer seq`));
             return;
           }
+          // Of a worker that has exited only what it reports still counts: a request it left must not start work nobody waits for.
+          if ((msg.kind === "tool_call" || msg.kind === "model_call") && gone()) return;
           if (msg.kind === "tool_call") {
             const seq = msg.seq;
             const answer = (result: ToolCallResult) =>

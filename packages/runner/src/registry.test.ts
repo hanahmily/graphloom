@@ -242,6 +242,23 @@ process.stdin.once("data", () => {
     expect(await describeExecutorModule({ entryModule: fixture, workerModule: described })).toMatchObject([{ id: "acme.hello/write-greeting" }]);
   });
 
+  it.each([
+    { kind: "tool_call", seq: 1, toolCallId: "t1", tool: "edit", input: {} },
+    { kind: "model_call", seq: 1 },
+  ])("starts no work for a $kind read after the worker's exit", async (request) => {
+    const started: string[] = [];
+    const children = {
+      callTool: async () => { started.push("tool"); return { status: "ok" as const, summary: "done" }; },
+      reserveModelCall: async () => { started.push("model"); return true; },
+    };
+    const result = await lateRunner(await lateWorker(request, 200)).runJob(
+      { ...lateJob, tools: [{ name: "edit", effect: "write" as const, executor: { id: "acme.edit/apply", version: "1" } }] },
+      { runId: "r", operationId: "op", generation: 1, worktreePath: "/tmp", artifactDir: "/tmp", children },
+    );
+    expect(result).toMatchObject({ status: "failed", summary: expect.stringContaining("executor child exited (code=0)") });
+    expect(started).toEqual([]);
+  });
+
   it("does not wait for an output that a process the worker left behind holds open", async () => {
     const never = await lateWorker({ kind: "ok", output: { status: "ok", summary: "too late" } }, 8_000);
     const started = Date.now();
