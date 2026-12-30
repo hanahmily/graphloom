@@ -3064,7 +3064,9 @@ no node, edge, requirement or agent call.
 **Who writes it.** The implementer, in one more optional field of the decision record it
 returns anyway, `releaseNote`: it knows the change as it stands, and restates the record
 every round. The assignment asks for the effect a user notices, not the code change, and
-only when the profile has the setting.
+only when the profile has the setting. The field is text (or a list of texts), but its
+schema leaves the type open: a harness fails the whole job on a field of the wrong type,
+and a bad note must not do that.
 
 **What makes it a note.** Code decides, with no model (`release-note.ts`): one to 5
 lines of at most 300 characters each; no heading, code fence, rule, checklist item,

@@ -5609,7 +5609,7 @@ describe("two-step acceptance of the delivery (0.40.0)", () => {
     });
 
     it("never stops a finished fix for a missing or unusable note: the section is left out and the result says why", () => {
-      for (const [record, why] of [[PLAN, "gives no release note"], [{ ...PLAN, releaseNote: "Fix it.\n## Tests" }, "more than plain lines"], [{ ...PLAN, releaseNote: 7 as unknown as string }, "gives no release note"]] as const) {
+      for (const [record, why] of [[PLAN, "gives no release note"], [{ ...PLAN, releaseNote: "Fix it.\n## Tests" }, "more than plain lines"], [{ ...PLAN, releaseNote: 7 }, "is not text"]] as const) {
         const { decision, decisions, jobs } = simulate({ profile: NOTED, implement: [record] });
         expect(stopOf(decision)).toMatchObject({ reason: "complete", outcome: "delivered" });
         expect(stopOf(decision).blocker).toContain('the pull request body has no "Release note" section, so release tooling may use the pull request\'s title instead: ');

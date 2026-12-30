@@ -92,10 +92,12 @@ const isNone = (line: string): boolean => ["none", "n/a"].includes(line.replace(
  */
 export function parseReleaseNote(value: unknown): ReleaseNote {
   const missing = { problem: "the implementer's record gives no release note" };
-  if (typeof value !== "string") return missing;
+  // Notes given as a list of texts are what a "- " list would say.
+  const given: unknown = Array.isArray(value) && value.every((item) => typeof item === "string") ? value.join("\n\n") : value;
+  if (typeof given !== "string") return given === undefined || given === null ? missing : { problem: "the release note in the implementer's record is not text" };
   const lines: string[] = [];
   let joining = false;
-  for (const raw of value.split(/\r?\n/)) {
+  for (const raw of given.split(/\r?\n/)) {
     if (raw.trim() === "") {
       joining = false;
       continue;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { validateResultShape } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import {
   createGraph,
@@ -42,7 +43,7 @@ const RECORD: DecisionRecord = {
 };
 const ARGS = { issue: 7, issueTitle: "Scheduler status", base: "abcdef1234567890", review: "Reviewed.", dismissed: ["F1: refuted"] };
 const bodyOf = (profile = NOTED, record: DecisionRecord = RECORD) => pullRequestDescription(profile, { ...ARGS, record });
-const noteOf = (releaseNote: unknown, profile = NOTED, issueTitle = ARGS.issueTitle) => releaseNoteOf(profile, { issue: 7, issueTitle, record: { ...RECORD, releaseNote } as DecisionRecord });
+const noteOf = (releaseNote: unknown, profile = NOTED, issueTitle = ARGS.issueTitle) => releaseNoteOf(profile, { issue: 7, issueTitle, record: { ...RECORD, releaseNote } });
 
 describe("the release note section (pullRequest.releaseNote, 0.44.0)", () => {
   it("leaves the body, byte for byte, what 0.43.3 wrote for a profile without the setting, whatever the record says", () => {
@@ -94,20 +95,28 @@ describe("the release note section (pullRequest.releaseNote, 0.44.0)", () => {
     expect(prompt).toContain("Give exactly NONE when they notice nothing");
     expect(prompt).not.toContain("no issue number or tracker");
     expect(implementInstruction(PRIVATE, { issue: 7, plan: RECORD })).toContain("no issue number or tracker");
-    expect(JSON.parse(DECISION_RECORD_SCHEMA)).toMatchObject({ properties: { releaseNote: { type: "string" } } });
-    expect((JSON.parse(DECISION_RECORD_SCHEMA) as { required: string[] }).required).not.toContain("releaseNote");
+  });
+
+  it("never fails the record's contract, whatever its type: the harness would stop the implementer's job for it", () => {
+    const schema = JSON.parse(DECISION_RECORD_SCHEMA) as Record<string, unknown>;
+    expect(schema).toHaveProperty("properties.releaseNote");
+    const { releaseNote: _none, ...without } = RECORD;
+    for (const record of [without, ...[NOTE, null, 7, ["One."], { text: "x" }].map((releaseNote) => ({ ...RECORD, releaseNote }))]) expect(validateResultShape(record, schema), JSON.stringify(record)).toEqual([]);
   });
 
   it("reads the implementer's text as Markdown lines: list markers and blank lines start one, wrapped text does not", () => {
     expect(parseReleaseNote("Fix a\nbug.")).toEqual({ lines: ["Fix a bug."] });
     expect(parseReleaseNote("- One\r\n  more.\n* Two.\n\n1. Three.\n\n•  Four.")).toEqual({ lines: ["One more.", "Two.", "Three.", "Four."] });
-    for (const none of ["NONE", "none.", "- `NONE`", " N/A \n"]) expect(parseReleaseNote(none), none).toEqual({ lines: [] });
+    expect(parseReleaseNote(["One.", "- Two."])).toEqual({ lines: ["One.", "Two."] });
+    for (const none of [["NONE"], "NONE", "none.", "- `NONE`", " N/A \n"]) expect(parseReleaseNote(none), String(none)).toEqual({ lines: [] });
   });
 
   it("refuses a note a release script would misread, and then leaves the section out rather than fail", () => {
     const refused: Array<[string, unknown, RegExp]> = [
       ["missing", undefined, /gives no release note/],
-      ["not text", ["x"], /gives no release note/],
+      ["null", null, /gives no release note/],
+      ["not text", { text: "x" }, /is not text/],
+      ["a list that is not all text", ["x", 7], /is not text/],
       ["empty", " \n ", /gives no release note/],
       ["a heading that ends the section", "Fix a bug.\n## Tests\nMore.", /more than plain lines: "## Tests"/],
       ["a heading that fakes it", "### Release note\nFix a bug.", /more than plain lines/],
@@ -129,7 +138,7 @@ describe("the release note section (pullRequest.releaseNote, 0.44.0)", () => {
     ];
     for (const [name, value, why] of refused) {
       expect(noteOf(value), name).toEqual({ problem: expect.stringMatching(why) });
-      expect(bodyOf(NOTED, { ...RECORD, releaseNote: value as string }), name).toBe(bodyOf(PLAIN));
+      expect(bodyOf(NOTED, { ...RECORD, releaseNote: value }), name).toBe(bodyOf(PLAIN));
     }
     // Markup quoted as code is text.
     for (const kept of ["Accept `<!--` in values.", "`map<string, int>` tags work.", "Queries with a < b no longer fail."]) expect(noteOf(kept), kept).toEqual({ lines: [kept] });
