@@ -218,6 +218,54 @@ describe("createChildExecutorRunner", () => {
     },
   );
 
+  // Node may report a worker's exit before it has read what the worker wrote last. Here the reply always comes after the exit: the
+  // worker leaves it to a process that shares its output.
+  const lateWorker = async (reply: unknown, afterMs: number): Promise<string> => {
+    const file = path.join(await mkdtemp(path.join(os.tmpdir(), "gl-late-reply-")), "worker.mjs");
+    const late = `setTimeout(() => process.stdout.write(${JSON.stringify(`${JSON.stringify(reply)}\n`)}), ${afterMs})`;
+    await writeFile(file, `import { spawn } from "node:child_process";
+process.stdin.once("data", () => {
+  spawn(process.execPath, ["-e", ${JSON.stringify(late)}], { stdio: ["ignore", "inherit", "ignore"], detached: true }).once("spawn", () => process.exit(0));
+});`);
+    return file;
+  };
+  const lateRunner = (workerModule: string) =>
+    createChildExecutorRunner({ entryModule: fixture, executorIds: ["acme.hello/write-greeting"], fallback: createScriptedRunner({ jobs: [] }), workerModule });
+  const lateJob = { stageId: "write", kind: "agent" as const, purpose: "work" as const, instruction: "x", executor: { id: "acme.hello/write-greeting" }, input: {} };
+
+  it("keeps a reply that is read only after the worker's exit was reported", async () => {
+    const ok = await lateWorker({ kind: "ok", output: { status: "ok", summary: "written last" } }, 200);
+    expect(await lateRunner(ok).runJob(lateJob, { runId: "r", operationId: "op", generation: 1, worktreePath: "/tmp", artifactDir: "/tmp" })).toMatchObject({ status: "ok", summary: "written last" });
+    const checked = await lateWorker({ kind: "checked", refusal: "no such input" }, 200);
+    expect(await lateRunner(checked).checkJob!(lateJob)).toBe("no such input");
+    const described = await lateWorker({ kind: "described", executors: [{ id: "acme.hello/write-greeting", effect: "write" }] }, 200);
+    expect(await describeExecutorModule({ entryModule: fixture, workerModule: described })).toMatchObject([{ id: "acme.hello/write-greeting" }]);
+  });
+
+  it.each([
+    { kind: "tool_call", seq: 1, toolCallId: "t1", tool: "edit", input: {} },
+    { kind: "model_call", seq: 1 },
+  ])("starts no work for a $kind read after the worker's exit", async (request) => {
+    const started: string[] = [];
+    const children = {
+      callTool: async () => { started.push("tool"); return { status: "ok" as const, summary: "done" }; },
+      reserveModelCall: async () => { started.push("model"); return true; },
+    };
+    const result = await lateRunner(await lateWorker(request, 200)).runJob(
+      { ...lateJob, tools: [{ name: "edit", effect: "write" as const, executor: { id: "acme.edit/apply", version: "1" } }] },
+      { runId: "r", operationId: "op", generation: 1, worktreePath: "/tmp", artifactDir: "/tmp", children },
+    );
+    expect(result).toMatchObject({ status: "failed", summary: expect.stringContaining("executor child exited (code=0)") });
+    expect(started).toEqual([]);
+  });
+
+  it("does not wait for an output that a process the worker left behind holds open", async () => {
+    const never = await lateWorker({ kind: "ok", output: { status: "ok", summary: "too late" } }, 8_000);
+    const started = Date.now();
+    expect(await lateRunner(never).runJob(lateJob, { runId: "r", operationId: "op", generation: 1, worktreePath: "/tmp", artifactDir: "/tmp" })).toMatchObject({ status: "failed", summary: expect.stringContaining("executor child exited (code=0)") });
+    expect(Date.now() - started).toBeLessThan(6_000);
+  }, 15_000);
+
   it("runs a custom executor in a child process", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gl-child-"));
     const workerModule = path.join(
