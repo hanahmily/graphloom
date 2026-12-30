@@ -157,6 +157,17 @@ describe("a removal for failed checks", () => {
     }
   });
 
+  it("a failed job of a run still going counts beside four failed runs; with more going than are read nothing is decided", () => {
+    const four = [1, 2, 3, 4].map((n) => run(n));
+    const jobs = { ...Object.fromEntries([1, 2, 3, 4].map((n) => [n, [failedJob(7000 + n)]])), 5: [failedJob(7005, "unit", "Test")] };
+    const logs = { ...Object.fromEntries([1, 2, 3, 4].map((n) => [7000 + n, NPM_LOG])), 7005: ASSERT_LOG };
+    const going = (id: number) => run(id, { status: "in_progress", conclusion: null });
+    expect(drive(new World({ files: RELATED.files!, runs: [...four, going(5)], jobs, logs })).step).toMatchObject({ kind: "done", outcome: "queue-returned", reason: expect.stringContaining("TestQueuePush") });
+    const w = new World({ runs: [run(1), ...Array.from({ length: 8 }, (_, i) => going(10 + i))], jobs: { 1: [failedJob(7001)] } });
+    expect(drive(w).step).toMatchObject({ kind: "done", outcome: "merge-waiting", reason: expect.stringContaining("more than are read") });
+    expect(w.writes).toEqual([]);
+  });
+
   it("text from a log or a job's name cannot mention a person or add markup", () => {
     const w = new World({ jobs: { 501: [failedJob(7001, "a`b @everyone\n# x")] }, logs: { 7001: "error: @maintainer `rm`" } });
     drive(w);
@@ -220,6 +231,43 @@ describe("an interrupted return", () => {
       const w = new World({ ...RELATED, fail: { [name]: "GitHub returned 502" } });
       const { step, evidence } = drive(w);
       expect(step).toMatchObject({ kind: "failed" });
+      const before = [...evidence];
+      const again = drive(w, { evidence, stale: (r) => before.includes(r) });
+      expect(again.step).toMatchObject({ kind: "done", outcome: "queue-returned" });
+      expect(w.comments).toHaveLength(1);
+      expect(removalTriaging(evidence, pull, live)).toEqual(again.step);
+    }
+  });
+
+  it("resumed after a failed write, everything is read again: a head that moved meanwhile gets no comment, one already commented no second", () => {
+    for (const change of [(w: World) => { w.head = "b".repeat(40); }, (w: World) => { w.pull = { state: "closed" }; }, (w: World) => { w.history = { queueEntry: { state: "queued", position: 1, atHead: true } }; }]) {
+      const w = new World({ ...RELATED, fail: { "create-issue-comment": "GitHub returned 502" } });
+      const { evidence } = drive(w);
+      const before = [...evidence];
+      change(w);
+      const again = drive(w, { evidence, stale: (r) => before.includes(r) });
+      expect(again.step).toMatchObject({ kind: "done", outcome: expect.stringMatching(/superseded|queued/) });
+      expect(w.comments).toEqual([]);
+      expect(removalTriaging(evidence, pull, live)).toEqual(again.step);
+    }
+    // The comment went through although GitHub answered with an error: its marker is found.
+    const w = new World({ ...RELATED, fail: { "create-issue-comment": "GitHub returned 502" } });
+    w.onCall = (name, nth) => { if (name === "create-issue-comment" && nth === 1) w.comments.push(String(w.calls.at(-1)!.input.body)); };
+    const { evidence } = drive(w);
+    const before = [...evidence];
+    expect(drive(w, { evidence, stale: (r) => before.includes(r) }).step).toMatchObject({ kind: "done", outcome: "queue-returned" });
+    expect(w.comments).toHaveLength(1);
+    expect(w.labels).toContain("gl:awaiting-author");
+  });
+
+  it("a head this run commented on is never queued again, though a read that failed before would now say unrelated", () => {
+    // Resumed after the label failed, and after the controller died between the two writes (no failed write at all).
+    for (const died of [false, true]) {
+      const w = new World({ logs: {}, fail: { "transition-stage-label": "GitHub returned 502" } });
+      const { step, evidence } = drive(w);
+      expect(step).toMatchObject({ kind: "failed" });
+      if (died) while (JSON.stringify(evidence.at(-1)).includes("transition-stage-label")) evidence.pop();
+      w.logs = { 7001: NPM_LOG };
       const before = [...evidence];
       const again = drive(w, { evidence, stale: (r) => before.includes(r) });
       expect(again.step).toMatchObject({ kind: "done", outcome: "queue-returned" });

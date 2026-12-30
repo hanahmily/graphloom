@@ -32,7 +32,8 @@ import {
   TRIAGE_STAGE,
 } from "./constants.js";
 import type { NextJob, Stale } from "./contributor.js";
-import { short, type JobResult, type PullSnapshot } from "./evidence.js";
+import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
+import { producer } from "./kit/evidence.js";
 import type { Profile } from "./profile.js";
 import { checksFailed, entryText, queueMode, queueRead, queueReadJob, queueReadOf, removalText, removedText, standing, type Removed } from "./queue.js";
 import { completeOf, failedJobsOf, itemsOf, judgeJobs, LOG_BYTES, logsOf, logText, MAX_TRIAGE_JOBS, MAX_TRIAGE_RUNS, pullFilesOf, resultsOf, runsOf, type FailedJobItem, type RunItem } from "./triage.js";
@@ -50,6 +51,8 @@ const MARKER = /<!-- graphloom-merge-queue: ([0-9a-f]{12}) (?:[0-9a-f]{12}|none)
 /** The stage label the comment was written over. While it is still there the label was never moved; once it is not, somebody moved it since. */
 const FROM = /<!-- graphloom-merge-queue-from: (\S+) -->/;
 const NO_STAGE = "none";
+/** Runs of the queue's commit whose jobs are read: the failed ones, and those still going, which may hold a failed job already. */
+const MAX_QUEUE_RUNS = 8;
 
 export type RemovalOutcome = "queue-returned" | "queue-dry-run" | "queued" | "merge-waiting" | "superseded";
 
@@ -82,8 +85,24 @@ interface Failure {
   runs: RunItem[];
 }
 
+/**
+ * The evidence that counts. After a write that failed and that the operator resumed, everything is read and judged again: the head may have
+ * moved while the run was stopped, and a comment that went through is found by its marker. The pull request is read after a failed write
+ * only then, so a validator, which sees no resume, knows it by that read.
+ */
+function sinceFailedWrite(evidence: readonly EvidenceRecord[], stale: Stale): readonly EvidenceRecord[] {
+  const lastRecord = (operationId: string): number => evidence.reduce((at, r, i) => (producer(r)?.operationId === operationId ? i : at), -1);
+  const reads = jobResults(evidence, GET_PULL.id, TRIAGE_STAGE);
+  const failed = [CREATE_ISSUE_COMMENT.id, TRANSITION_STAGE_LABEL.id].flatMap((id) => jobResults(evidence, id, TRIAGE_STAGE)).filter((w) => w.failure !== undefined && (stale(w.record) || reads.some((r) => r.index > w.index)));
+  return failed.length === 0 ? evidence : evidence.slice(Math.max(...failed.map((w) => lastRecord(w.operationId))) + 1);
+}
+
 /** `granted`: the runner config grants the comment and the label (`github.writeTokenEnv`); asked only once they are due. */
-export function removalTriaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, stale: Stale = never, granted = true): RemovalTriage {
+export function removalTriaging(all: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, resumed: Stale = never, granted = true): RemovalTriage {
+  const evidence = sinceFailedWrite(all, resumed);
+  // A comment that was made settles what it was made on: a read that failed before it is not tried again, or a resume could judge anew and queue a returned head.
+  const commented = resultsOf(evidence, CREATE_ISSUE_COMMENT.id, resumed).at(-1);
+  const stale: Stale = commented !== undefined && commented.failure === undefined ? never : resumed;
   const { owner, repo } = profile;
   const head12 = short(p.headSha);
   const what = `pull request #${p.number}`;
@@ -186,7 +205,7 @@ export function removalTriaging(evidence: readonly EvidenceRecord[], p: PullSnap
 
   // (4) The comment, then the label: a run that ends between them leaves the marker, and the next one writes the label only.
   if (!now.marked) {
-    const comment = resultsOf(evidence, CREATE_ISSUE_COMMENT.id, stale).at(-1);
+    const comment = commented;
     if (comment === undefined) {
       if (!granted) return notEnabled();
       const from = last.stages.length === 0 ? NO_STAGE : last.stages.join(",");
@@ -231,7 +250,7 @@ export function removalTriaging(evidence: readonly EvidenceRecord[], p: PullSnap
     // The queue removes an entry when the first required check fails, and the rest of its run may still be going: its failed jobs count already.
     const going = all.filter((r) => r.status !== "completed");
     const unstarted = all.filter((r) => r.conclusion === "startup_failure");
-    const looked = [...failed, ...going].slice(0, MAX_TRIAGE_RUNS);
+    const looked = [...failed.slice(0, MAX_TRIAGE_RUNS), ...going].slice(0, MAX_QUEUE_RUNS);
     const jobsReads = resultsOf(evidence, LIST_JOBS.id, stale);
     let problem: string | undefined = unstarted.length > 0 ? `workflow ${unstarted[0]!.name} failed to start in the merge queue` : !completeOf(runsReads[0]) ? "the merge queue's workflow runs were not all read" : failed.length > MAX_TRIAGE_RUNS ? `${failed.length} workflow runs failed in the merge queue, more than are judged` : undefined;
     found.runs.push(...unstarted);
@@ -260,6 +279,7 @@ export function removalTriaging(evidence: readonly EvidenceRecord[], p: PullSnap
     if (jobs.length > named.length) problem ??= `${jobs.length} jobs failed in the merge queue, more than are judged`;
     if (!once || problem !== undefined) return back(problem ?? "");
     const settling = (what: string): { step: RemovalTriage } => step(waiting(`${what} while its run in the merge queue is still going; judged again next time`));
+    if (going.some((r) => !looked.includes(r))) return settling(`${going.length} workflows have not finished, more than are read`);
     if (jobs.length === 0) return going.length > 0 ? settling("no job is known to have failed yet") : back("no failed job was found in the merge queue's runs");
     const unread = named.findIndex((j, k) => going.includes(j.run) && logText(logs[k]) === undefined);
     if (unread >= 0) return settling(`the log of ${named[unread]!.name} cannot be read`);

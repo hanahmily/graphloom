@@ -2222,20 +2222,20 @@ incomplete, every event read counts, and a pull request with an incomplete one i
 
 **The queue's run** is found by `beforeCommit` among the `merge_group` workflow runs. GitHub removes an entry when the
 first required check fails, so other jobs may still be going: the failed ones count already. With none known, or a log
-that is not there yet while its run is going, nothing is decided (`merge-waiting`) and a later run judges. The table's
-"cannot be found or read" is taken literally: a token that may not read Actions returns every removed pull request with
-a comment that says so. What is not known whole is ambiguous: more than 4 failed runs or 6 failed jobs, a workflow that
-failed to start, no failed job.
+that is not there yet while its run is going, or more than 8 runs to look into, nothing is decided (`merge-waiting`)
+and a later run judges. The table's "cannot be found or read" is taken literally: a token that may not read Actions
+returns every removed pull request with a comment that says so. What is not known whole is ambiguous: more than 4
+failed runs or 6 failed jobs, a workflow that failed to start, no failed job.
 
 **Queued again.** Triage hands Merge the one removal it judged. Merge reads the pull request, its approval, its checks,
 the history and the count exactly as for the first time (§19.4), the reviews last, and queues only if that removal is
 still the only one at this head.
 
-**Returned to the author**: one comment that names the failed job, the test when the log names one, and the queue's run,
-with the marker `<!-- graphloom-merge-queue: <head12> <beforeCommit12> -->` (`none` when GitHub named no commit); then
-the guarded transition to `gl:awaiting-author`. The pull request, the queue history and the comments are read once more
-right before the first write. The run ends `queue-returned`. Names from GitHub and from a log are in code spans, so they
-mention nobody.
+**Returned to the author**: one comment that names the failed job, the test when the log names one, and the queue's
+run, with the marker `<!-- graphloom-merge-queue: <head12> <beforeCommit12> -->` (`none` when GitHub named no commit);
+then the guarded transition to `gl:awaiting-author`. The pull request, the queue history and the comments are read once
+more right before the first write, and everything is judged again when a write failed and the run is resumed. The run
+ends `queue-returned`. Names from GitHub and from a log are in code spans, so they mention nobody.
 
 The comment comes first, so a run interrupted between the two finds its marker and writes the label only. A second
 hidden line of the comment names the stage label it was written over, and the label is finished only while that is
