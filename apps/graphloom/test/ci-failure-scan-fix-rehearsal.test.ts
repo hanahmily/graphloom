@@ -17,6 +17,7 @@ import { rehearsalEnvironment, rehearseDirect, type ShippedTask } from "./shippe
 interface Plugin {
   REHEARSAL_REQUEST: string;
   fixRehearsalConfig(): unknown;
+  anyRehearsalConfig(): unknown;
   FIX_REHEARSAL_HEAD_FILES: Record<string, string>;
   FIX_FINGERPRINT: string;
 }
@@ -68,6 +69,37 @@ describe("ci-failure-scan: the fix path through the real controller", () => {
       expect(git("diff", "--name-status", "main", branch).split("\n").sort()).toEqual(["A\tseries/merge_test.go", "M\tseries/merge.go"]);
       expect(git("show", `${branch}:series/merge.go`)).not.toContain("+ 1");
       expect(git("remote")).toBe("");
+    } finally {
+      await rm(keptDir, { recursive: true, force: true });
+    }
+  });
+
+  it("pr-introduced: a pull request's single failure is analysed with the changed files and ends analyzed, with no covered check, fix or GitHub write", { timeout: 300_000 }, async () => {
+    scope = createScope();
+    const bundle = exampleBundle("ci-failure-scan");
+    const plugin = (await import(pathToFileURL(path.join(bundle, "dist", "rehearsal.js")).href)) as Plugin;
+    const config = plugin.anyRehearsalConfig();
+    const workspace = await createTaskWorkspace(scope, { graph: "ci-failure-scan", repoName: "app", files: { "README.md": "app\n" }, config: { name: "profile.json", value: config }, request: plugin.REHEARSAL_REQUEST });
+    const agents = await writeFakeCodingAgents(workspace.dir);
+    const runnerConfig = path.join(workspace.dir, "runner.json");
+    await writeFile(runnerConfig, JSON.stringify(fakeRunnerConfig(agents)));
+    const home = path.join(workspace.dir, "home");
+    await mkdir(home, { recursive: true });
+    const env = rehearsalEnvironment(home, [agents.bin], { GRAPHLOOM_RUNNER_CONFIG: runnerConfig });
+    const task: ShippedTask = { graph: "ci-failure-scan", dir: workspace.dir, taskPath: workspace.taskPath, runnerConfig, env, scenarios: ["pr-introduced"] };
+
+    const { summary, report, stderr } = await rehearseDirect(task, "pr-introduced", { commands: "run", keep: true });
+    expect(summary, `${stderr}\n${JSON.stringify(report).slice(0, 3000)}`).toMatchObject({ verdict: "ready", convergence: true, runStatus: "succeeded" });
+
+    const keptDir = path.join(home, (await readdir(home)).find((n) => n.startsWith("graphloom-rehearsal-"))!);
+    try {
+      const stateDir = path.join(keptDir, "state", (await readdir(path.join(keptDir, "state"))).find((n) => n.startsWith("rehearsal-"))!);
+      const state = JSON.parse(await readFile(path.join(stateDir, "state.json"), "utf8")) as { outcome?: { label?: string }; evidence: Array<{ payload?: { command?: { id: string }; producer?: { executorId?: string; stageId?: string } } }> };
+      expect(state.outcome?.label).toBe("analyzed");
+      const ran = state.evidence.flatMap((e) => (e.payload?.producer?.executorId !== undefined ? [`${e.payload.producer.executorId}@${e.payload.producer.stageId}`] : []));
+      expect(ran).toContain("graphloom.github/list-pull-files@analyze");
+      expect(ran.filter((x) => x.startsWith("graphloom.github/") && !/\/(list-|get-)/.test(x))).toEqual([]);
+      expect(state.evidence.some((e) => e.payload?.command?.id.startsWith("fixclaim-"))).toBe(false);
     } finally {
       await rm(keptDir, { recursive: true, force: true });
     }

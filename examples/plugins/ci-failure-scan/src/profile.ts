@@ -47,6 +47,11 @@ export interface Profile {
     enabled: boolean;
     minFailures: number;
     minRuns: number;
+    /**
+     * Which clusters are eligible: `recurring` (the default) the repository's consistent or flaky clusters; `any` also a cluster of
+     * class unknown (a single failure) and a pull request author's cluster (design §3.5, 0.7.0). Infra is never analysed.
+     */
+    scope: "recurring" | "any";
     horizonDays: number;
     maxPerRun: number;
     maxPerDay: number;
@@ -117,7 +122,7 @@ const LATER: Record<string, readonly string[]> = {
   deliver: ["mode", "pushRepo", "baseBranch", "branchPrefix", "allowReady"],
 };
 const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", "report", "analyze", "covered", "fix", ...Object.keys(LATER)];
-const ANALYZE_KEYS = ["enabled", "minFailures", "minRuns", "horizonDays", "maxPerRun", "maxPerDay", "flaky", "cooldownDays", "harness", "model", "effort", "timeoutMs"];
+const ANALYZE_KEYS = ["enabled", "minFailures", "minRuns", "horizonDays", "maxPerRun", "maxPerDay", "flaky", "cooldownDays", "scope", "harness", "model", "effort", "timeoutMs"];
 const FIX_KEYS = ["enabled", "maxPerDay", "maxInFlight", "maxOpenPulls", "cooldownDays", "flakyReproRuns", "checks", "harness", "model", "effort", "timeoutMs"];
 const COVERED_KEYS = ["maxPulls", "maxPullReads", "maxAgentJobs", "maxDiffBytes", "maxCommentBytes", "staleDays", "reproduce"];
 const HARNESSES = ["claude-code", "codex", "pi"];
@@ -180,6 +185,7 @@ export function parseProfile(config: unknown): Profile {
   const analyze = section(graph, where, "analyze", ANALYZE_KEYS);
   need(analyze.enabled === undefined || typeof analyze.enabled === "boolean", `${where}analyze.enabled must be true or false`);
   need(analyze.flaky === undefined || typeof analyze.flaky === "boolean", `${where}analyze.flaky must be true or false`);
+  need(analyze.scope === undefined || analyze.scope === "recurring" || analyze.scope === "any", `${where}analyze.scope must be "recurring" or "any"`);
   need(analyze.harness === undefined || (typeof analyze.harness === "string" && HARNESSES.includes(analyze.harness)), `${where}analyze.harness must be one of ${HARNESSES.join(", ")}`);
   for (const key of ["model", "effort"]) need(analyze[key] === undefined || (typeof analyze[key] === "string" && /^[A-Za-z0-9._:\/-]{1,80}$/.test(analyze[key] as string)), `${where}analyze.${key} must be a model or effort name`);
   const horizonDays = integer(`${where}analyze.horizonDays`, analyze.horizonDays, 14, 1, 90);
@@ -266,6 +272,7 @@ export function parseProfile(config: unknown): Profile {
       maxPerRun: integer(`${where}analyze.maxPerRun`, analyze.maxPerRun, 1, 1, 3),
       maxPerDay: integer(`${where}analyze.maxPerDay`, analyze.maxPerDay, 3, 1, 20),
       flaky: analyze.flaky !== false,
+      scope: analyze.scope === "any" ? "any" : "recurring",
       cooldownDays: integer(`${where}analyze.cooldownDays`, analyze.cooldownDays, 7, 1, 90),
       harness: (analyze.harness as string | undefined) ?? "claude-code",
       model: (analyze.model as string | undefined) ?? null,

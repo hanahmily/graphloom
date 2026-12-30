@@ -73,7 +73,10 @@ export interface CoverageVerdict {
 
 export type CoverageState = { kind: "reads"; reads: PlannedRead[] } | { kind: "done"; verdicts: CoverageVerdict[] };
 
-/** The clusters Analyze established, with what the analysis cited. */
+/**
+ * The clusters Analyze established, with what the analysis cited. Only the repository's: a pull request author's cluster is never
+ * looked up for coverage and never fixed by this graph (the author fixes their own change), whatever its analysis says.
+ */
 export interface Established {
   cluster: Cluster;
   analysis: Analysis;
@@ -82,7 +85,7 @@ export interface Established {
 export const establishedOf = (clusters: readonly Cluster[], analyses: readonly Analysis[]): Established[] =>
   analyses.flatMap((a) => {
     const cluster = clusters.find((c) => c.fingerprint === a.fingerprint);
-    return a.status === "analyzed" && a.verdict === "established" && cluster !== undefined ? [{ cluster, analysis: a }] : [];
+    return a.status === "analyzed" && a.verdict === "established" && cluster !== undefined && cluster.owner === "repo" ? [{ cluster, analysis: a }] : [];
   });
 
 interface Listing {

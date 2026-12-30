@@ -3,7 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { fixRehearsalConfig, rehearsal, rehearsalFor } from "../src/rehearsal.js";
+import { anyRehearsalConfig, fixRehearsalConfig, rehearsal, rehearsalFor } from "../src/rehearsal.js";
 import { sampleConfig } from "../src/samples.js";
 
 describe("the rehearsal scenarios", () => {
@@ -50,5 +50,18 @@ describe("the rehearsal scenarios", () => {
     expect(s.expect.receipts).toEqual(["scan", "extract", "cluster", "summarize", "analyze", "covered", "fix", "review", "deliver"]);
     expect(s.commands).toEqual({});
     expect(rehearsal(sampleConfig())!.scenarios["fix-branch"]).toBeUndefined();
+  });
+
+  it("offers the pr-introduced scenario for the analyze.scope any profile only: the changed files are read once and one agent reply is recorded", () => {
+    const pr = rehearsal(anyRehearsalConfig())!.scenarios;
+    expect(Object.keys(pr)).toEqual(["pr-introduced"]);
+    const s = pr["pr-introduced"]!;
+    expect(Object.keys(s.results)).toEqual(["ci-root-cause-v1"]);
+    expect(s.expect.receipts).toEqual(["scan", "extract", "cluster", "summarize", "analyze"]);
+    expect(s.expect.executorCalls!["graphloom.github/list-pull-files"]).toBe(1);
+    expect(s.expect.executorCalls!["graphloom.github/list-pulls"]).toBeUndefined();
+    expect(Object.keys(rehearsal(JSON.parse(readFileSync(new URL("../profiles/analyze-any.json", import.meta.url), "utf8")))!.scenarios)).toEqual(["pr-introduced"]);
+    expect(rehearsal(sampleConfig())!.scenarios["pr-introduced"]).toBeUndefined();
+    expect(rehearsal(fixRehearsalConfig())!.scenarios["pr-introduced"]).toBeUndefined();
   });
 });
