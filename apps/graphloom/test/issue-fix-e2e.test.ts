@@ -210,8 +210,10 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     const deliver = state.evidence.find((e) => (e.payload as { command?: { id?: string } }).command?.id === "deliver")!;
     const body = (deliver.payload as { command: { report: { text: string } } }).command.report.text;
     expect(body).toContain(`### Fix apache/skywalking#${ISSUE}: Scheduler reports long actions as timed out`);
+    // The profile's release note section, as the implementer's record gives it.
+    expect(body).toContain(`\n\n### Release note\n\n${PLAN.releaseNote}\n\n## Summary\n`);
     // The run reports its delivery as data: the branch, the commit on it, and where the pull request body is kept (hub's event names these).
-    expect(report.outcome).toEqual({ label: "delivered", summary: "acceptance: 1 met", delivery: { branch: `fix/${ISSUE}`, commit: git("rev-parse", `fix/${ISSUE}`).trim(), bodyArtifact: expect.stringMatching(/^artifacts\/reports\/.+\/deliver\.out$/) } });
+    expect(report.outcome).toEqual({ label: "delivered", summary: `acceptance: 1 met; release note: ${PLAN.releaseNote}`, delivery: { branch: `fix/${ISSUE}`, commit: git("rev-parse", `fix/${ISSUE}`).trim(), bodyArtifact: expect.stringMatching(/^artifacts\/reports\/.+\/deliver\.out$/) } });
     expect((await readFile(path.join(report.stateDir, report.outcome!.delivery!.bodyArtifact!), "utf8")).trim()).toBe(body.trim());
     expect(body).toContain("- Should the timeout metric keep counting running actions?");
     expect(body).toContain(
@@ -598,7 +600,7 @@ describe("profile budgets under task budgets (#151 review)", () => {
 
 describe("the shipped issue-fix example tasks", () => {
   it.each([
-    ["issue-fix-banyandb-task.yaml", "banyandb.json", ["decisions-recorded", "reproduces", "passes", "builds", "in-scope", "changelog-entry"]],
+    ["issue-fix-banyandb-task.yaml", "banyandb.json", ["decisions-recorded", "reproduces", "passes", "builds", "in-scope"]],
     ["issue-fix-graphloom-task.yaml", "graphloom.json", ["decisions-recorded", "reproduces", "passes", "builds", "in-scope"]],
   ])("%s pins its profile and describes the graph in a child host", async (task, profile, fix) => {
     const intake = await intakeTask(path.join(repoRoot, "examples", task));

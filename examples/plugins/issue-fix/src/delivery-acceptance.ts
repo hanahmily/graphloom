@@ -7,7 +7,8 @@
  *
  *  1. a deterministic check (no model) finds the delivery whole: the branch holds a commit over the integrated base whose
  *     tree differs from it, with the files the change touches, no `.graphloom/` file and the closing line of the commit
- *     message, and the pull request body artifact is not empty and carries the closing reference the profile implies; and
+ *     message, and the pull request body artifact is not empty and carries the closing reference the profile implies and
+ *     the release note the record gives (`pullRequest.releaseNote`); and
  *  2. unless the profile turns it off (`delivery.acceptanceCheck`), an independent read-only agent judged every criterion
  *     and required scope item the issue states against the delivered diff, and none is not met.
  *
@@ -23,6 +24,8 @@ import { issueRef, type Profile } from "./profile.js";
 import { ISSUES_DIR } from "./issues.js";
 import type { StandingAnswer } from "./answers.js";
 import { REPO_FULL_NAME } from "./publish.js";
+import { givenBody } from "./prompts.js";
+import { NO_NOTE, readSection, sameNote, type ReleaseNote } from "./release-note.js";
 
 /** The check's command id, in the evidence. */
 export const DELIVERY_CHECK = "delivery-check";
@@ -143,15 +146,53 @@ export function expectedClosing(profile: Profile, issue: number): string[] {
   return closing.length > 0 ? closing : [ref];
 }
 
-/** What the pull request body artifact (the deliver command's report) lacks, as reasons; empty when it is whole. */
-export function bodyProblems(profile: Profile, issue: number, deliver: CommandRun): string[] {
+/** The body a deliver command wrote, whole: its report, or the text it was given when the report keeps only the end. */
+export function writtenBody(deliver: CommandRun): string {
+  const report = deliver.command.report;
+  return report?.truncated === true ? givenBody(deliver.command.argv ?? []) : (report?.text ?? "");
+}
+
+/** What the pull request body artifact (the deliver command's report) lacks, as reasons; empty when it is whole. `note`: the release note the body was written with (prompts.ts `releaseNoteOf`). */
+export function bodyProblems(profile: Profile, issue: number, deliver: CommandRun, note?: ReleaseNote): string[] {
   const text = deliver.command.report?.text ?? "";
   if (text.trim() === "") return ["the pull request body artifact (the deliver command's report) is missing or empty"];
+  // The release note stands near the top, so it is looked for in the whole body.
+  const heading = profile.pullRequest.releaseNote?.heading;
+  const lost =
+    heading !== undefined && note !== undefined && "lines" in note && !sameNote(readSection(writtenBody(deliver), heading), note.lines)
+      ? [`the pull request body does not carry its "${heading}" section as the decision record gives it: ${noteText(note.lines)}`]
+      : [];
   // The report holds only the body's tail; the deliver command wrote the whole body, so a cut one is not searched.
-  if (deliver.command.report?.truncated === true) return [];
-  return expectedClosing(profile, issue)
-    .filter((line) => !text.includes(line))
-    .map((line) => `the pull request body does not carry its closing reference: ${line}`);
+  if (deliver.command.report?.truncated === true) return lost;
+  return [
+    ...expectedClosing(profile, issue)
+      .filter((line) => !text.includes(line))
+      .map((line) => `the pull request body does not carry its closing reference: ${line}`),
+    ...lost,
+  ];
+}
+
+const noteText = (lines: readonly string[]): string => (lines.length === 0 ? NO_NOTE : lines.join(" / "));
+/** Most characters of a release note in the run's result line, which the run hub shows to 500 characters. */
+const MAX_NOTE_IN_RESULT = 160;
+const clipNote = (text: string): string => (text.length > MAX_NOTE_IN_RESULT ? `${text.slice(0, MAX_NOTE_IN_RESULT)}…` : text);
+
+/**
+ * What the run's result says about the release note: the note, or that the body has no section and why. `body` is the
+ * delivered body; `opened` the body the pull request was opened with, when the run delivered again after opening it. What
+ * the operator has to do comes first.
+ */
+export function releaseNoteResult(heading: string, note: ReleaseNote, body: string, opened?: string): string {
+  const read = readSection(body, heading);
+  const said =
+    "lines" in note
+      ? `release note: ${clipNote(noteText(note.lines))}`
+      : `the pull request body has no "${heading}" section, so release tooling may use the pull request's title instead: ${note.problem}` +
+        (read !== undefined ? `; its other text holds a "${heading}" heading of its own, which release tooling may read: ${clipNote(noteText(read))}` : "");
+  if (opened === undefined) return said;
+  const before = readSection(opened, heading);
+  if (before === undefined ? read === undefined : read !== undefined && sameNote(before, read)) return said;
+  return `update the open pull request's description, whose "${heading}" section is ${before === undefined ? "missing" : `an earlier one (${clipNote(noteText(before))})`}; ${said}`;
 }
 
 /** Why the deliver command's check failed: its reasons, one per line; undefined when it passed. */
@@ -234,11 +275,12 @@ export const unmet = (items: readonly AcceptanceItem[]): AcceptanceItem[] => ite
 export const onlyBodyMisses = (missing: readonly AcceptanceItem[]): boolean => missing.length > 0 && missing.every((i) => i.about === "body");
 
 /** The assignment of a body-only correction: rewrite the record the body is built from, change no file. */
-export function bodyCorrectionFeedback(items: readonly AcceptanceItem[]): string[] {
+export function bodyCorrectionFeedback(items: readonly AcceptanceItem[], noteHeading?: string): string[] {
   const shown = items.slice(0, MAX_FEEDBACK_ITEMS);
   return [
     "The run delivered your change, and an independent reader found the pull request body short of what the issue or the operator's answers require. The change itself is accepted: do not change any file, run nothing, and do not widen the change.",
     "The body is built from your decision record: its Summary is `change`, then your decisions (point, chosen, basis), your open questions and your follow-ups. Return the decision-record-v2 result again with those fields worded so the body states each item below; keep everything else in the record as it is.",
+    ...(noteHeading !== undefined ? [`The body's "${noteHeading}" section is your record's \`releaseNote\`: give it again too, unchanged unless an item below is about it.`] : []),
     ...shown.map((i) => `- ${i.requirement}\n  Missing from the body: ${i.evidence}`),
     ...(items.length > shown.length ? [`- ${items.length - shown.length} more item(s); the first ${shown.length} are listed.`] : []),
   ];

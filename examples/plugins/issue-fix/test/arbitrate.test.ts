@@ -58,7 +58,8 @@ import { rehearsal } from "../src/rehearsal.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 import { assignedAspect, changeReport, groundworkAnswer, PLUGIN_ROOT, wholeHunk, withAspect } from "./review-stub.js";
-const BANYANDB = shippedProfile("banyandb");
+/** The shipped profile, for a repository that also keeps a changelog the change must add to. */
+const BANYANDB: unknown = { ...(shippedProfile("banyandb") as Record<string, unknown>), changelog: { path: "CHANGES.md", rule: "first-release-section-entry" } };
 const PROFILE = parseProfile(BANYANDB);
 const ISSUE = 14111;
 const TEST = "TestStatus";

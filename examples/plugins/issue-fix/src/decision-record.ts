@@ -36,6 +36,12 @@ export interface DecisionRecord {
    */
   change?: string;
   title?: string;
+  /**
+   * What the project's users notice once the change is released, or NONE: the pull request body's release note section
+   * (release-note.ts), asked for only when the profile has `pullRequest.releaseNote`. An absent or unusable one leaves
+   * the section out; it never fails the record.
+   */
+  releaseNote?: string;
   test?: RegressionTest;
   productionCaller?: string;
   decisions: Decision[];
@@ -100,6 +106,7 @@ export const DECISION_RECORD_SCHEMA = JSON.stringify({
     summary: { type: "string" },
     change: { type: "string" },
     title: { type: "string" },
+    releaseNote: { type: "string" },
     test: {
       type: "object",
       properties: {

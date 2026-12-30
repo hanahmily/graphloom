@@ -208,6 +208,7 @@ import {
   planInstruction,
   planRevisionInstruction,
   pullRequestDescription,
+  releaseNoteOf,
   redCommands,
   snapshotText,
 } from "./prompts.js";
@@ -232,8 +233,11 @@ import {
   deliveryOptions,
   MAX_ACCEPTANCE_ATTEMPTS,
   parseAcceptance,
+  releaseNoteResult,
   unmet,
+  writtenBody,
 } from "./delivery-acceptance.js";
+import type { ReleaseNote } from "./release-note.js";
 import { finalSections } from "./final.js";
 import { freshNote, freshSessionPolicy, implementerSessionChoice, type FreshSessionPolicy, type SessionChain, type SessionChoice } from "./fresh-session.js";
 import { handoffLines, type Handoff } from "./handoff.js";
@@ -295,7 +299,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.43.3";
+export const GRAPH_VERSION = "0.44.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -2237,6 +2241,12 @@ function pullRequestBody(view: RunView, profile: Profile, issue: number, issueTi
   });
 }
 
+/** The release note of the body the deliver command writes, from the record it is built from; undefined when the profile asks for none. */
+function deliveryNote(view: RunView, profile: Profile, issue: number): ReleaseNote | undefined {
+  const record = latestImplementerRecord(view.evidence);
+  return record === undefined ? undefined : releaseNoteOf(profile, { issue, issueTitle: issueSnapshot(view.evidence, issue)?.issue.title ?? issueRef(profile, issue), record });
+}
+
 function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateState): GraphDecision {
   const { profile } = ctx;
   const current = forIdentity(view.evidence, view.candidateDigest);
@@ -2317,7 +2327,8 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
       state,
     );
   }
-  const problems = [...(checkProblems(check) ?? []), ...bodyProblems(profile, issue, delivered)];
+  const note = deliveryNote(view, profile, issue);
+  const problems = [...(checkProblems(check) ?? []), ...bodyProblems(profile, issue, delivered, note)];
   if (problems.length > 0) {
     return deliveryReentry(ctx, view, state, `the delivery check failed: ${problems.slice(0, 5).join("; ")}`, [delivered.record.ref, check.record.ref]);
   }
@@ -2338,7 +2349,7 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
       if (onlyBodyMisses(missing) && bodyRuns < MAX_BODY_CORRECTIONS && record !== undefined) {
         const restore = issuesRestore(view, ledgerOf(view, profile), REVIEW_STAGE, state);
         if (restore !== undefined) return restore;
-        const given = implementJob(ctx, view, issue, record, bodyCorrectionFeedback(missing));
+        const given = implementJob(ctx, view, issue, record, bodyCorrectionFeedback(missing, profile.pullRequest.releaseNote?.heading));
         return dispatchAgent(
           view,
           { ...given, job: { ...given.job, tag: BODY_CORRECTION_TAG } },
@@ -2406,13 +2417,20 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
   }
   // With `delivery.openPullRequest`, the accepted delivery is pushed and its pull request opened before the run ends.
   let pull: { number: number; url: string } | undefined;
+  let openedWith: string | undefined;
   if (publishOn(profile)) {
     const published = publishStep(ctx, view, issue, state, { branch, commit, deliveredAt, message, record, plan, issueTitle, delivered: delivered.record.ref });
     if ("decision" in published) return published.decision;
     pull = published.pull;
     refs.push(...published.refs);
     summary = `${summary}; opened ${pull.url}`;
+    // A pull request opened before this delivery keeps the body it was opened with: the last one delivered before it.
+    if (published.openedAt < deliveredAt) {
+      const sent = commandRuns(view.evidence, COMMAND.deliver).filter((r) => succeeded(r.command) && indexOf(view, r.record) < published.openedAt).at(-1);
+      openedWith = sent !== undefined ? writtenBody(sent) : undefined;
+    }
   }
+  if (note !== undefined) summary = `${summary}; ${releaseNoteResult(profile.pullRequest.releaseNote!.heading, note, writtenBody(delivered), openedWith)}`;
   const op = producer(delivered.record)?.operationId;
   return stop(
     {
@@ -2455,7 +2473,7 @@ function publishStep(
   issue: number,
   state: FixPrivateState,
   d: { branch: string; commit: string; deliveredAt: number; message: string | undefined; record: DecisionRecord | undefined; plan: DecisionRecord | undefined; issueTitle: string; delivered: string },
-): { decision: GraphDecision } | { pull: { number: number; url: string }; refs: string[] } {
+): { decision: GraphDecision } | { pull: { number: number; url: string }; openedAt: number; refs: string[] } {
   const { profile } = ctx;
   const { branch, commit } = d;
   const checked = deliveryOptions(profile);
@@ -2527,7 +2545,7 @@ function publishStep(
     .map((r) => ({ r, pull: pullOf(r) }))
     .filter((x) => x.pull !== undefined && (x.pull.headRef === undefined || x.pull.headRef === branch))
     .at(-1);
-  if (opened !== undefined) return { pull: { number: opened.pull!.number, url: opened.pull!.url }, refs: [pushed.record.ref, opened.r.record.ref] };
+  if (opened !== undefined) return { pull: { number: opened.pull!.number, url: opened.pull!.url }, openedAt: opened.r.index, refs: [pushed.record.ref, opened.r.record.ref] };
   const last = pulls.at(-1);
   if (last !== undefined && !isStaleFailure(last.record, view)) {
     const other = pullOf(last);
@@ -2595,7 +2613,7 @@ function deliveryFailure(ctx: Context, view: RunView, issue: number): string[] |
   if (lastIndexWhere(view.evidence, (e) => agentRuns([e], FIX_STAGE, "work").length > 0) > at) return undefined;
   const check = commandRuns(view.evidence, DELIVERY_CHECK).filter((r) => indexOf(view, r.record) > at).at(-1);
   if (check === undefined) return undefined;
-  const problems = [...(checkProblems(check) ?? []), ...bodyProblems(ctx.profile, issue, delivered)];
+  const problems = [...(checkProblems(check) ?? []), ...bodyProblems(ctx.profile, issue, delivered, deliveryNote(view, ctx.profile, issue))];
   if (problems.length > 0) return checkFeedback(problems);
   const commit = deliveredCommit(delivered);
   const tag = commit !== undefined ? acceptanceTag(commit) : undefined;

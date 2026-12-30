@@ -219,6 +219,12 @@ export interface ProfileData {
     reference?: { style: "implements"; subject: string };
     /** The test plan's line when the record says `needsE2E`. */
     e2eNote?: string;
+    /**
+     * The section of the body that says what the project's users notice, which the implementer writes: `heading` is its
+     * heading text, as the project's release tooling looks for it (`Release note` renders `### Release note`). Absent:
+     * no section. Independent of `changelog`, an entry in a file of the change.
+     */
+    releaseNote?: { heading: string };
   };
   /** Harnesses for each role; defaults: Claude Code implements and verifies, Codex reviews and arbitrates. */
   harnesses?: { implementer?: string; reviewer?: string; verifier?: string; arbiter?: string };
@@ -359,6 +365,18 @@ function checkCommand(raw: unknown, where: string): void {
   need(isString(c.id) && /^[A-Za-z0-9_.-]+$/.test(c.id as string), `${where}.id must be a word`);
   need(Array.isArray(c.argv) && c.argv.length > 0 && c.argv.every((a) => typeof a === "string"), `${where}.argv must be a non-empty list of strings`);
   need(c.timeoutMs === undefined || (Number.isSafeInteger(c.timeoutMs) && (c.timeoutMs as number) > 0), `${where}.timeoutMs must be a positive integer`);
+}
+
+/** `pullRequest.releaseNote`: a heading a release tool can find, one line of plain words with no Markdown of its own. */
+function checkReleaseNote(value: unknown): void {
+  if (value === undefined) return;
+  need(isObject(value) && isString(value.heading), 'pullRequest.releaseNote must be { "heading": "<the section\'s heading text>" }');
+  for (const key of Object.keys(value as object)) need(key === "heading", `pullRequest.releaseNote.${key} is not a release note setting; it has only heading`);
+  const heading = (value as { heading: string }).heading;
+  need(
+    /^[\p{L}\p{N}](?:[\p{L}\p{N} ()/,.&'-]{0,78}[\p{L}\p{N})])?$/u.test(heading) && !/ {2}/.test(heading),
+    "pullRequest.releaseNote.heading must be the heading's words alone, at most 80 characters on one line, without the leading # marks",
+  );
 }
 
 function checkCacheGlobs(c: Record<string, unknown>, where: string, allowed: boolean): void {
@@ -594,6 +612,7 @@ export function parseProfile(config: unknown): Profile {
   need(isObject(p.pullRequest) && isStrings(p.pullRequest.checklist) && isStrings(p.pullRequest.footer), "pullRequest needs checklist and footer lists");
   const e2eNote = (p.pullRequest as Record<string, unknown>).e2eNote;
   need(e2eNote === undefined || isString(e2eNote), "pullRequest.e2eNote must be text");
+  checkReleaseNote((p.pullRequest as Record<string, unknown>).releaseNote);
   const reference = (p.pullRequest as Record<string, unknown>).reference;
   if (reference !== undefined) {
     need(isObject(reference) && reference.style === "implements" && isString(reference.subject), 'pullRequest.reference must be { "style": "implements", "subject": "<what is implemented>" }');

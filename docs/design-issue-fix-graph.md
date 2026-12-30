@@ -113,6 +113,8 @@ Version 0.43.3, 2026-12-29, carries the review kit change of pr-intake-review 0.
 
 Version 0.43.2, 2026-12-29, carries the review kit change of pr-intake-review 0.19.0 (the profile's `stageLabels` accepts `invalid`); issue-fix's behavior is unchanged.
 
+Version 0.44.0, 2026-12-30, can write [a release note section](#the-release-note-section-0440) into the pull request body: with the profile's `pullRequest.releaseNote` (`{ "heading": "Release note" }`), the implementer's decision record says in `releaseNote` what the project's users notice, or `NONE`, for repositories whose release script collects the notes from merged pull requests instead of from a changelog each change edits. The note is checked without a model, the delivery check covers the section, and a missing or unusable note leaves the section out and is named in the run's result; it never stops a finished fix. Absent (the default), the body is unchanged. The shipped `banyandb` profile uses it in place of its `changelog`, since apache/skywalking-banyandb takes no change of `CHANGES.md` in a pull request any more. A 0.43 run moves onto it with `--update-plugin`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -155,12 +157,12 @@ The profile supplies, as data:
 | `commands` | GREEN's further checks and the build checks, run in order in the committed candidate checkout. Each has `id`, `argv`, `timeoutMs`, `requirement` (`passes`, `builds`, or `final-checks`/`bench-gates` for a `final` tier command), and optional `tier` (`cheap`, `full` or `final`, default `full`; a `final` command runs once, after review, see [the final tier](#the-final-command-tier), and has optional `section`; once any command is `cheap`, GREEN and the cheap commands run first in one checkout job and the full commands run in a second job only after those passed on the same candidate digest, and Fix needs both) and optional `label`, `statement` and `summary` wording, and optional `writes` (repository-relative files or directories, a trailing `/**` allowed, that the command regenerates and a failure tells the author to commit, such as license artifacts: the implementer's write scope covers them even under a protected path); a `final` command may also declare `inputs` (globs of the files its result depends on, so a pass is [reused](#reusing-a-passed-final-check-0250) while they are unchanged) and `keepResources` (its resources [stay across rounds](#keeping-a-final-checks-resources-across-rounds-0250) until the run-end teardown) | `test-ci` (passes); `build`, `lint`, `check` (builds; `make check` already runs license-check); `test-ci` and `lint` are cheap | `npm run typecheck`, `npm run build`, `npm test` (builds; the full suite takes about ten minutes, so 45 min) |
 | `testPaths` | `suffixes`, and `directories` whose contents count as test files; RED applies only these | `_test.go`, `testdata/` | `.test.ts`, `test/`, `fixtures/` |
 | `protectedPaths` | Excluded from the write scope unless the record justifies one, or a command's `writes` declares it regenerated (since 0.10.0) | `api/proto`, `go.mod`, `go.sum`, `.github` | `package-lock.json`, `.github`, `legacy` |
-| `changelog` | Optional `{ path, rule }`; absent means no `changelog-entry` requirement. The one rule, `first-release-section-entry`, needs a new list entry inside the first `## ` section | `CHANGES.md` | none: the repository keeps no changelog |
+| `changelog` | Optional `{ path, rule }`; absent means no `changelog-entry` requirement. The one rule, `first-release-section-entry`, needs a new list entry inside the first `## ` section. Independent of `pullRequest.releaseNote` | none since 0.44.0: its pull requests carry a release note instead (`canopy` and `banyandb-ql`: `CHANGES.md`) | none: the repository keeps no changelog |
 | `planning` | `reach` (the reach question for the plan), optional `e2e` (what `needsE2E` means) and optional `notes` (guidance the planner and implementer both get) | Go lifecycle wording, Kind tests, no notes | TypeScript lifecycle wording, live-provider tests, [enhancement issues](#enhancement-issues) |
 | `implementation` | `conventions`, optional `selfCheck` (cheap commands the implementer runs and reports in `selfChecks` before returning ready; the graph still runs its own checks), optional `checks` (what the implementer is told is checked; generated from the commands when absent) and `cleanCheckHint` | `run.Go`, `make format` | AGENTS.md rules; generated checks text |
 | `review` | `language`, `testFiles` and `rules`: the extra "what does the change break" rule | the Go rule | the same questions for TypeScript: resume, AbortSignal, rejected promises, locks, persisted state and wire formats, plugin notions in the controller |
 | `projectReview` | Optional shared review profile (since 0.23.0): `context` documents (pinned with `issues.context`), `designDocs` globs, the `principles` file (instead of `review.principles`) and per-aspect `rules`, which pr-review and pr-intake-review read too; a config may also be a profile set ([one shared review profile](#b-one-shared-review-profile-0230)) | none | none |
-| `pullRequest` | `checklist` after the title, `footer` (`{issue}` becomes the reference), optional `e2eNote`, and optional `reference` (`{ "style": "implements", "subject": "..." }`: the commit and the pull request say "Implements <subject> <issue title>" and carry no reference to the issues repository; the footer may not use `{issue}`) | BanyanDB's template | a short checklist and `Fixes {issue}.` |
+| `pullRequest` | `checklist` after the title, `footer` (`{issue}` becomes the reference), optional `e2eNote`, and optional `reference` (`{ "style": "implements", "subject": "..." }`: the commit and the pull request say "Implements <subject> <issue title>" and carry no reference to the issues repository; the footer may not use `{issue}`), and optional `releaseNote` (since 0.44.0; `{ "heading": "Release note" }`: the body carries a section of that heading with what users notice, [the release note section](#the-release-note-section-0440); the heading is its words alone, at most 80 characters, without `#`) | BanyanDB's template, `releaseNote` with the heading `Release note` | a short checklist and `Fixes {issue}.` |
 | `harnesses` | Optional `implementer`, `reviewer`, `verifier`; the verifier must differ from the reviewer | Claude Code, Codex, Claude Code | same |
 | `supervisor` | Optional supervisor preference: `harnesses` (an order of `pi`, `claude-code`, `codex`), optional `models` hints per harness, optional `required`. `describe` declares it as `GraphDefinition.supervisor`; the CLI resolves it against the operator's enabled harnesses and pins one at intake ([supervisor harnesses §7](design-supervisor-harnesses.md#7-selection-and-pinning); since 0.16.0). Independent of `harnesses` | `pi`, `claude-code`, `codex` | same |
 | `agent` | Optional `timeoutMs`: the wall clock every coding-agent job asks for instead of the operator's default (one hour), clamped to the operator's `maxTimeoutMs` (default four hours); optional `timeoutContinuations` (default 1, at most 3, 0 off): how many times per implement attempt (each implement dispatch and the continuations chained from it) the controller continues the implementer's own session after a timeout that changed the worktree, before a supervisor episode (since 0.13.0; see [timeout continuation](design-typescript-core.md#job-wall-clock-and-timeout-continuation)) | operator default (`banyandb-ql`: 3 h), 1 continuation | operator default, 1 continuation |
@@ -2917,7 +2919,9 @@ The graph then reads the pull request body, the deliver command's report
 (`artifacts/reports/<operation>/deliver.out`): it must be non-empty and carry the
 closing reference the profile's `pullRequest` settings imply: each footer line
 that has `{issue}`, rendered, else the issue reference; under
-`pullRequest.reference`, the `Implements <subject>` line.
+`pullRequest.reference`, the `Implements <subject>` line. With `pullRequest.releaseNote`
+it must also carry [the release note](#the-release-note-section-0440) the decision
+record gives.
 
 Every reason goes back to Fix at once (`the delivery check failed: ...`). Once
 Fix's work is accepted again, the deliver command runs a second time and replaces
@@ -3032,6 +3036,62 @@ passes, in Integrate's tail, inside the existing nodes:
 
 The run's `delivery` then also carries `url` and `number` of the pull request, and the
 hub's success event prints them. The setting adds no node, edge or requirement.
+
+## The release note section (0.44.0)
+
+Some repositories do not let a pull request edit the changelog: each pull request's
+description says what its users notice, and a release script collects those sections
+(apache/skywalking-banyandb's `scripts/release_notes.py`, which uses the pull request's
+title when there is no section). A profile asks for the section with
+
+```json
+"pullRequest": { "releaseNote": { "heading": "Release note" }, "checklist": [], "footer": [] }
+```
+
+and the body then carries, between the checklist and `## Summary`:
+
+```markdown
+### Release note
+
+A scheduled backup that is still running past the time limit is reported as running, not as timed out.
+```
+
+Several separate effects make a `- ` list, and `NONE` stands for a change users do not
+notice (tests, refactoring, CI). Absent, the body is byte for byte what it was. The
+setting is independent of `changelog`: a profile may have either, both or none. It adds
+no node, edge, requirement or agent call.
+
+**Who writes it.** The implementer, in one more optional field of the decision record it
+returns anyway, `releaseNote`: it knows the change as it stands, and restates the record
+every round. The assignment asks for the effect a user notices, not the code change, and
+only when the profile has the setting.
+
+**What makes it a note.** Code decides, with no model (`release-note.ts`): one to 5
+lines of at most 300 characters each; no heading, code fence, rule, checklist item,
+footer line, control or invisible character; `NONE` alone or not at all; nothing of the
+run's own bookkeeping (finding ids, `.graphloom/`, first-person narration); and under
+`pullRequest.reference` no reference to the private issue: neither its repository nor a
+bare `#N`. Then the graph reads the section back from the body the way BanyanDB's script
+does (`readSection`, a port of its `release_note`): only a note that comes back line for
+line is used, so an HTML comment or tag that would hide or change part of it is refused
+whatever its form. The section stands before any text an agent wrote, so a heading, an
+open fence or an open comment further down cannot end, hide or replace it.
+
+**Without a usable note the fix is still delivered.** The section is left out, never
+filled with a made-up note or a wrong `NONE`: the release script then falls back to the
+title, which it lists for the release manager. The run's result says so and why (`the
+pull request body has no "Release note" section, so release tooling may use the pull
+request's title instead: ...`), and also when the Summary holds a heading of that name,
+which a script would then read. With a usable note the result quotes it (`release note:
+...`), so the operator sees what users will read.
+
+**The delivery check covers it.** Step 1 reads the section from the body the deliver
+command wrote (the whole body, also when its report keeps only the end) and compares it
+with the record's note, like the closing reference: a lost or changed section sends the
+delivery back. A [body-only correction](#a-miss-on-the-pull-request-bodys-words-alone) is
+told to give the note again, and the new body is checked against the new record. When the
+run delivers again after it opened the pull request, GitHub keeps the description it was
+opened with; if the note changed, the result says to update it.
 
 ## Migration from banyandb-fix
 

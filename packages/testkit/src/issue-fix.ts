@@ -82,6 +82,7 @@ export const ISSUE_FIX_PLAN = {
     { point: "Whether the timeout metric still counts running actions", tier: "product", options: ["keep", "stop"], basis: "changes alerting" },
   ],
   openQuestions: ["Should the timeout metric keep counting running actions?"],
+  releaseNote: "Scheduled actions that are still running at the timeout are reported as running, not as timed out.",
 };
 
 /** A low-severity review comment the reviewer leaves. */
@@ -127,7 +128,7 @@ export interface IssueFixFixture extends TaskWorkspace {
   /** Lines the Claude Code and Codex stand-ins append per call. */
   agentCalls: string;
   agentConfig: FakeAgentConfig;
-  /** The task config: the shipped banyandb profile, pinned to the fixture's CONTRIBUTING.md. */
+  /** The task config: the shipped banyandb profile, pinned to the fixture's CONTRIBUTING.md, with the fixture's CHANGES.md as its changelog. */
   profile: Record<string, unknown>;
   contributingSha256: string;
   /** Scripted Claude Code and Codex agents for one run of this fixture (a fresh set per run or resume). */
@@ -149,7 +150,9 @@ export async function createIssueFixFixture(scope: TestScope, options: IssueFixF
   const contributingSha256 = createHash("sha256").update(files["CONTRIBUTING.md"]!).digest("hex");
   const shipped = JSON.parse(await readFile(path.join(exampleBundle("issue-fix"), "profiles", "banyandb.json"), "utf8")) as Record<string, unknown>;
   const environment = shipped.environment as Record<string, unknown>;
-  const profile = { ...shipped, environment: { ...environment, pinnedFiles: [{ path: "CONTRIBUTING.md", sha256: contributingSha256 }] } };
+  // The shipped profile asks for a release note and names no changelog; the fixture's repository keeps one, so a run covers both settings.
+  const changelog = { path: "CHANGES.md", rule: "first-release-section-entry" };
+  const profile = { ...shipped, changelog, environment: { ...environment, pinnedFiles: [{ path: "CONTRIBUTING.md", sha256: contributingSha256 }] } };
   const workspace = await createTaskWorkspace(scope, {
     ...options,
     graph: "issue-fix",

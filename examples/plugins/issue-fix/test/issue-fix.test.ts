@@ -88,8 +88,14 @@ import {
 const supervisorEvidence = existsSyncNode(path.join(PLUGIN_ROOT, "..", "review-kit")) ? await import("@graphloom/testkit/supervisor-evidence") : undefined;
 
 const execFileAsync = promisify(execFile);
-/** The banyandb profile, as a task's config carries it: every test in this file runs issue-fix under it. */
-const BANYANDB = shippedProfile("banyandb") as Record<string, unknown>;
+const SHIPPED = shippedProfile("banyandb") as { pullRequest: { releaseNote?: { heading: string } } & Record<string, unknown> } & Record<string, unknown>;
+const { releaseNote: RELEASE_NOTE, ...PULL_REQUEST } = SHIPPED.pullRequest;
+/**
+ * The banyandb profile, as a task's config carries it: every test in this file runs issue-fix under it, for a repository
+ * that keeps a changelog the change must add to and whose pull requests carry no release note (the shipped profile has it
+ * the other way round; "the release note section" below runs that).
+ */
+const BANYANDB: Record<string, unknown> = { ...SHIPPED, changelog: { path: "CHANGES.md", rule: "first-release-section-entry" }, pullRequest: PULL_REQUEST };
 const PROFILE = parseProfile(BANYANDB);
 const ENVIRONMENT = PROFILE.environment;
 const CHANGES_PATH = "CHANGES.md";
@@ -268,8 +274,8 @@ interface Scenario {
   acceptances?: Array<{ output: unknown; status?: string }>;
   /** What each delivery check (by index, the last repeats) answers: a failing one prints its problems on stderr; default it passes. */
   deliveryChecks?: Array<{ exitCode?: number; stderr?: string }>;
-  /** The deliver command's report (the pull request body), by delivery; default the body its argv carries. */
-  deliveryReports?: Array<string | undefined>;
+  /** The deliver command's report (the pull request body), by delivery, or what it makes of the body its argv carries; default that body. */
+  deliveryReports?: Array<string | undefined | ((body: string) => string)>;
   /** The deliver command's report keeps only the end of the body, as the executor's bound does for a long one. */
   truncatedReports?: boolean;
   /** The grants the runner reports for the publishing writes (default both granted): `push` for publish-branch, `write` for create-pull. */
@@ -680,7 +686,9 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       } else if (c.id === COMMAND.deliver) {
         // The commit it printed, and the pull request body in its report, as the real command leaves them.
         const n = Number(c.argv[6]);
-        const body = nth(scenario.deliveryReports, deliveries) ?? c.argv.slice(7 + n).join("");
+        const given = c.argv.slice(7 + n).join("");
+        const written = nth(scenario.deliveryReports, deliveries);
+        const body = typeof written === "function" ? written(given) : (written ?? given);
         deliveries += 1;
         record("command", commandPayload(c.id, { stdout: `cafe${deliveries}000000\n`, report: body }, c.argv), job, op);
       } else if (c.id === "delivery-check") {
@@ -5577,6 +5585,80 @@ describe("two-step acceptance of the delivery (0.40.0)", () => {
     it("does not take a verdict without its evidence", () => {
       const run = simulate({ acceptances: [{ output: { items: [{ requirement: "r", verdict: "not-met", evidence: " " }] } }] });
       expect(run.decision.action).toMatchObject({ type: "supervise" });
+    });
+  });
+
+  describe("the release note section (pullRequest.releaseNote, 0.44.0)", () => {
+    const NOTED = { ...BANYANDB, pullRequest: { ...PULL_REQUEST, releaseNote: RELEASE_NOTE } };
+    const NOTE = "Backups longer than five minutes are no longer reported as timed out.";
+    const WITH: DecisionRecord = { ...PLAN, releaseNote: NOTE };
+    const SECTION = `### Release note\n\n${NOTE}\n\n`;
+    const stopOf = (decision: GraphDecision) => (decision.action as unknown as { stop: { reason: string; blocker: string; outcome?: string } }).stop;
+    const bodies = (jobs: JobSpec[]) => delivers(jobs).map((j) => (j.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv).map((argv) => argv.slice(7 + Number(argv[6])).join(""));
+    const opened = (jobs: JobSpec[]) => jobs.filter((j) => j.executor?.id === "graphloom.github/create-pull").map((j) => (j.input as { body: string }).body);
+
+    it("is delivered from the implementer's record with no further job, and the run's result says it", () => {
+      const run = simulate({ profile: NOTED, implement: [WITH] });
+      expect(stopOf(run.decision)).toMatchObject({ reason: "complete", outcome: "delivered", blocker: `acceptance: 1 met; release note: ${NOTE}` });
+      expect(bodies(run.jobs)[0]).toContain(SECTION);
+      expect(run.jobs).toHaveLength(simulate({}).jobs.length);
+      const [work] = run.jobs.filter((j) => j.purpose === "work");
+      expect(assignment(work)).toContain('- releaseNote: the "Release note" section of the pull request');
+      // The commit message says what the change does; the note is the pull request's alone.
+      expect(deliverArgs(run.jobs).message).not.toContain(NOTE);
+    });
+
+    it("never stops a finished fix for a missing or unusable note: the section is left out and the result says why", () => {
+      for (const [record, why] of [[PLAN, "gives no release note"], [{ ...PLAN, releaseNote: "Fix it.\n## Tests" }, "more than plain lines"], [{ ...PLAN, releaseNote: 7 as unknown as string }, "gives no release note"]] as const) {
+        const { decision, decisions, jobs } = simulate({ profile: NOTED, implement: [record] });
+        expect(stopOf(decision)).toMatchObject({ reason: "complete", outcome: "delivered" });
+        expect(stopOf(decision).blocker).toContain('the pull request body has no "Release note" section, so release tooling may use the pull request\'s title instead: ');
+        expect(stopOf(decision).blocker).toContain(why);
+        expect(bodies(jobs)[0]).not.toContain("### Release note");
+        expect(decisions.some((d) => d.action.type === "supervise" || d.action.type === "reenter")).toBe(false);
+      }
+    });
+
+    it("fails the delivery check when the written body lost or changed the section, and delivers again", () => {
+      for (const damage of [(body: string) => body.replace(SECTION, ""), (body: string) => body.replace(NOTE, "Backups are faster."), (body: string) => body.replace(SECTION, `<!-- ${SECTION} -->`)]) {
+        const { decision, decisions, jobs } = simulate({ profile: NOTED, implement: [WITH], graphReenters: {}, deliveryReports: [damage, undefined] });
+        expect(reentries(decisions)).toHaveLength(1);
+        expect(reentries(decisions)[0]!.reason).toContain(`the pull request body does not carry its "Release note" section as the decision record gives it: ${NOTE}`);
+        expect(assignment(jobs.filter((j) => j.purpose === "work")[1])).toContain('does not carry its "Release note" section');
+        expect(delivers(jobs)).toHaveLength(2);
+        expect(stopOf(decision)).toMatchObject({ reason: "complete", outcome: "delivered" });
+      }
+    });
+
+    it("checks the whole body when the report keeps only its end", () => {
+      const { decision, jobs } = simulate({ profile: NOTED, implement: [WITH], truncatedReports: true });
+      expect(delivers(jobs)).toHaveLength(1);
+      expect(stopOf(decision).blocker).toContain(`release note: ${NOTE}`);
+    });
+
+    it("tells a body-only correction to keep the note, and says so when it was changed or dropped", () => {
+      const MISS = { output: { items: [{ requirement: "The body names the metric.", verdict: "not-met", about: "body", evidence: "it does not" }] } };
+      for (const [releaseNote, said] of [["Backups are faster.", "release note: Backups are faster."], [undefined, 'no "Release note" section']] as const) {
+        const { releaseNote: _dropped, ...rest } = WITH;
+        const again = { ...rest, change: "The metric stays.", ...(releaseNote !== undefined ? { releaseNote } : {}) } as DecisionRecord;
+        const { decision, jobs } = simulate({ profile: NOTED, implement: [WITH, again], unchangedWork: [2], acceptances: [MISS, MET], graphReenters: { maxReentries: 0 } });
+        const correction = jobs.find((j) => j.tag === "body-correction");
+        expect(assignment(correction)).toContain('The body\'s "Release note" section is your record\'s `releaseNote`: give it again too, unchanged unless an item below is about it.');
+        expect(bodies(jobs)).toHaveLength(2);
+        expect(stopOf(decision).blocker).toContain(said);
+      }
+    });
+
+    it("opens the pull request with the section it checked, and says when a later delivery left the open one behind", () => {
+      const OPEN = { ...NOTED, delivery: { openPullRequest: true } };
+      const run = simulate({ profile: OPEN, implement: [WITH] });
+      expect(opened(run.jobs)).toEqual(bodies(run.jobs));
+      expect(stopOf(run.decision).blocker).toMatch(/; opened https:\S+; release note: Backups longer than five minutes are no longer reported as timed out\.$/);
+      const kept = simulate({ profile: OPEN, implement: [WITH, WITH], reenterAfterOpen: true, steps: 400 });
+      expect(stopOf(kept.decision).blocker).not.toContain("update the open pull request");
+      const moved = simulate({ profile: OPEN, implement: [WITH, { ...WITH, releaseNote: "Backups are faster." }], reenterAfterOpen: true, steps: 400 });
+      expect(opened(moved.jobs)).toHaveLength(1);
+      expect(stopOf(moved.decision).blocker).toContain(`update the open pull request's description, whose "Release note" section is an earlier one (${NOTE}); release note: Backups are faster.`);
     });
   });
 });
