@@ -727,9 +727,12 @@ describe("the capture is validated before anything is written", () => {
     const file = await world();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    const loops = make({ afterWrite: async (written) => { if (written === "profile.json") await gate; } });
+    let written!: () => void;
+    const halfWritten = new Promise<void>((resolve) => { written = resolve; });
+    const loops = make({ afterWrite: async (name) => { if (name === "profile.json") { written(); await gate; } } });
     const adding = loops.addLoop(file);
-    await new Promise((r) => setTimeout(r, 50));
+    // The add holds its lock with the capture half written; were it to fail before that, the race reports its error.
+    await Promise.race([halfWritten, adding]);
     const listing = loops.listLoops();
     let settled = false;
     void listing.then(() => { settled = true; });
