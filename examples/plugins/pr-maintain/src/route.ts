@@ -148,6 +148,7 @@ export function routing(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
     if (bodies === undefined) return waiting(`not routed: the comments could not be read (${clipped(commentRead.failure ?? "no items")})`);
     const holds = bodies.map((b) => MARKER.exec(b)).filter((m): m is RegExpExecArray => m !== null);
     // With CI ignored (§21) a hold routes on at once, so it must be what the label is there for: not one the merge queue's return (§19.5) followed.
+    if (ignoresCi(profile.maintain) && (commentRead.github?.page as { complete?: unknown } | undefined)?.complete !== true) return waiting("not routed: the comments were not all read (more than 1000), so what put it on its author's side is not known");
     if (ignoresCi(profile.maintain) && bodies.map((b) => QUEUE_RETURN.test(b)).lastIndexOf(true) > bodies.map((b) => MARKER.test(b)).lastIndexOf(true)) return waiting("not routed: the merge queue returned it to its author, after routing's own hold");
     if (holds.length === 0) return waiting("not routed: it waits for its author on a review's open items, which a re-review request clears, not routing");
     ciWasRed = holds.at(-1)![1] === p.headSha;

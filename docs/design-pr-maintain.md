@@ -2701,7 +2701,7 @@ Route reads the pull request again, then its reviews (`list-pull-reviews`) in pl
 | --- | --- |
 | Route held it for red CI (a `graphloom-triage-hold` marker of any head), and GraphLoom's latest review, if any, was clean | It is routed on: to its review stage, or, when the clean review is of this very head, its label is removed and the next tick's Advance moves it on |
 | GraphLoom's latest review has open items, whatever older hold there is, or there is no hold | It waits for its author; Re-review asks for the next review once they answered |
-| The merge queue returned it (§19.5) after the hold | It waits for its author, as §19.5 says |
+| The merge queue returned it (§19.5) after the hold, or its comments (more than 1000) cannot be read whole to tell | It waits for its author, as §19.5 says |
 
 The run's reason says that CI was not read, never that it is green. Documents-only pull requests are not routed, as before.
 
@@ -2709,7 +2709,8 @@ The run's reason says that CI was not read, never that it is green. Documents-on
 
 - An unapproved pull request with no stage label, or on a red-CI hold, is listed for routing at once, under `…@<head12>-route-any` (`-live` unless
   `route.dryRun`). The subject names no CI state, so CI that settles later starts no second run, and it differs from `-route-ok` and
-  `-route-red`, so a head that routed or waited before the switch is looked at once more. A dry run's success never stands for the live one.
+  `-route-red`, so a head that routed or waited before the switch is looked at once more. Re-review's and Advance's subjects (§16.4, §17.2)
+  carry `-any` for the same reason. A dry run's success never stands for the live one.
 - Runs that await approval do not hold back routing, Re-review or Advance. On an unapproved pull request that nothing else is due on they start
   no run and no comment: `loop decisions` says `runs await approval, and are approved once <author> approved the pull request`.
 - With the approval in force, waiting runs are listed under `…@<head12>-ci-approval`, before the head's review stage. The subject is its own, so

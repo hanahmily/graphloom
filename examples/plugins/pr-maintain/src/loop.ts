@@ -523,6 +523,8 @@ function reReviewDecision(profile: Profile, p: PullState, read: { reviews?: Loop
     if (list.at(-1)?.sha !== p.headSha) return { skip: "re-review check: the head moved while it was read; looked at again next tick", reviewed: true };
     return list;
   };
+  // With CI ignored (§21) the subject is its own: a run that waited for CI before the switch must not stand for it.
+  const anyCi = ignoresCi(m) ? "-any" : "";
   if (last.verdict === "clean") {
     // §21: a clean review sets no gl:awaiting-author, so routing's own red-CI hold may have; Route, which reads the comments, tells.
     if (ignoresCi(m) && p.labels.some((l) => l.toLowerCase() === STAGE_AWAITING_AUTHOR)) return { skip: `${what} was clean, but the pull request carries ${STAGE_AWAITING_AUTHOR}`, reviewed: false };
@@ -536,7 +538,7 @@ function reReviewDecision(profile: Profile, p: PullState, read: { reviews?: Loop
       // The author changed the pull request since the clean review: a new head is a new subject, routed from the start.
       if (response.commits.length > 0 || response.rebased) return { skip: `${what} was clean, but the head changed since (${response.rebased ? "the history was rewritten" : "the author committed"}): routed from the start`, reviewed: false };
     }
-    return { key: `github:${ref}@${p.headSha.slice(0, 12)}-advance-${last.graph}-${last.head.slice(0, 12)}${advance.dryRun ? "" : "-live"}`, taskArgs: [`${ref} at ${p.headSha} ${REREVIEW_SUFFIX}`] };
+    return { key: `github:${ref}@${p.headSha.slice(0, 12)}-advance-${last.graph}-${last.head.slice(0, 12)}${anyCi}${advance.dryRun ? "" : "-live"}`, taskArgs: [`${ref} at ${p.headSha} ${REREVIEW_SUFFIX}`] };
   }
   if (last.verdict !== "open") return { skip: `${what} left no open item to re-review`, reviewed: true };
   if (!reOn || config === undefined) return { skip: `${what} left open items; route.reReview is not enabled`, reviewed: true };
@@ -551,5 +553,5 @@ function reReviewDecision(profile: Profile, p: PullState, read: { reviews?: Loop
   // The round cap (§17.4) is listed too: its run posts the one hold comment and stops.
   const rounds = posted.filter((r) => r.graph === last.graph).length;
   const capped = rounds >= (last.graph === "intake" ? config.maxIntakeReviews : config.maxCodeReviews);
-  return { key: `github:${ref}@${p.headSha.slice(0, 12)}-rereview-${last.head.slice(0, 12)}${capped ? "-cap" : ""}${config.dryRun ? "" : "-live"}`, taskArgs: [`${ref} at ${p.headSha} ${REREVIEW_SUFFIX}`] };
+  return { key: `github:${ref}@${p.headSha.slice(0, 12)}-rereview-${last.head.slice(0, 12)}${anyCi}${capped ? "-cap" : ""}${config.dryRun ? "" : "-live"}`, taskArgs: [`${ref} at ${p.headSha} ${REREVIEW_SUFFIX}`] };
 }

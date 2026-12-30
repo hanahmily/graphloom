@@ -122,9 +122,9 @@ describe("the loop: a pull request that is not approved", () => {
 
   it.each(Object.entries(CI))("reviewed, with CI %s: Advance and Re-review do not wait for CI, and an unanswered review is not routed", (_name, state) => {
     const at = (head: string) => listed({ ...state, reviews: [by("maintainer", "commented", head)] });
-    expect(tick(at(sha("1")), { reviews: [posted("Intake review: no open items", sha("1"))], commits: [commit(sha("1"))] }).keys).toEqual([`${key}-advance-intake-${sha("1").slice(0, 12)}-live`]);
+    expect(tick(at(sha("1")), { reviews: [posted("Intake review: no open items", sha("1"))], commits: [commit(sha("1"))] }).keys).toEqual([`${key}-advance-intake-${sha("1").slice(0, 12)}-any-live`]);
     const open = [posted("Changes requested: 1 open", REVIEWED)];
-    expect(tick(at(REVIEWED), { reviews: open, commits: [commit(REVIEWED, "2026-12-27T08:00:00Z"), commit(sha("1"))] }).keys).toEqual([`${key}-rereview-${REVIEWED.slice(0, 12)}-live`]);
+    expect(tick(at(REVIEWED), { reviews: open, commits: [commit(REVIEWED, "2026-12-27T08:00:00Z"), commit(sha("1"))] }).keys).toEqual([`${key}-rereview-${REVIEWED.slice(0, 12)}-any-live`]);
     const merge = commit(sha("1"), "2026-12-29T08:00:00Z", [REVIEWED, sha("b")]);
     expect(tick(at(REVIEWED), { reviews: open, commits: [commit(REVIEWED), merge] })).toMatchObject({ keys: [], skipped: [expect.stringContaining("no commit by the author since")] });
   });
@@ -241,6 +241,7 @@ describe("Route with CI ignored", () => {
     waits([...fresh(ROUTE, AWAITING), ...comments("no hold")], "waits for its author on a review's open items");
     for (const at of [HEAD, OLD]) waits([...fresh(ROUTE, AWAITING), ...comments(routeHoldMarker(OLD, "ci-red")), ...reviewsIn(ROUTE, posted(OPEN, at))], "waits for its author on the open items of GraphLoom's review");
     waits([...fresh(ROUTE, AWAITING), ...comments(routeHoldMarker(HEAD, "ci-red"), queueMarker(h12, null))], "the merge queue returned it to its author");
+    waits([...fresh(ROUTE, AWAITING), ...job("list-issue-comments", ROUTE, page([{ body: routeHoldMarker(HEAD, "ci-red") }], false))], "the comments were not all read");
   });
 });
 
