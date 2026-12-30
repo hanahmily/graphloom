@@ -216,3 +216,14 @@ describe("the re-approval task argument", () => {
     expect(parsePullText(`acme/widget#7 at ${h} (re-approval check)`)?.reReview).toBeUndefined();
   });
 });
+
+describe("Re-approval: a failure a resume tried again does not decide (#585)", () => {
+  it("a comparison that crashed before the resume: the approval made after it counts", () => {
+    const crashed = job("graphloom.github/compare-commits", undefined, "the runner died");
+    const approved = job("graphloom.github/approve-pull", { outcome: "approved" });
+    expect(reapproving([...standing, ...crashed, ...same, ...approved], pull(), on)).toMatchObject({ kind: "done", outcome: "reapproved" });
+    expect(reapproving([...standing, ...same.slice(0, 1), ...crashed, ...same.slice(1), ...approved], pull(), on)).toMatchObject({ kind: "done", outcome: "reapproved" });
+    // The latest one failing still ends it.
+    expect(reapproving([...standing, ...same.slice(0, 1), ...crashed], pull(), on)).toMatchObject({ kind: "done", outcome: "not-reapproved" });
+  });
+});

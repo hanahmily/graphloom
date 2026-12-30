@@ -232,6 +232,16 @@ export function jobResults(evidence: readonly EvidenceRecord[], executorId: stri
   return [...byOp.values()].sort((a, b) => a.index - b.index);
 }
 
+/**
+ * An executor's results without the failures that were tried again (#585): those the operator's latest resume predates (`stale`),
+ * and any a later result follows. For an executor whose failure ends its node, or stops the run, only a resume lets a later result
+ * follow, so a validator, which sees no resume, and the graph once the node is accepted, read what the graph read when it went on.
+ * Not for an executor whose failure the node goes on from.
+ */
+export function withoutRetried(results: readonly JobResult[], stale: (record: EvidenceRecord) => boolean = () => false): JobResult[] {
+  return results.filter((r, i) => r.failure === undefined || (i === results.length - 1 && !stale(r.record)));
+}
+
 export const short = (commit: string): string => commit.slice(0, 12);
 export const clip = (text: string, max: number): string => (text.trim().length <= max ? text.trim() : `${text.trim().slice(0, max)}…`);
 
