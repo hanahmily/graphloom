@@ -71,8 +71,9 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
   "pr-maintain": {
     files: ["test/pr-maintain-e2e.test.ts", "test/pr-maintain-contributor.test.ts"],
     // pr-maintain vendors the review kit (the issue-fix profile's parser, its runners, the resolver), pushes with the push
-    // executor, and in the contributor loop has GitHub update a branch (the push package's update-pull-branch).
-    paths: ["examples/plugins/pr-maintain/", REVIEW_KIT, "executors/github/src/push*", "executors/github/src/update*"],
+    // executor, and in the contributor loop has GitHub update a branch (the push package's update-pull-branch) and
+    // puts a pull request in the merge queue (enqueue-pull-request, list-queue-history).
+    paths: ["examples/plugins/pr-maintain/", REVIEW_KIT, "executors/github/src/push*", "executors/github/src/update*", "executors/github/src/enqueue*", "executors/github/src/queue*"],
   },
   "hub-janitor": {
     files: ["test/hub-janitor-rehearsal.test.ts", "test/hub-janitor-loop.test.ts"],

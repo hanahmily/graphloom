@@ -48,6 +48,7 @@ import {
   CODING_AGENT,
   COMMAND,
   DESCRIBE_STAGE,
+  ENQUEUE_PULL_REQUEST,
   GET_PULL,
   GRAPH_ID,
   GRAPH_VERSION,
@@ -89,6 +90,7 @@ import { clip, describedBody, observedFile, short, type PullSnapshot } from "./e
 import { checking, headFetch, headName, inspection, integration, pushHold, pushing, pushedPull, type Carry, type CheckJob } from "./flow.js";
 import { loopCandidates } from "./loop.js";
 import { loadProfile, parseMaintainProfile, type Profile } from "./profile.js";
+import { queueMode, queueRead, queueReadJob } from "./queue.js";
 import { requestedPull, type PullRef } from "./request.js";
 import { APPLY_SCRIPT, COMPOSE_SCRIPT, STATUS_SCRIPT } from "./scripts.js";
 import { prepareTask } from "./taskplan.js";
@@ -147,7 +149,9 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_MERGED,
-      statement: "Pull request merge (docs/design-pr-maintain.md §14): read again at Merge time, the pull request is open, not a draft, at the head Describe judged, carries none of the profile's merge.blockLabels, GitHub calls it clean, its latest review by the maintainer is an approval given on that head, and every check suite of the head completed and passed. Then, when merging is enabled and the runner grants it (graphloom.github/merge-pull-request on github.mergeTokenEnv), it was squash-merged at that head with a message composed from the summarizer's checked subject and body plus the closing references and co-author trailers the graph adds (the pull request's own title when the summarizer's answer is not used); under merge.dryRun the message was composed and nothing written; without the switch or the grant the run records it is merge-ready. A condition that does not hold is recorded, and nothing is merged.",
+      statement: queueMode(profile.maintain)
+        ? "Merge through GitHub's merge queue (docs/design-pr-maintain.md §19, merge.via: queue): read again at Merge time, the pull request is open, not a draft, at the head Describe judged, carries none of the profile's merge.blockLabels, GitHub calls it clean, its latest review by the maintainer is an approval given on that head, and every check suite of the head completed and passed; its base has a merge queue, its whole queue history shows no removal at this head, and fewer than merge.queue.maxQueued entries of that queue are the maintainer's account's. Then, the reviews read once more last, one graphloom.github/enqueue-pull-request (on github.mergeTokenEnv) bound to that head and to the history judged added it to the queue, and the run ended without waiting for the queue; under merge.dryRun nothing was written; without the switch or the grant the run records it is merge-ready. A condition that does not hold is recorded, and nothing is queued or merged."
+        : "Pull request merge (docs/design-pr-maintain.md §14): read again at Merge time, the pull request is open, not a draft, at the head Describe judged, carries none of the profile's merge.blockLabels, GitHub calls it clean, its latest review by the maintainer is an approval given on that head, and every check suite of the head completed and passed. Then, when merging is enabled and the runner grants it (graphloom.github/merge-pull-request on github.mergeTokenEnv), it was squash-merged at that head with a message composed from the summarizer's checked subject and body plus the closing references and co-author trailers the graph adds (the pull request's own title when the summarizer's answer is not used); under merge.dryRun the message was composed and nothing written; without the switch or the grant the run records it is merge-ready. A condition that does not hold is recorded, and nothing is merged.",
       evidenceSchema: "github-write-v1",
     },
     {
@@ -314,6 +318,7 @@ export function advanceMaintain(view: RunView): GraphDecision {
   if (!accepted(view, CHECK_STAGE)) return check(ctx, pull);
   if (!accepted(view, PUSH_STAGE)) return push(ctx, pull);
   const pushed = pushing(view.evidence, pull, view.candidateDigest);
+  if (pushed.kind === "queued") return complete(OUTCOME.queued, pushed.reason, pushed.refs);
   if (pushed.kind !== "done") return supervise({ reason: "Push is accepted, but its evidence no longer shows the push" }, "escalate a Push that does not read back");
   return complete(pushed.outcome === "pushed" ? OUTCOME.pushed : OUTCOME.superseded, `${pushed.reason}; rebased onto ${pull.baseRef}${pushed.compose.mode === "squashed" ? ` as one commit (the ${pushed.compose.prCommits} commits did not replay as they were)` : ""}`, [pushed.result.record.ref]);
 }
@@ -570,6 +575,7 @@ function push(ctx: Context, pull: PullSnapshot): GraphDecision {
     }
     case "failed":
       return failedStop(state, "rebased commits cannot be composed");
+    case "queued":
     case "done":
       return validate({ stageId: PUSH_STAGE }, `validate Push: ${state.reason}`);
     case "push": {
@@ -595,6 +601,12 @@ function push(ctx: Context, pull: PullSnapshot): GraphDecision {
           return stop({ needs: "authority", reason: "push refused", blocker: `pushing ${compose.commit.slice(0, 12)} to ${pull.headRef} was refused (${last.outcome}): ${clip(last.summary, 1_200)}. Nothing was pushed. Push it yourself if it should be: ${manual}`, evidenceRefs: [last.record.ref], retryable: false }, "stop: the push was refused");
         }
       }
+      // With the merge queue (§19.6) the queue is read right before each push: GitHub would merge the queued head without the push. An entry is `queued` above.
+      if (queueMode(profile.maintain)) {
+        const queue = queueRead(view.evidence, pull.number, PUSH_STAGE, (record) => isStaleFailure(record, view), state.since);
+        if (queue.kind === "none") return sendJob(view, queueReadJob(profile, pull, PUSH_STAGE, `read whether pull request #${pull.number} is in the merge queue right before pushing to ${pull.headRef}`));
+        if (queue.kind === "failed") return queueUnread(`the rebased pull request #${pull.number} was not pushed: ${queue.reason}`, queue.refs);
+      }
       return send(
         view,
         {
@@ -611,6 +623,9 @@ function push(ctx: Context, pull: PullSnapshot): GraphDecision {
     }
   }
 }
+
+/** The branch may be written only when it is known that no merge queue entry is of it; a resume reads again. */
+const queueUnread = (reason: string, refs: string[]): GraphDecision => stop({ needs: "environment", reason: "merge queue cannot be read", blocker: `${reason}. A push to a queued pull request is left out of its merge, so nothing is written until the queue is read. A resume reads it again.`, evidenceRefs: refs.slice(-10), retryable: true }, "stop: the merge queue cannot be read before writing to the branch");
 
 // ---------------------------------------------------------------------------
 // The contributor loop (docs/design-pr-maintain.md §13): Describe, then Update, Approve or Hold
@@ -670,12 +685,15 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
     case "end":
       if (profile.maintain.route?.enabled === true) return route(ctx, pull, told, staleUnless(ROUTE_STAGE));
       return complete(OUTCOME.documentsOnly, told(`pull request #${pull.number} changes documents only: labelled, nothing else to do`), described.refs);
+    case "queued":
+      return complete(described.queuedHere === true ? OUTCOME.queued : OUTCOME.mergeWaiting, described.reason, described.refs);
     case "hold":
       return hold(ctx, pull, described.hold!, told);
     case "update": {
       const state = updating(view.evidence, pull, profile, staleUnless(UPDATE_STAGE), executorGranted(view, UPDATE_PULL_BRANCH.id) !== false);
       if (!accepted(view, UPDATE_STAGE)) {
         if (state.kind === "job") return sendJob(view, state.job);
+        if (state.kind === "failed" && state.unread === true) return queueUnread(state.reason, state.refs);
         if (state.kind === "failed") return stop({ needs: "environment", reason: "update outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the head first, so an update that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: the branch update's outcome is unknown");
         return validate({ stageId: UPDATE_STAGE }, `validate Update: ${state.reason}`);
       }
@@ -684,7 +702,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
         // but under `update.scope: "all"` only where the maintainer's approval is in force (§13.4).
         return approve(ctx, { ...pull, headSha: state.newHead }, (summary) => told(`${state.reason}. ${summary}`), staleUnless, true, state.refs, OUTCOME.updated, { path: "update", approval: described.approval });
       }
-      if (state.kind === "done") return complete(state.outcome === "updated" ? OUTCOME.updated : OUTCOME.superseded, told(state.reason), state.refs);
+      if (state.kind === "done") return complete(state.outcome === "updated" ? OUTCOME.updated : state.outcome === "queued" ? OUTCOME.queued : OUTCOME.superseded, told(state.reason), state.refs);
       // GitHub's branch update reports a conflict (its merge state was not yet computed when the pull request was read): when the
       // conflict can only be the changelog's, the run goes on to Integrate, as for a conflict Inspect already saw (§13.5).
       if (state.kind === "hold" && state.hold.id === "update-conflict" && described.changelogConflict) return integrateAndPush(ctx, pull, described.approval, told, staleUnless);
@@ -695,14 +713,17 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
       return integrateAndPush(ctx, pull, described.approval, told, staleUnless);
     case "merge": {
       // Merge (docs/design-pr-maintain.md §14): every condition read again, the message composed, the squash merge bound to the head.
-      const state = merging(view.evidence, pull, profile, staleUnless(MERGE_STAGE), executorGranted(view, MERGE_PULL_REQUEST.id) !== false);
+      // With `merge.via: "queue"` (§19) the same conditions, and the pull request is added to the merge queue instead.
+      const viaQueue = queueMode(profile.maintain);
+      const state = merging(view.evidence, pull, profile, staleUnless(MERGE_STAGE), executorGranted(view, viaQueue ? ENQUEUE_PULL_REQUEST.id : MERGE_PULL_REQUEST.id) !== false);
       if (!accepted(view, MERGE_STAGE)) {
         if (state.kind === "job") return sendJob(view, state.job);
         if (state.kind === "summarize") return classifyJob(view, state.request satisfies SummarizeRequest, COMMIT_MESSAGE_CONTRACT, "Write the squash commit's subject and body");
+        if (state.kind === "failed" && viaQueue) return stop({ needs: "environment", reason: "merge queue outcome unknown", blocker: `${state.reason}. A resume judges the pull request again and reads the queue first, so it is not added twice.`, evidenceRefs: state.refs, retryable: true }, "stop: whether the pull request was added to the merge queue is unknown");
         if (state.kind === "failed") return stop({ needs: "environment", reason: "merge outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a merge that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: a merge's outcome is unknown");
         return validate({ stageId: MERGE_STAGE }, `validate Merge: ${state.reason}`);
       }
-      if (state.kind === "done") return complete(state.outcome === "merged" ? OUTCOME.merged : state.outcome === "merge-ready" ? OUTCOME.mergeReady : state.outcome === "merge-dry-run" ? OUTCOME.mergeDryRun : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.mergeWaiting, told(state.reason), state.refs);
+      if (state.kind === "done") return complete(state.outcome === "merged" ? OUTCOME.merged : state.outcome === "queued" ? OUTCOME.queued : state.outcome === "queue-dry-run" ? OUTCOME.queueDryRun : state.outcome === "merge-ready" ? OUTCOME.mergeReady : state.outcome === "merge-dry-run" ? OUTCOME.mergeDryRun : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.mergeWaiting, told(state.reason), state.refs);
       return supervise({ reason: "Merge is accepted, but its evidence no longer reads back" }, "escalate a Merge that does not read back");
     }
     case "approve": {
@@ -736,6 +757,7 @@ function integrateAndPush(ctx: Context, pull: PullSnapshot, approval: ApprovalSt
     return push(ctx, pull);
   }
   if (held !== undefined) return hold(ctx, pull, held, told);
+  if (pushed.kind === "queued") return complete(OUTCOME.queued, told(pushed.reason), pushed.refs);
   if (pushed.kind !== "done") return supervise({ reason: "Push is accepted, but its evidence no longer shows the push" }, "escalate a Push that does not read back");
   const summary = told(`${pushed.reason}; rebased onto ${pull.baseRef}, its changelog's conflict merged deterministically${state.changelog !== undefined ? ` (${state.changelog})` : ""}`);
   if (pushed.outcome !== "pushed") return complete(OUTCOME.superseded, summary, [pushed.result.record.ref]);

@@ -263,6 +263,16 @@ describe.skipIf(GO === undefined)("pr-maintain on a Go repository", () => {
     expect(env.remote("rev-parse", "fix/7")).toBe(moved);
   }, 600_000);
 
+  it("with merge.via: queue a pull request in the merge queue is not pushed: the run ends queued, and the branch keeps its head (§19.6)", async () => {
+    const env = await makeEnv([{ "greet.go": GREET }], { "farewell.go": "package widget\n\n// Bye parts.\nfunc Bye() string { return \"bye\" }\n" }, { maintain: { merge: { via: "queue" } } });
+    env.github.mergeQueues.set("main", []);
+    env.github.queueAdd(7, "dev");
+    const report = await createController().run({ taskPath: env.ws.taskPath, runner: runner(env, resolver({})), stateRoot: env.ws.stateRoot, runId: "prm-queued" });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome).toMatchObject({ label: "queued", nothingToDeliver: true });
+    expect(env.remote("rev-parse", "fix/7")).toBe(env.head);
+  }, 600_000);
+
   it("stops before pushing when pushing is not enabled, leaving the rebased, checked branch for the operator", async () => {
     const env = await makeEnv([{ "greet.go": GREET }], { "farewell.go": "package widget\n\n// Bye parts.\nfunc Bye() string { return \"bye\" }\n" });
     const report = await createController().run({ taskPath: env.ws.taskPath, runner: runner(env, resolver({}), {}), stateRoot: env.ws.stateRoot, runId: "prm-no-push" });
