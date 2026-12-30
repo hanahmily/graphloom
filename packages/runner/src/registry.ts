@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import os from "node:os";
@@ -876,6 +876,7 @@ export function createChildExecutorRunner(
             child.kill("SIGTERM");
           }
         };
+        const gone = () => child.exitCode !== null || child.signalCode !== null;
         /** `executing`: the executor may still be running, so it gets the stop grace to clean up. */
         const finish = (result: JobResult, executing = true) => {
           if (settled) return;
@@ -889,7 +890,6 @@ export function createChildExecutorRunner(
           const settle = () => {
             void containment.end().then(() => resolve(redactCredentials(result, options.credentials)));
           };
-          const gone = () => child.exitCode !== null || child.signalCode !== null;
           if (!executing || gone()) {
             child.kill("SIGKILL");
             // Killing the sandbox kills its whole pid namespace; settle only once it has gone.
@@ -951,6 +951,8 @@ export function createChildExecutorRunner(
             finish(failed(`executor sent ${msg.kind} without a positive integer seq`));
             return;
           }
+          // Of a worker that has exited only what it reports still counts: a request it left must not start work nobody waits for.
+          if ((msg.kind === "tool_call" || msg.kind === "model_call") && gone()) return;
           if (msg.kind === "tool_call") {
             const seq = msg.seq;
             const answer = (result: ToolCallResult) =>
@@ -1062,30 +1064,19 @@ export function createChildExecutorRunner(
           current.on("error", (err) => {
             finish(failed(`executor child spawn failed: ${err.message}`), false);
           });
-          current.on("exit", (code) => {
+          onceDrained(current, () => settled, (code, closed) => {
+            // The executor's reply may have been the last thing read: it is the job's result, whatever the exit code.
             if (settled) return;
-            if (!confinedLaunch || code === 0 || timedOut || attempt >= SANDBOX_SETUP_ATTEMPTS) {
+            // Whether the command ran is read from bubblewrap's status and standard error; a launch that did not close is not started again.
+            const neverRan = confinedLaunch && code !== 0 && attempt < SANDBOX_SETUP_ATTEMPTS && closed && sandboxSetupHitTransientMount(ownStderr.join(""), status);
+            if (!neverRan || timedOut || ctx.signal?.aborted) {
               exited(code);
               return;
             }
-            // Whether the command ran is read from bubblewrap's status and standard error, so both are read
-            // to their end (`close`) before deciding; a launch that does not close soon is not started again.
-            let cap: NodeJS.Timeout | undefined;
-            const decide = (closed: boolean) => {
-              clearTimeout(cap);
-              if (settled) return;
-              const neverRan = closed && sandboxSetupHitTransientMount(ownStderr.join(""), status);
-              if (!neverRan || timedOut || ctx.signal?.aborted) {
-                exited(code);
-                return;
-              }
-              retryTimer = setTimeout(() => {
-                retryTimer = undefined;
-                if (!settled && !timedOut) start();
-              }, sandboxSetupBackoffMs(attempt));
-            };
-            cap = setTimeout(() => decide(false), SANDBOX_CLOSE_WAIT_MS);
-            current.once("close", () => decide(true));
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined;
+              if (!settled && !timedOut) start();
+            }, sandboxSetupBackoffMs(attempt));
           });
           send(req);
           // Without a controller port nothing more is sent; closing stdin lets the worker exit.
@@ -1099,8 +1090,28 @@ export function createChildExecutorRunner(
   return options.sandbox !== true && served.has(BUILTIN_COMMAND_EXECUTOR_ID) ? withDockerConfinement(runner, options.docker) : runner;
 }
 
-/** How long an exited sandbox's status and standard error may take to close before it is judged without them. */
-const SANDBOX_CLOSE_WAIT_MS = 2_000;
+/** How long an exited worker's output may take to close before it is judged without the rest (a process it left behind may hold it open). */
+const CLOSE_WAIT_MS = 2_000;
+
+/**
+ * Call `decide` once, after `child` exited and its output was read to the end. Node may report the exit before it has read what the
+ * child wrote last, so deciding on `exit` alone can lose a reply that was sent. `closed`: false when the output did not close in time.
+ * Nothing is waited for once `settled`: nobody reads the output any more, so it may not close.
+ */
+function onceDrained(child: ChildProcess, settled: () => boolean, decide: (code: number | null, closed: boolean) => void): void {
+  child.once("exit", (code) => {
+    if (settled()) return;
+    const closed = () => {
+      clearTimeout(cap);
+      decide(code, true);
+    };
+    const cap = setTimeout(() => {
+      child.removeListener("close", closed);
+      decide(code, false);
+    }, CLOSE_WAIT_MS);
+    child.once("close", closed);
+  });
+}
 
 /** Bound on a pre-admission check; it loads the module and runs only the schema. */
 const CHECK_TIMEOUT_MS = 10_000;
@@ -1147,7 +1158,7 @@ async function checkInWorker(options: {
       done(msg.kind === "checked" && typeof msg.refusal === "string" ? msg.refusal : undefined);
     });
     child.on("error", () => done(undefined));
-    child.on("exit", () => done(undefined));
+    onceDrained(child, () => settled, () => done(undefined));
     child.stdin.on("error", () => undefined);
     child.stdin.end(`${JSON.stringify(options.request)}\n`);
   });
@@ -1190,12 +1201,14 @@ export async function describeExecutorModule(options: {
   child.stderr.on("data", (c: string) => stderr.push(c));
   child.stdin.on("error", () => undefined);
   return await new Promise<DescribedExecutor[]>((resolve, reject) => {
+    let answered = false;
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       reject(new Error(`describing ${entry} timed out`));
     }, options.timeoutMs ?? 10_000);
     const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
     rl.on("line", (line) => {
+      answered = true;
       let msg: { kind?: string; executors?: DescribedExecutor[]; message?: string };
       try {
         msg = parseExecutorReply(line) as typeof msg;
@@ -1210,7 +1223,7 @@ export async function describeExecutorModule(options: {
       if (msg.kind === "described" && Array.isArray(msg.executors)) resolve(msg.executors);
       else reject(new Error(msg.message ?? `unexpected describe reply from ${entry}`));
     });
-    child.on("exit", (code) => {
+    onceDrained(child, () => answered, (code) => {
       clearTimeout(timer);
       reject(new Error(`executor module ${entry} exited (code=${String(code)}): ${stderr.join("").trim()}`));
     });
