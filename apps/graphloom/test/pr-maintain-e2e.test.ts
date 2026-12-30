@@ -17,7 +17,8 @@ import { createController, loadRunState } from "@graphloom/controller";
 import { commandBinding, commandExecutorPackage } from "@graphloom/executor-command";
 import { githubBinding, githubExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
 import { startFakeGitHub, type FakeGitHub } from "@graphloom/executor-github/testing";
-import { createScope, createTaskWorkspace, execFileAsync, goVersion, repoRoot, type TaskWorkspace } from "@graphloom/testkit";
+import { createScope, createTaskWorkspace, goVersion, type TaskWorkspace } from "@graphloom/testkit";
+import { buildOnce } from "./build-once.js";
 
 const GO = goVersion();
 const scope = createScope();
@@ -28,8 +29,8 @@ let goCache = "";
 const fileScope = createScope();
 beforeAll(async () => {
   goCache = await fileScope.tempDir("pr-maintain-gocache-");
-  await execFileAsync("npm", ["run", "build", "-w", "@graphloom/plugin-pr-maintain"], { cwd: repoRoot });
-}, 180_000);
+  await buildOnce("@graphloom/plugin-pr-maintain", 180_000);
+}, 200_000);
 afterAll(() => fileScope.dispose());
 
 const GO_MOD = "module example.com/widget\n\ngo 1.21\n";

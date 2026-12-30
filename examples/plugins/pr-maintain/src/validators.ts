@@ -14,6 +14,7 @@ import { rereviewing } from "./rereview.js";
 import { reapproving } from "./reapprove.js";
 import { triaging } from "./triage.js";
 import { merging } from "./merge.js";
+import { removalToJudge, removalTriaging } from "./removal.js";
 import { loadProfile, type Profile } from "./profile.js";
 import { requestedPull, type PullRef } from "./request.js";
 
@@ -132,7 +133,10 @@ export const mergedValidator: Validator = {
     if (!("all" in t)) return t;
     const c = contributorPull(t);
     if (!("pull" in c)) return c;
-    const s = merging(t.all, c.pull, t.profile);
+    // A head the queue removed is queued again only when Triage, in this run, judged that removal unrelated (§19.5).
+    const judged = removalToJudge(t.all, c.pull, t.profile) ? removalTriaging(t.all, c.pull, t.profile) : undefined;
+    if (judged !== undefined && judged.kind !== "requeue") return failed("the merge queue removed this head, and Triage did not judge the failure unrelated: nothing queues it again");
+    const s = merging(t.all, c.pull, t.profile, undefined, false, judged);
     if (s.kind === "done") return passed(s.reason, s.refs);
     if (s.kind === "failed") return failed(s.reason, s.refs);
     return inconclusive(`Merge has not finished: it still needs to ${s.kind === "job" ? s.job.summary : s.request.summary}`);
@@ -191,6 +195,13 @@ export const triagedValidator: Validator = {
     if (!("all" in t)) return t;
     const c = contributorPull(t);
     if (!("pull" in c)) return c;
+    // A head the merge queue removed, on its way to Merge (§19.5), is not ci.triage's.
+    const d = describing(t.all, c.pull, t.profile);
+    if (d.kind === "done" && d.route === "merge" && removalToJudge(t.all, c.pull, t.profile)) {
+      const r = removalTriaging(t.all, c.pull, t.profile);
+      if (r.kind === "done" || r.kind === "requeue") return passed(r.reason, r.refs);
+      return r.kind === "job" ? inconclusive(`Triage has not finished: it still needs to ${r.job.summary}`) : failed(r.reason, r.refs);
+    }
     if (t.profile.maintain.ci?.triage?.enabled !== true) return failed("the profile does not enable ci.triage: nothing reruns a failed check");
     const s = triaging(t.all, c.pull, t.profile);
     if (s.kind === "done" || s.kind === "route") return passed(s.reason, s.refs);

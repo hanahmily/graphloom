@@ -36,7 +36,9 @@ describe("merge.via and merge.queue", () => {
     const merged = (p: ReturnType<typeof profile>) => definitionFor(p).requirements.find((r) => r.id === "merged")!.statement;
     expect(merged(direct)).toContain("Pull request merge (docs/design-pr-maintain.md §14)");
     expect(merged(profile())).toContain("enqueue-pull-request");
-    expect({ ...definitionFor(profile()), requirements: [] }).toEqual({ ...definitionFor(direct), requirements: [] });
+    // Its own statements and the one edge Triage -> Merge (removal.test.ts) aside, the definition is the same.
+    const rest = (p: ReturnType<typeof profile>) => { const d = definitionFor(p); return { ...d, requirements: [], edges: d.edges!.filter((e) => !(e.from === "triage" && e.to === "merge")) }; };
+    expect(rest(profile())).toEqual(rest(direct));
   });
 
   it("refuses what it does not know", () => {
@@ -56,7 +58,7 @@ describe("merge.via and merge.queue", () => {
 describe("where a pull request stands with the queue", () => {
   const of = (fields: Record<string, unknown>) => standing(queueItemOf(item(fields))!);
 
-  it("any removal at the current head means it is not added again, whatever the reason and whoever added it", () => {
+  it("a removal at the current head counts, whatever the reason and whoever added it", () => {
     for (const reason of ["failed_checks", "manual", "merge_conflict", "something_new"]) expect(of({ events: events("+1", `-2 ${reason}`) })).toMatchObject({ kind: "removed", times: 1, last: { reason } });
     expect(of({ events: events("+1", "-2 failed_checks", "+3", "-4 failed_checks") })).toMatchObject({ kind: "removed", times: 2 });
     expect(of({ events: events("+1", "-2") })).toMatchObject({ kind: "removed", last: { reason: null } });
@@ -170,15 +172,37 @@ describe("the loop's selection with merge.via: queue", () => {
     for (const n of [3, 4, 6]) expect(reason(n)).toContain("in the merge queue");
   });
 
-  it("never offers one the queue removed at this head, one with an unread or incomplete history, a blocked one, or one whose base has no queue", () => {
+  it("offers one whose checks failed in the queue at this head under a subject of that removal: the first while there is room, a second one always", () => {
+    const stamp = (minute: number) => ((Date.parse("2026-12-06T00:00:00Z") / 1000) + minute * 60).toString(36);
+    const base = BASE.slice(0, 12);
+    const once = [past(2, { events: events("+1", "-2 failed_checks") })];
+    const twice = [past(2, { events: events("+1", "-2 failed_checks", "+3", "-4 failed_checks") })];
+    const group = { group: "merge-queue:acme/widget" };
+    expect(both(set(), [ready(2)], once).candidates).toEqual([{ key: `${key(2)}-queue-r${stamp(2)}-${base}-live`, taskArgs: [`acme/widget#2 at ${sha(2)}`], exclusive: "merge-queue", ...group }]);
+    expect(both(set(), [ready(2)], twice).candidates).toEqual([{ key: `${key(2)}-queue-r${stamp(4)}-${base}-live`, taskArgs: expect.any(Array), ...group }]);
+    // Waiting on its author: one more look per removal, not one per base.
+    expect(both(set(), [ready(2, { labels: ["bug", "gl:awaiting-author"] })], once).candidates[0]!.key).toBe(`${key(2)}-queue-r${stamp(2)}-live`);
+    expect(both(set({ dryRun: true }), [ready(2)], once).candidates).toEqual([{ key: `${key(2)}-queue-r${stamp(2)}`, taskArgs: expect.any(Array) }]);
+    const mine = [4, 5, 6].map((n) => ready(n, { queueEntry: entry() }));
+    const queuedPast = mine.map((i) => past(i.number as number, { queueEntry: entry() }));
+    expect(both(set(), [...mine, ready(2)], [...queuedPast, ...once])).toMatchObject({ candidates: [], skipped: expect.arrayContaining([{ key: key(2), reason: expect.stringContaining("queue full") }]) });
+    expect(both(set(), [...mine, ready(2)], [...queuedPast, ...twice]).candidates).toHaveLength(1);
+    // Merging switched off judges nothing.
+    expect(both(set({ enabled: false }), [ready(2)], once).candidates).toEqual([]);
+  });
+
+  it("never offers one removed at this head for another reason, one with an unread or incomplete history, a blocked one, or one whose base has no queue", () => {
     const why = (fields: Record<string, unknown>, history: Record<string, unknown>[] | string): string => {
       const reply = loopCandidates(round2(set(), [ready(2, fields)], history)) as Reply;
       expect(reply.candidates).toEqual([]);
       return reply.skipped!.find((s) => s.key === key(2))!.reason;
     };
-    expect(why({}, [past(2, { events: events("+1", "-2 failed_checks") })])).toBe("removed from the merge queue at this head (failed_checks, by github-merge-queue, 2026-12-06T00:02:00.000Z): not added again; push a new head, or add it by hand");
+    expect(why({}, [past(2, { events: events("+1", "-2 merge_conflict") })])).toBe("removed from the merge queue at this head (merge_conflict, by github-merge-queue, 2026-12-06T00:02:00.000Z): not added again; push a new head, or add it by hand");
     expect(why({}, [past(2, { events: events("+1", "-2 failed_checks", "+3", "-4 manual") })])).toContain("2 times, last (manual");
+    expect(why({}, [past(2, { events: events("+1", "-2 something_new") })])).toContain("(something_new, by github-merge-queue");
     expect(why({}, [past(2, { complete: false })])).toContain("not read whole");
+    expect(why({}, [past(2, { complete: false, events: events("+1", "-2 failed_checks") })])).toContain("not read whole");
+    expect(why({}, [past(2, { events: events("+1", "-2 failed_checks", "+3") })])).toContain("neither as an entry nor as removed");
     expect(why({}, "GitHub returned 502")).toContain("could not be read (GitHub returned 502)");
     expect(why({}, [])).toContain("not read this tick");
     expect(why({}, [past(2, { headSha: "c".repeat(40) })])).toContain("not read this tick");

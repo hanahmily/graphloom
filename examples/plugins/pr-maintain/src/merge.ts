@@ -8,7 +8,7 @@
  * has no state of its own, so the graph and its validator replay it alike.
  *
  * With `merge.via: "queue"` (§19.4) the same conditions are read, and the pull request is added to GitHub's merge queue instead:
- * the queue's history is judged and its entries counted, the reviews are read once more as the last read before the write, and the
+ * the queue's history is judged (a removal at this head stops it, but for the first one when Triage judged its failure unrelated, §19.5) and its entries counted, the reviews are read once more as the last read before the write, and the
  * run ends `queued` without waiting. GitHub composes that commit, so no message is written.
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
@@ -18,7 +18,7 @@ import { ADD_LABELS, CODING_AGENT, DESCRIBE_STAGE, ENQUEUE_PULL_REQUEST, GET_PUL
 import { headApproved, maintainerApproves, type NextJob, type Stale } from "./contributor.js";
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import type { Profile } from "./profile.js";
-import { entryText, fullText, queuedBy, queueEntryOf, queueMode, queueRead, queueReadJob, removedText, standing } from "./queue.js";
+import { checksFailed, entryText, fullText, queuedBy, queueEntryOf, queueMode, queueRead, queueReadJob, removalText, removedText, standing } from "./queue.js";
 
 const never: Stale = () => false;
 const lower = (s: string): string => s.toLowerCase();
@@ -52,7 +52,8 @@ const clipped = (text: string, max = 300): string => (text.length <= max ? text 
 /** A check suite is passing when it completed with a conclusion that blocks nothing. */
 const PASSING = new Set(["success", "neutral", "skipped"]);
 
-export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, stale: Stale = never, granted = false): Merging {
+/** `again`: the one removal at this head that Triage judged unrelated in this run (§19.5): only that one does not stop the queueing. */
+export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, stale: Stale = never, granted = false, again?: { removal: string }): Merging {
   const { owner, repo } = profile;
   const config = profile.maintain.merge;
   const head12 = short(p.headSha);
@@ -129,7 +130,9 @@ export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
     const s = standing(item);
     if (s.kind === "queued") return s.entry.atHead === true ? { kind: "done", outcome: "queued", refs, reason: `pull request #${p.number} at ${head12} is already in the merge queue (${entryText(s.entry)})` } : waiting(`not queued: it is in the merge queue already (${entryText(s.entry)}${s.entry.atHead === false ? "" : "; GitHub does not say for which head"})`);
     if (s.kind === "no-queue") return waiting(`not queued: merge.via is "queue" and ${p.baseRef} has no merge queue; it is not merged directly instead`);
-    if (s.kind === "removed") return waiting(`not queued: ${removedText(s)}`);
+    // Counted here again: a removal since Triage judged is a second one, whatever its reason.
+    const second = s.kind === "removed" && again !== undefined && s.settled && s.times === 1 && s.last.id === again.removal;
+    if (s.kind === "removed" && !second) return waiting(`not queued: ${again === undefined && checksFailed(s) && s.settled ? `${removalText(s)} after it was judged ready; judged next time` : removedText(s)}`);
     if (s.kind === "unknown") return waiting(`not queued: ${s.why}`);
     if (history.queue === undefined || !history.queue.complete) return waiting(`not queued: the entries of ${p.baseRef}'s merge queue were not all read, so they cannot be counted`);
     const mine = queuedBy(history.queue.entries, maintainer);
@@ -153,7 +156,7 @@ export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
 
     // (Q3) The reviews once more, as the last read before the write; step (2) above judges them.
     if (reviewsRead.index < history.index) return read(LIST_PULL_REVIEWS.id, reviewsInput, `read the reviews of pull request #${p.number} again right before queueing it: is ${head12} still approved?`);
-    if (config.dryRun) return { kind: "done", outcome: "queue-dry-run", refs, reason: `would queue pull request #${p.number} at ${head12} in ${p.baseRef}'s merge queue (approved by ${maintainer}, clean, every check passed; ${mine.length} of ${queue.maxQueued} queued); merge.dryRun is on, nothing was written` };
+    if (config.dryRun) return { kind: "done", outcome: "queue-dry-run", refs, reason: `would queue pull request #${p.number}${second ? " again" : ""} at ${head12} in ${p.baseRef}'s merge queue (approved by ${maintainer}, clean, every check passed; ${mine.length} of ${queue.maxQueued} queued); merge.dryRun is on, nothing was written` };
 
     // (Q4) The write, bound to the head and to the history judged. The run does not wait for the queue.
     if (enqueue === undefined) {

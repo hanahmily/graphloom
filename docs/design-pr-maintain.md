@@ -1083,6 +1083,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
+| 0.25.0 (built) | Answering a removal from the merge queue (§19.5, `merge.via: "queue"` only): a head removed for `failed_checks` is judged by Triage on the queue's own workflow run. The first time, with every failed job unrelated, Merge queues it once more over the new edge `triage -> merge`; otherwise it gets one comment naming the failed job and test and moves to `gl:awaiting-author` (outcome `queue-returned`). Any other reason is never queued again at that head. The edge is declared in queue mode only, so every other profile's definition is unchanged |
 | 0.24.1 (built) | Fix (#585): a run resumed after a write of unknown outcome is judged by its validators as the graph judged it. A validator sees no resume, so Triage's refused the receipt after the second rerun, and Approve and Re-approval read a failure from before the resume as their result (a run that approved ended `held` or `not-reapproved`). A failure that a later result of the same executor follows was tried again and no longer decides; job logs are matched by the job they name. A merge or an approval of unknown outcome, resumed on a runner without the grant, stops as unknown and no longer ends as "not enabled". Route and Re-review read only the latest result of each executor and needed no change |
 | 0.24.0 (built) | `merge.via: "queue"` (§19; default direct, whose selection, keys, reads and behaviour are unchanged): a merge-ready pull request is added to GitHub's merge queue instead of squash-merged, at most `merge.queue.maxQueued` (3) at a time, `merge.queue.firstLabel`'s first, one start per tick; the run ends `queued` without waiting. A queued pull request is left alone by every node. One the queue removed at its current head is not added again (answering a removal is part 3). No new node or edge |
 | 0.23.0 (built) | `ci.triage.scope: "approved"` (§18.7; default `"all"`, selection, keys and behaviour unchanged): only a pull request whose head is approved, as Merge counts it, has an unrelated failure rerun, with or without `gl:review-passed`, the approval read again right before the rerun; it is listed under its own key `…@<head12>-triage-approved…` and never reaches Route, so nothing is labelled or asked of its author. One that is not approved is never rerun: an unrelated failure ends its run with nothing written, a related one takes Route's red path. No new node or edge. Route also takes Describe's documents-only verdict for an approved documents-only pull request that reaches it through Approve or Triage, as its validator does: it is not routed |
@@ -1249,7 +1250,8 @@ touched it, with a squash commit whose message an agent rewrites to be short and
 This reverses "never merges" (§1, `AGENTS.md`) for exactly the case below.
 
 On a base branch with GitHub's merge queue, `merge.via: "queue"` replaces the last step, §14.4 and its message: the
-pull request is added to the queue (§19, built in 0.24.0 but for §19.5, answering a removal).
+pull request is added to the queue (§19), and one whose checks fail there is judged by Triage, queued once more or
+returned to its author (§19.5).
 
 ### 14.1 Merge-ready
 
@@ -2090,7 +2092,7 @@ through the controller, `pr-maintain-contributor.test.ts` reruns an approved pul
 without `gl:review-passed`, then sees the same failure write nothing and a green head reach Merge; an approval dismissed, unreadable or
 partly read before the rerun; one that is not approved; a related failure; the cap; and an approved documents-only pull request.
 
-## 19. Merge through GitHub's merge queue (decided 2026-12-29, issue #596; parts 1 and 2 built, 0.24.0)
+## 19. Merge through GitHub's merge queue (decided 2026-12-29, issue #596; built in 0.24.0 and 0.25.0)
 
 A repository that requires up-to-date branches makes every merge put every other approved pull request behind: each
 needs a branch update and a whole CI run before it can merge, one after the other. GitHub's merge queue tests the pull
@@ -2098,12 +2100,10 @@ requests together on the base they will land on, and merges them. With `merge.vi
 merge-ready pull request to that queue instead of squash-merging it (§14.4), and answers what the queue sends back.
 GraphLoom does not test, order or merge anything itself then: GitHub does.
 
-Built in three parts: the executors and this section (executor-github 0.21.0, built), putting a pull request in the
-queue (part 2, pr-maintain 0.24.0, built: §19.2, §19.4, §19.6, §19.7), and answering a removal (part 3, §19.5, not
-built). **Until part 3, a pull request with any removal at its current head, or with an incomplete history, is not
-queued again** by the loop or by a run, and nothing is commented or labelled for it: the reason says who or what took it
-out. A head that fails in the queue therefore enters it once and never goes round. A new head clears it, and a person
-may add the pull request again by hand. The controller, SDK, CLI and hub know nothing of merge queues.
+Built in three parts: the executors (executor-github 0.21.0), putting a pull request in the queue (pr-maintain 0.24.0:
+§19.2, §19.4, §19.6, §19.7), and answering a removal (0.25.0: §19.5 and the new edge of §19.3). A head that fails in the
+queue enters it at most twice through this loop and never goes round. A new head clears it, and a person may add the
+pull request again by hand. The controller, SDK, CLI and hub know nothing of merge queues.
 
 ### 19.1 What GitHub does (read on public repositories, 2026-12-29 and 30)
 
@@ -2145,10 +2145,14 @@ Closing keywords in the pull request's description close issues as they do for a
 - **Judging a `failed_checks` removal is Triage's** (§18.1): the same reads, `classifyJob` and signature table over the
   jobs of the queue's run. `describe → triage` exists, and Triage is terminal, so a related failure ends there.
 - **One edge is new: `triage → merge`**, for an unrelated failure that is queued again. It makes a new topology version
-  and no new node.
+  and no new node. The edge, and the two nodes' statements that go with it, are in the definition only with
+  `merge.via: "queue"`: every other profile's definition is the one it was, so its open runs resume and may take the new
+  bundle. A run of a queue profile started before 0.25.0 finishes on the bundle it is pinned to and refuses
+  `--update-plugin` ([graph topology §7.3](design-graph-topology.md)); the next tick starts one on the new.
 
 Judging a removal is part of `merge.via: "queue"` and does not depend on `ci.triage.enabled`: nothing is rerun, so
-`ci.triage.maxRerunsPerDay` does not apply. Its bound is once per head.
+`ci.triage.maxRerunsPerDay` does not apply. Its bound is once per head. It is done only while `merge.enabled` or
+`merge.dryRun` is on; with both off the loop skips the removed pull request with the reason.
 
 ### 19.4 Putting a pull request in the queue
 
@@ -2173,10 +2177,10 @@ off by default: without it, and with `maxLiveRuns` above 1, runs started on two 
 One history read takes 50 pull requests; of more, each tick reads others.
 
 **What `maxQueued` counts.** The entries whose `enqueuer` is `loop.author`, the account of the merge token. An entry
-another person added does not count, and does not stop this loop. Each base branch has its own queue and its own count. One the maintainer adds by hand *with that same
-account* counts: GitHub does not tell the two apart, and counting it errs on the side of fewer entries. If the token
-belongs to another account the count would stay 0, so a run whose new entry names an enqueuer other than `loop.author`
-says so in its result.
+another person added does not count, and does not stop this loop. Each base branch has its own queue and its own count.
+One the maintainer adds by hand *with that same account* counts: GitHub does not tell the two apart, and counting it
+errs on the side of fewer entries. If the token belongs to another account the count would stay 0, so a run whose new
+entry names an enqueuer other than `loop.author` says so in its result.
 
 **The run.** Merge reads the pull request, its check suites and the queue history, judges §14.1 and §19.5 again, counts
 the queue again (`list-queue-history` with `base`), sets the label, reads the queue once more when it wrote one, reads
@@ -2202,13 +2206,10 @@ stands behind it.
 
 ### 19.5 A pull request the queue removed
 
-Part 3, not built. What is built instead is stated at the top of §19: every row below with a removal is "not queued
-again at this head". Which removals are of this head is built.
-
 Everything is read from GitHub: the queue history, the comments and the labels. Only additions and removals of the
 **current head** count, whoever made them. A removal belongs to the head its addition was made for: one taken out after
-a push, but added before it, is the older head's. If GitHub does not say when the head appeared, or the history is incomplete,
-every event read counts, and a pull request with an incomplete one is not queued.
+a push, but added before it, is the older head's. If GitHub does not say when the head appeared, or the history is
+incomplete, every event read counts, and a pull request with an incomplete one is neither queued nor returned.
 
 | Newest removal at this head | Removals at this head | What happens |
 | --- | --- | --- |
@@ -2219,10 +2220,28 @@ every event read counts, and a pull request with an incomplete one is not queued
 | `manual`, or anything else | any | never queued again at this head; the loop's reason names who removed it and the reason as GitHub spells it |
 | `merged` | any | nothing: it is merged |
 
-**Returned to the author**: one comment that names the failed job, the test when the log names one, and the queue's run,
-with the marker `<!-- graphloom-merge-queue: <head12> <beforeCommit12> -->`; then the guarded transition to
-`gl:awaiting-author`. The comment comes first, so a run interrupted between the two finds its marker and writes the
-label only. The run ends `queue-returned`.
+**The queue's run** is found by `beforeCommit` among the `merge_group` workflow runs. GitHub removes an entry when the
+first required check fails, so other jobs may still be going: the failed ones count already. With none known, or a log
+that is not there yet while its run is going, or more than 8 runs to look into, nothing is decided (`merge-waiting`)
+and a later run judges. The table's "cannot be found or read" is taken literally: a token that may not read Actions
+returns every removed pull request with a comment that says so. What is not known whole is ambiguous: more than 4
+failed runs or 6 failed jobs, a workflow that failed to start, no failed job.
+
+**Queued again.** Triage hands Merge the one removal it judged. Merge reads the pull request, its approval, its checks,
+the history and the count exactly as for the first time (§19.4), the reviews last, and queues only if that removal is
+still the only one at this head.
+
+**Returned to the author**: one comment that names the failed job, the test when the log names one, and the queue's
+run, with the marker `<!-- graphloom-merge-queue: <head12> <beforeCommit12> -->` (`none` when GitHub named no commit);
+then the guarded transition to `gl:awaiting-author`. The pull request, the queue history and the comments are read once
+more right before the first write, and everything is judged again when a write failed and the run is resumed. The run
+ends `queue-returned`. Names from GitHub and from a log are in code spans, so they mention nobody.
+
+The comment comes first, so a run interrupted between the two finds its marker and writes the label only. A second
+hidden line of the comment names the stage label it was written over, and the label is finished only while that is
+still the one there: one a person removed or changed later is not put back. (A pull request that had no stage label is
+the exception: there a removed label cannot be told from one never written.) It moves from no stage label or from
+`gl:review-passed`; any other is another stage's or the maintainer's, and then the comment alone is written.
 
 **What stops the same head from going round.** A pull request that fails for a real reason keeps its approval, stays
 green on its own checks, and is merge-ready by §14.1. Three things on GitHub stop it, and any one is enough: the marker
@@ -2265,25 +2284,29 @@ scheduled ones.
 | Subject | When |
 | --- | --- |
 | `github:<o>/<r>#<N>@<head12>-queue-<base12>-live` | first time at this head |
-| `github:<o>/<r>#<N>@<head12>-queue-r<stamp>-<base12>-live` | after a removal (`<stamp>`: its time in base 36); part 3 |
-| the same without `-<base12>-live` | dry run, or `merge.enabled` off |
+| `github:<o>/<r>#<N>@<head12>-queue-r<stamp>-<base12>-live` | after a `failed_checks` removal (`<stamp>`: its time in base-36 seconds) |
+| `github:<o>/<r>#<N>@<head12>-queue-r<stamp>-live` | the same while it carries `gl:awaiting-author`: one look per removal, since a returned one needs no more |
+| the same without `-<base12>-live` | dry run, or (first time only) `merge.enabled` off |
 
-One subject runs once. The removal's stamp offers a head again after the queue returned it; the base's commit offers it
-again after a run that queued nothing (the queue had filled, the pull request was briefly unsettled) once anything has
-merged. That repeats a run, never a write: §19.5 is judged from GitHub each time.
+One subject runs once. A first removal may take a place in the queue again, so it is offered only while there is room
+and one starts per tick, like any other; after a second there is nothing to queue, and it is offered at once. The
+removal's stamp offers a head again after the queue returned it; the base's commit offers it again after a run that
+queued nothing (the queue had filled, the pull request was briefly unsettled) once anything has merged. That repeats a
+run, never a write: §19.5 is judged from GitHub each time.
 
 | Outcome | Meaning |
 | --- | --- |
 | `queued` | added to the queue, or found in it at this head; the result names the position |
 | `queue-dry-run` | `merge.dryRun`: "would queue", "would queue again" or "would return to the author", with the evidence; nothing was written |
-| `queue-returned` | commented and labelled for the author; part 3 |
+| `queue-returned` | this run commented for the author, or wrote the label an interrupted one owed |
 | `merge-ready` | merging is off, or the runner config has no `github.mergeTokenEnv` |
-| `merge-waiting` | a condition no longer holds, the queue is full, the base has no queue, or GitHub refused; the reason says which. Never a direct merge instead |
+| `merge-waiting` | a condition no longer holds, the queue is full, the base has no queue, GitHub refused, or this head was returned already; the reason says which. Never a direct merge instead |
 | `superseded`, `merged` | the head or the queue history moved; the pull request was merged meanwhile |
 
-A dry run reads and judges everything, writes no label, comment or entry, and has its own subject, so turning it off
-offers the head again. A refusal for a permission ends `merge-waiting` naming the token question; an unknown outcome
-after the executor's own second look is a retryable stop.
+Without `github.writeTokenEnv` a return stops for the operator (`returning to the author not enabled`); a write that
+fails stops the run, and a resume goes on where it was. A dry run reads and judges everything, writes no label, comment
+or entry, and has its own subject, so turning it off offers the head again. A refusal for a permission ends
+`merge-waiting` naming the token question; an unknown outcome after the executor's own second look is a retryable stop.
 
 ### 19.8 The executors (executor-github 0.21.0)
 
@@ -2314,20 +2337,24 @@ after the executor's own second look is a retryable stop.
 
 ### 19.9 Limits, verification, rollout
 
-**Limits.** GitHub composes the commit message. The digest shows `queued`, not `merged`, and no run ends when the pull
-request lands. One loop per repository is assumed for the count. GitHub records no time for a plain push, so an entry of
-an older head is recognised by the new head's first check suite: for a commit of a fork that was checked elsewhere
-before (a stacked pull request) the warning of §19.6 may be missing; nothing is queued by that mistake. A repository
-whose approvals GitHub does not dismiss on a push relies on the run's own reading, as today.
+**Limits.** A first removal that a run could not decide or queue is looked at again when the base moves, not before.
+While other jobs of the queue's run are going, a later related failure is not seen; the second try is then the last.
+GitHub composes the commit message. The digest shows `queued`, not `merged`, and no run ends when the pull request
+lands. One loop per repository is assumed for the count. GitHub records no time for a plain push, so an entry of an
+older head is recognised by the new head's first check suite: for a commit of a fork that was checked elsewhere before
+(a stacked pull request) the warning of §19.6 may be missing; nothing is queued by that mistake. A repository whose
+approvals GitHub does not dismiss on a push relies on the run's own reading, as today.
 
 **Verification.** Part 1: `executors/github/src/enqueue.test.ts` has every outcome above, and the history in the shape
 of arrow-rs #12806. Part 2: `examples/plugins/pr-maintain/test/queue.test.ts` has the tables of §19.2, §19.4 and §19.6,
 and that a profile without `merge.via` gives the same candidates, reads and definition as before on a repository with a
-queue. `apps/graphloom/test/pr-maintain-contributor.test.ts` and `pr-maintain-e2e.test.ts` run it through the controller
-against the fake GitHub's queue: queued, already queued, removed at this head, full, no queue, dry run, no token, a head
-moved, an approval dismissed, refused, Update and Push held, an unreadable queue. Part 3: each removal reason, unrelated
-then queued again, related, a second removal, an interrupted return. No rehearsal scenario: the rehearsal scripts the
-agent's answers, and putting a pull request in the queue asks no agent.
+queue. `apps/graphloom/test/pr-maintain-contributor.queue.test.ts` and its neighbours run it through the controller
+against the fake GitHub's queue: queued, already queued, removed at this head, full, no queue, dry run, no token, a
+head moved, an approval dismissed, refused, Update and Push held, an unreadable queue. Part 3: `test/removal.test.ts`
+has the table of §19.5, each of the three stops with the other two absent, the interrupted return, and what changes
+before a write; the CLI's `pr-maintain-contributor.queue.test.ts` runs unrelated then queued again, a second removal,
+related, an interrupted return, the dry run and an approval withdrawn meanwhile. No rehearsal scenario: the rehearsal
+scripts the agent's answers, and putting a pull request in the queue asks no agent.
 
 **Rollout** (apache/skywalking-banyandb; live profiles are not part of the pull requests):
 

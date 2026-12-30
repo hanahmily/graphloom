@@ -38,6 +38,7 @@ import { merging, type SummarizeRequest } from "./merge.js";
 import { routing } from "./route.js";
 import { REREVIEW_CONTRACT, REREVIEW_SCHEMA, rereviewing } from "./rereview.js";
 import { reapproving, type ReapproveOutcome } from "./reapprove.js";
+import { removalToJudge, removalTriaging } from "./removal.js";
 import { triaging } from "./triage.js";
 import { incomingLines, INTEGRATION_QUESTION, parseResolution, RESOLUTION_CONTRACT, RESOLUTION_SCHEMA, resolutionAssignment, sourceName } from "./kit/integration.js";
 import {
@@ -47,6 +48,7 @@ import {
   CHECK_STAGE,
   CODING_AGENT,
   COMMAND,
+  CREATE_ISSUE_COMMENT,
   DESCRIBE_STAGE,
   ENQUEUE_PULL_REQUEST,
   GET_PULL,
@@ -82,6 +84,7 @@ import {
   REQUIREMENT_ROUTED,
   REQUIREMENT_TRIAGED,
   REQUIREMENT_UPDATED,
+  TRANSITION_STAGE_LABEL,
   UPDATE_PULL_BRANCH,
   UPDATE_STAGE,
 } from "./constants.js";
@@ -150,7 +153,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     {
       id: REQUIREMENT_MERGED,
       statement: queueMode(profile.maintain)
-        ? "Merge through GitHub's merge queue (docs/design-pr-maintain.md §19, merge.via: queue): read again at Merge time, the pull request is open, not a draft, at the head Describe judged, carries none of the profile's merge.blockLabels, GitHub calls it clean, its latest review by the maintainer is an approval given on that head, and every check suite of the head completed and passed; its base has a merge queue, its whole queue history shows no removal at this head, and fewer than merge.queue.maxQueued entries of that queue are the maintainer's account's. Then, the reviews read once more last, one graphloom.github/enqueue-pull-request (on github.mergeTokenEnv) bound to that head and to the history judged added it to the queue, and the run ended without waiting for the queue; under merge.dryRun nothing was written; without the switch or the grant the run records it is merge-ready. A condition that does not hold is recorded, and nothing is queued or merged."
+        ? "Merge through GitHub's merge queue (docs/design-pr-maintain.md §19, merge.via: queue): read again at Merge time, the pull request is open, not a draft, at the head Describe judged, carries none of the profile's merge.blockLabels, GitHub calls it clean, its latest review by the maintainer is an approval given on that head, and every check suite of the head completed and passed; its base has a merge queue, its whole queue history shows no removal at this head, or only the one Triage judged unrelated to it in this run, and fewer than merge.queue.maxQueued entries of that queue are the maintainer's account's. Then, the reviews read once more last, one graphloom.github/enqueue-pull-request (on github.mergeTokenEnv) bound to that head and to the history judged added it to the queue, and the run ended without waiting for the queue; under merge.dryRun nothing was written; without the switch or the grant the run records it is merge-ready. A condition that does not hold is recorded, and nothing is queued or merged."
         : "Pull request merge (docs/design-pr-maintain.md §14): read again at Merge time, the pull request is open, not a draft, at the head Describe judged, carries none of the profile's merge.blockLabels, GitHub calls it clean, its latest review by the maintainer is an approval given on that head, and every check suite of the head completed and passed. Then, when merging is enabled and the runner grants it (graphloom.github/merge-pull-request on github.mergeTokenEnv), it was squash-merged at that head with a message composed from the summarizer's checked subject and body plus the closing references and co-author trailers the graph adds (the pull request's own title when the summarizer's answer is not used); under merge.dryRun the message was composed and nothing written; without the switch or the grant the run records it is merge-ready. A condition that does not hold is recorded, and nothing is merged.",
       evidenceSchema: "github-write-v1",
     },
@@ -171,7 +174,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_TRIAGED,
-      statement: "CI triage (docs/design-pr-maintain.md §18), with ci.triage on and Route about to take a prepared pull request's red CI to gl:awaiting-author: read again at Triage time, the pull request is open at the head Describe judged with no stage label, and the head's check suites or statuses are red; its workflow runs are all settled and some failed; each failed job's log tail (at most 16 KB, scrubbed) was read, with the pull request's files, and the deterministic signature table judged the failure unrelated to the pull request (an environment failure or a test that also fails on the base) or related (anything else, an unreadable log included). Related, a failure already rerun once at this head with the same fingerprint, a cap reached or a CI that is not red: nothing is written and Route goes on. Unrelated for the first time: one graphloom.github/rerun-failed-jobs per failed run bound to the head and attempt judged, and one comment with the marker; with ci.triage.dryRun: recorded, nothing written. With ci.triage.scope \"approved\" only a head the reviews show approved, read again right before the first rerun, is rerun, whatever stage label it carries; an approved pull request never goes on to Route, and an unrelated failure of one that is not approved ends the run with nothing written.",
+      statement: "CI triage (docs/design-pr-maintain.md §18), with ci.triage on and Route about to take a prepared pull request's red CI to gl:awaiting-author: read again at Triage time, the pull request is open at the head Describe judged with no stage label, and the head's check suites or statuses are red; its workflow runs are all settled and some failed; each failed job's log tail (at most 16 KB, scrubbed) was read, with the pull request's files, and the deterministic signature table judged the failure unrelated to the pull request (an environment failure or a test that also fails on the base) or related (anything else, an unreadable log included). Related, a failure already rerun once at this head with the same fingerprint, a cap reached or a CI that is not red: nothing is written and Route goes on. Unrelated for the first time: one graphloom.github/rerun-failed-jobs per failed run bound to the head and attempt judged, and one comment with the marker; with ci.triage.dryRun: recorded, nothing written. With ci.triage.scope \"approved\" only a head the reviews show approved, read again right before the first rerun, is rerun, whatever stage label it carries; an approved pull request never goes on to Route, and an unrelated failure of one that is not approved ends the run with nothing written." +
+        (queueMode(profile.maintain) ? " With merge.via: queue (§19.5), for an approved, clean and green pull request the merge queue removed at this head because its checks failed there: the failed jobs of the queue's run, found by the commit the removal names, were judged by the same table. The first removal at this head with every failed job unrelated, and no comment that returned this head, goes on to Merge. Otherwise (related, not told, a second removal) one comment with the head's marker names the failed jobs, and one guarded graphloom.github/transition-stage-label from no stage label or gl:review-passed moved it to gl:awaiting-author; under merge.dryRun nothing was written." : ""),
       evidenceSchema: "github-write-v1",
     },
     {
@@ -220,6 +224,9 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { from: DESCRIBE_STAGE, to: TRIAGE_STAGE },
       { from: APPROVE_STAGE, to: TRIAGE_STAGE },
       { from: TRIAGE_STAGE, to: ROUTE_STAGE },
+      // With merge.via: queue only (§19.3), so every other profile's definition, and the runs pinned to it, stay as they were: a head the
+      // queue removed for a failure that is not its own is queued once more.
+      ...(queueMode(profile.maintain) ? [{ from: TRIAGE_STAGE, to: MERGE_STAGE }] : []),
       { from: DESCRIBE_STAGE, to: REREVIEW_STAGE },
       { from: DESCRIBE_STAGE, to: REAPPROVE_STAGE },
       { from: PUSH_STAGE, to: REAPPROVE_STAGE },
@@ -715,7 +722,15 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
       // Merge (docs/design-pr-maintain.md §14): every condition read again, the message composed, the squash merge bound to the head.
       // With `merge.via: "queue"` (§19) the same conditions, and the pull request is added to the merge queue instead.
       const viaQueue = queueMode(profile.maintain);
-      const state = merging(view.evidence, pull, profile, staleUnless(MERGE_STAGE), executorGranted(view, viaQueue ? ENQUEUE_PULL_REQUEST.id : MERGE_PULL_REQUEST.id) !== false);
+      let again: { removal: string } | undefined;
+      let tell = told;
+      if (removalToJudge(view.evidence, pull, profile)) {
+        const judged = triageRemoval(ctx, pull, told, staleUnless);
+        if ("decision" in judged) return judged.decision;
+        again = judged;
+        tell = (summary) => told(`${judged.reason}. ${summary}`);
+      }
+      const state = merging(view.evidence, pull, profile, staleUnless(MERGE_STAGE), executorGranted(view, viaQueue ? ENQUEUE_PULL_REQUEST.id : MERGE_PULL_REQUEST.id) !== false, again);
       if (!accepted(view, MERGE_STAGE)) {
         if (state.kind === "job") return sendJob(view, state.job);
         if (state.kind === "summarize") return classifyJob(view, state.request satisfies SummarizeRequest, COMMIT_MESSAGE_CONTRACT, "Write the squash commit's subject and body");
@@ -723,7 +738,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
         if (state.kind === "failed") return stop({ needs: "environment", reason: "merge outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a merge that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: a merge's outcome is unknown");
         return validate({ stageId: MERGE_STAGE }, `validate Merge: ${state.reason}`);
       }
-      if (state.kind === "done") return complete(state.outcome === "merged" ? OUTCOME.merged : state.outcome === "queued" ? OUTCOME.queued : state.outcome === "queue-dry-run" ? OUTCOME.queueDryRun : state.outcome === "merge-ready" ? OUTCOME.mergeReady : state.outcome === "merge-dry-run" ? OUTCOME.mergeDryRun : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.mergeWaiting, told(state.reason), state.refs);
+      if (state.kind === "done") return complete(state.outcome === "merged" ? OUTCOME.merged : state.outcome === "queued" ? OUTCOME.queued : state.outcome === "queue-dry-run" ? OUTCOME.queueDryRun : state.outcome === "merge-ready" ? OUTCOME.mergeReady : state.outcome === "merge-dry-run" ? OUTCOME.mergeDryRun : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.mergeWaiting, tell(state.reason), state.refs);
       return supervise({ reason: "Merge is accepted, but its evidence no longer reads back" }, "escalate a Merge that does not read back");
     }
     case "approve": {
@@ -852,6 +867,26 @@ function triage(ctx: Context, pull: PullSnapshot, told: (summary: string) => str
   if (state.kind === "route") return route(ctx, pull, (summary) => told(`${state.reason}. ${summary}`), staleUnless(ROUTE_STAGE));
   if (state.kind === "done") return complete(state.outcome === "ci-rerun" ? OUTCOME.ciRerun : state.outcome === "ci-triage-dry-run" ? OUTCOME.ciTriageDryRun : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.routeWaiting, told(state.reason), state.refs);
   return supervise({ reason: "Triage is accepted, but its evidence no longer reads back" }, "escalate a Triage that does not read back");
+}
+
+/**
+ * Triage for a head the merge queue removed because its checks failed there (docs/design-pr-maintain.md §19.5): Merge queues it once
+ * more when the failure is not the pull request's; otherwise it goes back to its author here, with one comment and the stage label.
+ */
+function triageRemoval(ctx: Context, pull: PullSnapshot, told: (summary: string) => string, staleUnless: (stageId: string) => (record: EvidenceRecord) => boolean): { decision: GraphDecision } | { removal: string; reason: string } {
+  const { view, profile } = ctx;
+  const granted = [CREATE_ISSUE_COMMENT.id, TRANSITION_STAGE_LABEL.id].every((id) => executorGranted(view, id) !== false);
+  const state = removalTriaging(view.evidence, pull, profile, staleUnless(TRIAGE_STAGE), granted);
+  const decision = (d: GraphDecision): { decision: GraphDecision } => ({ decision: d });
+  if (!accepted(view, TRIAGE_STAGE)) {
+    if (state.kind === "job") return decision(sendJob(view, state.job));
+    if (state.kind === "not-enabled") return decision(stop({ needs: "authority", reason: "returning to the author not enabled", blocker: `${state.reason}. Set the runner config's github.writeTokenEnv and resume, or tell the author yourself.`, evidenceRefs: state.refs.slice(-10), retryable: false }, "stop: the pull request is due back to its author and the runner does not grant the comment and the label"));
+    if (state.kind === "failed") return decision(stop({ needs: "environment", reason: "return to the author unfinished", blocker: `${state.reason}. A resume goes on: a comment that went through is found by its marker and not posted twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: the pull request could not be returned to its author"));
+    return decision(validate({ stageId: TRIAGE_STAGE }, `validate Triage: ${state.reason}`));
+  }
+  if (state.kind === "requeue") return { removal: state.removal, reason: state.reason };
+  if (state.kind === "done") return decision(complete(state.outcome === "queue-returned" ? OUTCOME.queueReturned : state.outcome === "queue-dry-run" ? OUTCOME.queueDryRun : state.outcome === "queued" ? OUTCOME.queued : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.mergeWaiting, told(state.reason), state.refs));
+  return decision(supervise({ reason: "Triage is accepted, but its evidence no longer reads back" }, "escalate a Triage that does not read back"));
 }
 
 /**
