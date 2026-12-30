@@ -72,6 +72,18 @@ describe("Merge's conditions, read again at Merge time", () => {
     waits([...labels, ...fresh(), ...approved, ...job("graphloom.github/list-check-suites", "merge", undefined, "502")], "could not be read");
   });
 
+  it("a merge of unknown outcome, resumed: tried again; without the merge grant it is not said to be merely ready (#585)", () => {
+    const tried = [...ready, ...labelled, ...commits, ...job("graphloom.github/merge-pull-request", "merge", { outcome: "ambiguous" }, "dropped")];
+    const resumed = (granted: boolean) => merging(tried, pull(), plain, () => true, granted);
+    expect(resumed(true)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/merge-pull-request" } });
+    expect(resumed(false)).toMatchObject({ kind: "failed", reason: expect.stringContaining("no longer sets github.mergeTokenEnv") });
+    // A rate limit wrote nothing, so that one is ready, as before.
+    const limited = [...ready, ...labelled, ...commits, ...job("graphloom.github/merge-pull-request", "merge", { outcome: "rate-limited" }, "rate limited")];
+    expect(merging(limited, pull(), plain, () => true, false)).toMatchObject({ kind: "done", outcome: "merge-ready" });
+    const again = [...tried, ...job("graphloom.github/merge-pull-request", "merge", { outcome: "reconciled" })];
+    expect(merging(again, pull(), plain)).toMatchObject({ kind: "done", outcome: "merged" });
+  });
+
   it("a pull request already merged, closed or moved is superseded, never merged", () => {
     for (const item of [{ merged: true, state: "closed" }, { state: "closed" }, { head: { sha: "b".repeat(40) } }]) {
       expect(merging([...labels, ...fresh(item)], pull(), on, undefined, true)).toMatchObject({ kind: "done", outcome: "superseded" });

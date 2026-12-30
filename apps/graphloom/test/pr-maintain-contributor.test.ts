@@ -1434,6 +1434,21 @@ describe("pr-maintain's CI triage: rerun an unrelated failure once (docs/design-
     expect(reruns(first.github)).toHaveLength(1);
   }, 240_000);
 
+  it.each([["still at the judged attempt", "rerun"], ["rerun after all", "reconciled"]])("a rerun of unknown outcome stops the run; resumed, the run is %s, the second attempt settles and Triage's receipt is accepted (#585)", async (_, outcome) => {
+    const { report, github, runner } = await run(`prc-triage-unknown-${outcome}`, { ...base(), refuse: [["POST", "/repos/acme/widget/actions/runs/501/rerun-failed-jobs", 502]] });
+    expect(report.status).toBe("stopped");
+    expect(github.workflowRuns[0]!.runAttempt ?? 1).toBe(1);
+    if (outcome === "reconciled") Object.assign(github.workflowRuns[0]!, { runAttempt: 2, status: "queued", conclusion: null });
+    const resumed = await createController().resume({ runRef: report.stateDir, runner });
+    expect(resumed, `${resumed.stopReason}: ${resumed.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(resumed.outcome).toMatchObject({ label: "ci-rerun" });
+    const state = await loadRunState(report.stateDir);
+    expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toContain("triage");
+    expect(state.evidence.flatMap((e) => (e.payload as { github?: { operation?: string; outcome?: string } } | undefined)?.github ?? []).filter((g) => g.operation === "rerun-failed-jobs").map((g) => g.outcome)).toEqual(["ambiguous", outcome]);
+    expect(reruns(github)).toHaveLength(outcome === "rerun" ? 2 : 1);
+    expect(markers(github)).toHaveLength(1);
+  }, 240_000);
+
   it("the rerun fails with the same fingerprint: it is real, the red path of §15 (gl:awaiting-author and one hold comment), and no second rerun", async () => {
     const first = await run("prc-triage-again-1", base());
     expect(first.report.outcome).toMatchObject({ label: "ci-rerun" });

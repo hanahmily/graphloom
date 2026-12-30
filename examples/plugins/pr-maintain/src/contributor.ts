@@ -50,7 +50,7 @@ import {
 } from "./constants.js";
 import { agentRuns } from "./kit/evidence.js";
 import { classifyAssignment, CLASSIFY_CONTRACT, diffText, parseClassification, type DiffFile } from "./classify.js";
-import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
+import { jobResults, short, withoutRetried, type JobResult, type PullSnapshot } from "./evidence.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { kindLabels, pendingReviewLabel, titleLabels, type MaintainSection, type Profile } from "./profile.js";
 import { heldText, queueMode, queueRead, queueReadJob } from "./queue.js";
@@ -792,9 +792,11 @@ export function approving(evidence: readonly EvidenceRecord[], p: PullSnapshot, 
   }
 
   // Every condition holds: approve each waiting run, bound to the head.
-  const approvals = jobResults(evidence, APPROVE_WORKFLOW_RUN.id, APPROVE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
+  const attempts = jobResults(evidence, APPROVE_WORKFLOW_RUN.id, APPROVE_STAGE);
+  const approvals = attempts.filter((r) => !(r.failure !== undefined && stale(r.record)));
   refs.push(...approvals.map((r) => r.record.ref));
-  const orphan = approvals.find((r) => r.failure !== undefined && r.github === undefined);
+  // A failure with no outcome ends Approve, so one that something follows was tried again after a resume (#585).
+  const orphan = approvals.slice(-1).find((r) => r.failure !== undefined && r.github === undefined);
   if (orphan !== undefined) {
     return APPROVE_NOT_ENABLED.test(orphan.failure!)
       ? hold("approval-not-enabled", undefined, `approving workflow runs is not enabled for GraphLoom here (${clipped(orphan.failure!)})`)
@@ -806,6 +808,8 @@ export function approving(evidence: readonly EvidenceRecord[], p: PullSnapshot, 
     const last = mine.at(-1);
     const approve: Approving = { kind: "job", job: { stageId: APPROVE_STAGE, executorId: APPROVE_WORKFLOW_RUN.id, effect: "write", input: { owner, repo, runId: run.id, expectedHead: p.headSha, idempotencyKey: `approve-${run.id}` }, summary: `approve ${named(run)} of ${head12}`, onFailure: "return" } };
     if (last === undefined) {
+      // An attempt before a resume whose outcome is unknown is not "nothing was approved" because the grant is gone since.
+      if (!granted && attempts.some((r) => r.failure !== undefined && (r.github?.target as { runId?: unknown } | undefined)?.runId === run.id && r.github?.outcome === "ambiguous")) return { kind: "failed", refs, reason: `whether ${named(run)} was approved is unknown, and the runner config no longer grants GitHub writes, so it is not tried again` };
       if (!granted) return hold("approval-not-enabled", undefined, "approving workflow runs is not enabled for GraphLoom here (the runner config grants no GitHub writes)");
       return approve;
     }
@@ -842,7 +846,7 @@ type Walk =
  */
 function walkWorkflows(evidence: readonly EvidenceRecord[], p: PullSnapshot, start: string[], stale: Stale, refs: string[]): Walk {
   if (start.length > MAX_WORKFLOW_FILES) return { kind: "problem", unread: false, reason: `the waiting runs use more than ${MAX_WORKFLOW_FILES} workflow files, which are not all read` };
-  const reads = jobResults(evidence, GET_FILE.id, APPROVE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
+  const reads = withoutRetried(jobResults(evidence, GET_FILE.id, APPROVE_STAGE), stale);
   const queue = start.map((path) => ({ path, depth: 1 }));
   const seen = new Set(start);
   const parsed: Array<Extract<ParsedWorkflow, { ok: true }>> = [];
