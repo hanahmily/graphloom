@@ -92,7 +92,7 @@ import { approvalGate, approving, describing, holding, updatedPull, updating, ty
 import { clip, describedBody, observedFile, short, type PullSnapshot } from "./evidence.js";
 import { checking, headFetch, headName, inspection, integration, pushHold, pushing, pushedPull, type Carry, type CheckJob } from "./flow.js";
 import { loopCandidates } from "./loop.js";
-import { loadProfile, parseMaintainProfile, type Profile } from "./profile.js";
+import { approvesCiOnApproval, ignoresCi, loadProfile, parseMaintainProfile, type Profile } from "./profile.js";
 import { queueMode, queueRead, queueReadJob } from "./queue.js";
 import { requestedPull, type PullRef } from "./request.js";
 import { APPLY_SCRIPT, COMPOSE_SCRIPT, STATUS_SCRIPT } from "./scripts.js";
@@ -107,6 +107,8 @@ const RUN_ID_ENV = "GRAPHLOOM_RUN_ID";
 /** The run's definition: the profile's budgets, the nodes, the resolver's contract and, in the author loop, the profile's environment and toolchains. */
 export function definitionFor(profile: Profile): GraphDefinition {
   const contributor = profile.maintain.holds === "label";
+  // §21, in the statements only when the profile says so: every other profile's definition stays as it was.
+  const noCi = ignoresCi(profile.maintain);
   const requirements: Requirement[] = [
     {
       id: REQUIREMENT_INSPECTED,
@@ -147,7 +149,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_APPROVED,
-      statement: "The head's workflow runs (after an update, the new head the update made, waiting up to 120 s for its first run to appear: none within the wait ends the run as the update did) were read at Approve time, but after an update under update.scope \"all\", or a push, only where the reviews, read again first, show the approval still in force: gone, unread or not all read, no run is approved and the run ends as the update or push did. With none of this head awaiting approval there is nothing to approve. Runs awaiting approval were approved, each bound to the inspected head, only when every condition of the trust policy held: the profile's ci.autoApprove; every waiting run a pull_request run; every waiting run's workflow listed in ci.trustedWorkflows and, read from the base branch with the reusable workflows of this repository it calls, running every job on a literal GitHub-hosted runner label; no changed file under .github/, a protected path, a local action those workflows use or a file their scripts name; and the pull request still open at the inspected head (else superseded). Otherwise the first condition that failed, or a refused approval, goes to Hold, named.",
+      statement: "The head's workflow runs (after an update, the new head the update made, waiting up to 120 s for its first run to appear: none within the wait ends the run as the update did) were read at Approve time, but after an update under update.scope \"all\", or a push, only where the reviews, read again first, show the approval still in force: gone, unread or not all read, no run is approved and the run ends as the update or push did. With none of this head awaiting approval there is nothing to approve. Runs awaiting approval were approved, each bound to the inspected head, only when every condition of the trust policy held: the profile's ci.autoApprove; every waiting run a pull_request run; every waiting run's workflow listed in ci.trustedWorkflows and, read from the base branch with the reusable workflows of this repository it calls, running every job on a literal GitHub-hosted runner label; no changed file under .github/, a protected path, a local action those workflows use or a file their scripts name; and the pull request still open at the inspected head (else superseded). Otherwise the first condition that failed, or a refused approval, goes to Hold, named." +
+        (approvesCiOnApproval(profile.maintain) ? " With ci.approveWhen \"approved\" (docs/design-pr-maintain.md §21) no run is approved on any path unless the pull request's approval is in force as the reviews show it, read again after an update or a push." : ""),
       evidenceSchema: "github-write-v1",
     },
     {
@@ -159,12 +162,14 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_ROUTED,
-      statement: "Pull request routing (docs/design-pr-maintain.md §15): read again at Route time, the pull request is open, not a draft, at the head Describe judged and carries no stage label (or only gl:awaiting-author from routing's own CI hold). A documents-only one is not routed and nothing is written; otherwise, with its kind label and its head's check suites and commit statuses all read and settled, red CI moved it to gl:awaiting-author with one comment (but on a head behind its base, whose failure may come from the old base, nothing is written) and green CI to gl:intake-review (a feature) or gl:code-review (a fix), each by one guarded graphloom.github/transition-stage-label bound to the head. CI not yet settled records route-waiting and writes nothing; with route.dryRun it records what it would do.",
+      statement: "Pull request routing (docs/design-pr-maintain.md §15): read again at Route time, the pull request is open, not a draft, at the head Describe judged and carries no stage label (or only gl:awaiting-author from routing's own CI hold). A documents-only one is not routed and nothing is written; otherwise, with its kind label and its head's check suites and commit statuses all read and settled, red CI moved it to gl:awaiting-author with one comment (but on a head behind its base, whose failure may come from the old base, nothing is written) and green CI to gl:intake-review (a feature) or gl:code-review (a fix), each by one guarded graphloom.github/transition-stage-label bound to the head. CI not yet settled records route-waiting and writes nothing; with route.dryRun it records what it would do." +
+        (noCi ? " With route.ci \"ignore\" (§21), which this profile sets, none of what this says of CI holds: the check suites and commit statuses are not read, no CI state moves or comments on it, and the kind alone decides the target, once the reviews, read whole, show the head neither approved nor reviewed by GraphLoom; a gl:awaiting-author from routing's own earlier CI hold is routed on, or removed when GraphLoom's review of this head was clean, but never when its latest review left open items." : ""),
       evidenceSchema: "github-write-v1",
     },
     {
       id: REQUIREMENT_REREVIEWED,
-      statement: "Re-review (docs/design-pr-maintain.md §16), for a run the loop started as a re-review check: read again at Re-review time, the pull request is open, not a draft, at the head Describe judged, with no review pending and no stage label but gl:awaiting-author; GraphLoom's latest review on it (by the reviewer login, its head marker on the second line) left open items; GraphLoom posted fewer code reviews than route.reReview.maxCodeReviews; the author committed since that review (no merge commit counts); every check suite and commit status of the head is green; every open item was read and none is the intake review's necessity question N1. Then a read-only judge said, for each open item, addressed, answered or not addressed, and when no more than route.reReview.allowOpen are not addressed one guarded graphloom.github/transition-stage-label bound to the head moved it to gl:code-review (with route.reReview.dryRun: recorded, nothing written). A gate that holds, or a judgment short of that, is recorded with its reason and nothing is written.",
+      statement: "Re-review (docs/design-pr-maintain.md §16), for a run the loop started as a re-review check: read again at Re-review time, the pull request is open, not a draft, at the head Describe judged, with no review pending and no stage label but gl:awaiting-author; GraphLoom's latest review on it (by the reviewer login, its head marker on the second line) left open items; GraphLoom posted fewer code reviews than route.reReview.maxCodeReviews; the author committed since that review (no merge commit counts); every check suite and commit status of the head is green; every open item was read and none is the intake review's necessity question N1. Then a read-only judge said, for each open item, addressed, answered or not addressed, and when no more than route.reReview.allowOpen are not addressed one guarded graphloom.github/transition-stage-label bound to the head moved it to gl:code-review (with route.reReview.dryRun: recorded, nothing written). A gate that holds, or a judgment short of that, is recorded with its reason and nothing is written." +
+        (noCi ? " With route.ci \"ignore\" (§21), which this profile sets, the check suites and commit statuses are not read and need not be green." : ""),
       evidenceSchema: "github-write-v1",
     },
     {
@@ -742,7 +747,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
       return supervise({ reason: "Merge is accepted, but its evidence no longer reads back" }, "escalate a Merge that does not read back");
     }
     case "approve": {
-      // `update.scope: "all"` is the maintainer's rule: CI is approved only for a pull request the maintainer approved (§13.4).
+      // `update.scope: "all"` and `ci.approveWhen: "approved"` are the maintainer's rule: CI is approved only for a pull request the maintainer approved (§13.4, §21).
       const gate = approvalGate(view.evidence, pull, profile, "plain", described.approval);
       if (gate.kind === "closed") {
         const why = `CI not approved: no maintainer approval (${gate.text})`;
@@ -843,9 +848,14 @@ function approve(ctx: Context, pull: PullSnapshot, told: (summary: string) => st
 /** Whether ci.triage is on: a red CI is judged before Route's red path (§18). */
 const triageOn = (profile: Profile): boolean => profile.maintain.ci?.triage?.enabled === true && profile.maintain.route?.enabled === true;
 
-/** Route for a code change; with ci.triage on, Triage first, which goes on to Route unless it reruns an unrelated failure (§18). */
+/**
+ * Route for a code change; with ci.triage on, Triage first, which goes on to Route unless it reruns an unrelated failure (§18). With
+ * `route.ci: "ignore"` (§21) only an approved head is triaged: before that a red CI, whoever caused it, does not keep it from its review.
+ */
 function routeOrTriage(ctx: Context, pull: PullSnapshot, told: (summary: string) => string, staleUnless: (stageId: string) => (record: EvidenceRecord) => boolean): GraphDecision {
-  if (!triageOn(ctx.profile)) return route(ctx, pull, told, staleUnless(ROUTE_STAGE));
+  const described = describing(ctx.view.evidence, pull, ctx.profile);
+  const reviewFirst = ignoresCi(ctx.profile.maintain) && !(described.kind === "done" && described.headApproved);
+  if (!triageOn(ctx.profile) || reviewFirst) return route(ctx, pull, told, staleUnless(ROUTE_STAGE));
   return triage(ctx, pull, told, staleUnless);
 }
 

@@ -455,6 +455,9 @@ required check that has not been created yet. The profile's `ci` section says:
   error status). A missing, empty or unreadable CI state is *pending*, never green. A
   rate-limited read defers the tick (design-loop §14.5).
 
+With pr-maintain's `route.ci: "ignore"` (0.26.0, opt-in) conditions 2 and 3 of §5.1, this section and §5.3 do not apply: CI plays no part
+before the maintainer's approval ([pr-maintain §21](design-pr-maintain.md#21-ci-only-after-the-approval-decided-2026-12-30-built-in-0260)).
+
 ### 5.3 Red CI and its exit
 
 | Node | Does | Outcome |

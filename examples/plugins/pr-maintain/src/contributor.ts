@@ -52,7 +52,7 @@ import { agentRuns } from "./kit/evidence.js";
 import { classifyAssignment, CLASSIFY_CONTRACT, diffText, parseClassification, type DiffFile } from "./classify.js";
 import { jobResults, short, withoutRetried, type JobResult, type PullSnapshot } from "./evidence.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
-import { kindLabels, pendingReviewLabel, titleLabels, type MaintainSection, type Profile } from "./profile.js";
+import { approvesCiOnApproval, kindLabels, pendingReviewLabel, titleLabels, type MaintainSection, type Profile } from "./profile.js";
 import { heldText, queueMode, queueRead, queueReadJob } from "./queue.js";
 import { parseTitlePrefix, titleTypeTarget } from "./titlekind.js";
 import { diffProblem, judgeWorkflow, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, type ParsedWorkflow } from "./trust.js";
@@ -138,7 +138,7 @@ export interface ClassifyRequest {
 export type Describing =
   | { kind: "job"; job: NextJob }
   | { kind: "classify"; request: ClassifyRequest }
-  | { kind: "done"; documentsOnly: boolean; added: string[]; milestone: string | undefined; choices: string[]; route: Route; hold?: HoldReason; reason: string; refs: string[]; approval: ApprovalState; changelogConflict: boolean; /** With `queued`: whether the entry is of this head. */ queuedHere?: boolean };
+  | { kind: "done"; documentsOnly: boolean; added: string[]; milestone: string | undefined; choices: string[]; route: Route; /** Whether the reviews, when Describe read them, show this head approved, as Merge counts it. */ headApproved: boolean; hold?: HoldReason; reason: string; refs: string[]; approval: ApprovalState; changelogConflict: boolean; /** With `queued`: whether the entry is of this head. */ queuedHere?: boolean };
 
 /** The repository's label names, as `list-labels` read them; undefined when the read failed. */
 function repositoryLabels(r: JobResult | undefined): string[] | undefined {
@@ -296,7 +296,7 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   if (queue?.kind === "none") return { kind: "job", job: queueReadJob(profile, p, DESCRIBE_STAGE, `read whether pull request #${p.number} is in the merge queue`) };
   if (queue?.kind === "read" && queue.item.queueEntry !== null) {
     const entry = queue.item.queueEntry;
-    return { kind: "done", documentsOnly: false, added: [], milestone: undefined, choices: [], route: "queued", queuedHere: entry.atHead === true && queue.item.headSha === p.headSha, reason: heldText(p, entry), refs: queue.refs, approval: { inForce: false, read: false, text: "the maintainer's reviews were not read" }, changelogConflict: false };
+    return { kind: "done", documentsOnly: false, added: [], milestone: undefined, choices: [], route: "queued", headApproved: false, queuedHere: entry.atHead === true && queue.item.headSha === p.headSha, reason: heldText(p, entry), refs: queue.refs, approval: { inForce: false, read: false, text: "the maintainer's reviews were not read" }, changelogConflict: false };
   }
 
   const labelsRead = latest(evidence, LIST_LABELS.id, DESCRIBE_STAGE, stale);
@@ -425,9 +425,9 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   const changelogConflict = touchesChangelog && !(isFork(p) && !p.maintainerCanModify);
   const scopeAll = m.update?.scope === "all";
   // The maintainer's approval in force (§13.4) decides whether CI is approved after the branch work (and, with `update.scope:
-  // "all"`, at all): the reviews are read for it when a run may update or push, or approves under that scope.
+  // "all"` or `ci.approveWhen: "approved"`, at all): the reviews are read for it when a run may update or push, or approves under either.
   let approval: ApprovalState = { inForce: false, read: false, text: maintainer === undefined ? "the profile names no maintainer (loop.author)" : "the maintainer's reviews were not read" };
-  const wantsReviews = (!early.conflict && ((early.behind && !has(p.labels, REVIEW_PASSED_LABEL)) || mergeCandidate || documentsOnly)) || (early.conflict && changelogConflict) || scopeAll;
+  const wantsReviews = (!early.conflict && ((early.behind && !has(p.labels, REVIEW_PASSED_LABEL)) || mergeCandidate || documentsOnly)) || (early.conflict && changelogConflict) || scopeAll || approvesCiOnApproval(m);
   if (wantsReviews && maintainer !== undefined) {
     const reviewsRead = latest(evidence, LIST_PULL_REVIEWS.id, DESCRIBE_STAGE, stale);
     if (reviewsRead === undefined) return read(LIST_PULL_REVIEWS.id, { number: p.number, perPage: 100, maxPages: REVIEW_PAGES }, `read the reviews of pull request #${p.number}: is its head approved by ${maintainer}?`);
@@ -509,6 +509,7 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
     milestone: milestone?.title,
     choices,
     route,
+    headApproved: approvedByMaintainer,
     ...(hold !== undefined ? { hold } : {}),
     reason: `described pull request #${p.number}: ${choices.join("; ") || "nothing to set"}; ${where}${approval.read ? `; CI approval: ${approval.text}` : ""}`,
     refs,
@@ -631,14 +632,14 @@ export type Gate =
 /**
  * Whether CI may be approved on this path (§13.4). By default only a push is gated (the maintainer's approval is in force); an
  * update goes on to Approve as it always did (it ran because the pull request was about to merge) and a plain Approve is the trust
- * policy's alone. With `update.scope: "all"` every path needs the maintainer's approval in force. An update or a push replaces the
+ * policy's alone. With `update.scope: "all"` or `ci.approveWhen: "approved"` (§21) every path needs the maintainer's approval in force. An update or a push replaces the
  * head, which a repository's setting may answer by dismissing approvals, so after one the reviews are read again at Approve time
  * (`pull` is the pull request as that write left it) and GitHub's state then decides; a failed or partial read is no approval.
  */
 export function approvalGate(evidence: readonly EvidenceRecord[], pull: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, path: ApprovePath, before: ApprovalState, stale: Stale = never): Gate {
   const m = profile.maintain;
   const scopeAll = m.update?.scope === "all";
-  if (!scopeAll && path !== "push") return { kind: "open" };
+  if (!scopeAll && !approvesCiOnApproval(m) && path !== "push") return { kind: "open" };
   // 0.17.0 (§17.3): a new pull request's CI runs before any review, so a plain Approve is the trust policy's alone even under `update.scope: "all"`.
   if (path === "plain" && m.ci?.approveBeforeReview === true) return { kind: "open" };
   const closed = (text: string, refs: string[] = []): Gate => ({ kind: "closed", text, refs });

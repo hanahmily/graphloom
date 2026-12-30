@@ -10,7 +10,7 @@
  * the pull request again (open, at the head, no stage label that blocks, no review pending); GraphLoom's latest review on it
  * (by the reviewer login, its head marker on line 2) left open items and is not clean; fewer code reviews than the cap; the
  * author committed since that review (a merge commit never counts; after a rebase, only commits authored after the review);
- * CI green on the head (§15.3's reading); every open item found and none is the necessity question N1, which is the
+ * CI green on the head (§15.3's reading; not read with `route.ci: "ignore"`, §21); every open item found and none is the necessity question N1, which is the
  * maintainer's. Then one read-only agent, the judge, says per open item whether it is addressed, answered or not addressed;
  * when no more than `allowOpen` are not addressed, one guarded `transition-stage-label` bound to the head adds the label.
  * The quiet period is the loop hook's gate (the hook has the clock; the run's request pins the head, so a later push is
@@ -40,7 +40,7 @@ import type { ClassifyRequest, NextJob, Stale } from "./contributor.js";
 import { diffText, type DiffFile } from "./classify.js";
 import { clip, jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import { agentRuns } from "./kit/evidence.js";
-import { KEPT_REASON, keptFromPipeline, pendingReviewLabel, type MaintainSection, type Profile, type ReReviewConfig } from "./profile.js";
+import { ignoresCi, KEPT_REASON, keptFromPipeline, pendingReviewLabel, type MaintainSection, type Profile, type ReReviewConfig } from "./profile.js";
 import { ciState } from "./route.js";
 
 export const REREVIEW_CONTRACT = "pr-rereview-v1";
@@ -428,7 +428,7 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
   if (open.items.some((i) => i.id === NECESSITY_ITEM)) return waiting(`the intake review's necessity question ${NECESSITY_ITEM} is open: whether the change is needed is the maintainer's decision; label it ${STAGE_CODE_REVIEW} yourself once you accept it`);
 
   // (6) The conversation since the review. A gl:awaiting-author from Route's red-CI hold (§15.5) does not stop it: CI is green
-  // now (gate 4), so the hold's cause is gone, and the review's open items are what the author still owes.
+  // now (gate 4) or plays no part (§21), so the hold's cause is gone, and the review's open items are what the author still owes.
   const commentsRead = latestOf(evidence, LIST_ISSUE_COMMENTS.id, stale);
   if (commentsRead === undefined) return read(LIST_ISSUE_COMMENTS.id, { number: p.number, perPage: 100, maxPages: 10 }, `read the conversation of pull request #${p.number} since the review`);
   refs.push(commentsRead.record.ref);
@@ -489,8 +489,9 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
   if (outcome !== "updated" && outcome !== "reconciled") return { kind: "failed", refs, reason: `adding ${target} to pull request #${p.number} ended ${outcome ?? "without an outcome"}: ${clip(move.failure ?? "no outcome", 300)}` };
   return { kind: "done", outcome: "re-review-requested", refs, judgment: answer.items, reason: `${outcome === "reconciled" ? "found" : "moved"} pull request #${p.number} at ${head12} ${outcome === "reconciled" ? "already at" : "to"} ${target}: ${why}` };
 
-  /** The CI gate (§15.3's reading): a job to read it, a waiting end, or undefined when the head's CI is green. */
+  /** The CI gate (§15.3's reading): a job to read it, a waiting end, or undefined when the head's CI is green, or plays no part (§21). */
   function ciGate(): ReReviewing | undefined {
+    if (ignoresCi(profile.maintain)) return undefined;
     const suitesRead = latestOf(evidence, LIST_CHECK_SUITES.id, stale);
     if (suitesRead === undefined) return read(LIST_CHECK_SUITES.id, { sha: p.headSha, perPage: 100 }, `read the check suites of ${head12}: is CI green?`);
     refs.push(suitesRead.record.ref);
@@ -536,7 +537,7 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
     const ciHeld = ciGate();
     if (ciHeld !== undefined) return ciHeld;
     const to = rev.graph === "intake" ? STAGE_CODE_REVIEW : REVIEW_PASSED_LABEL;
-    const why = `the ${graphName(rev)} of ${short(rev.head)} ended clean ("${rev.firstLine}")${rev.head === p.headSha ? "" : " and the head moved only by merges of the base since"}, CI is green`;
+    const why = `the ${graphName(rev)} of ${short(rev.head)} ended clean ("${rev.firstLine}")${rev.head === p.headSha ? "" : " and the head moved only by merges of the base since"}, ${ignoresCi(profile.maintain) ? "CI was not read (route.ci: ignore)" : "CI is green"}`;
     if (advance!.dryRun) return { kind: "done", outcome: "advance-dry-run", refs, reason: `would move pull request #${p.number} at ${head12} from no stage label to ${to}: ${why}; route.advance.dryRun is on, nothing was written` };
     return moveLabel("", to, `advance-${head12}-${to.slice(3)}`, (how) => ({ kind: "done", outcome: "advanced", refs, reason: `${how === "reconciled" ? "found" : "moved"} pull request #${p.number} at ${head12} ${how === "reconciled" ? "already at" : "to"} ${to}: ${why}${to === REVIEW_PASSED_LABEL ? "; it waits for the maintainer's approval (GraphLoom never approves)" : ""}` }));
   }

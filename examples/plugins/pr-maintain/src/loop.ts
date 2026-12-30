@@ -20,7 +20,7 @@ import { LIST_PULL_COMMITS, LIST_PULL_REVIEWS, LIST_PULL_STATES, LIST_QUEUE_HIST
 import { approvalInForce, headApproved, maintainerApprovalInForce } from "./contributor.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./constants.js";
-import { KEPT_REASON, keptFromPipeline, kindLabels, parseMaintainProfile, pendingReviewLabel, ProfileError, type Profile } from "./profile.js";
+import { approvesCiOnApproval, ignoresCi, KEPT_REASON, keptFromPipeline, kindLabels, parseMaintainProfile, pendingReviewLabel, ProfileError, type Profile } from "./profile.js";
 import { checksFailed, entryText, fullText, queuedBy, queueEntryOf, queueItemOf, queueMode, QUEUE_HISTORY_PAGES, removalStamp, removedText, standing, type QueueEntry, type QueueItem } from "./queue.js";
 import { authorResponse, graphloomReviews, NECESSITY_ITEM, pullCommits, reviewerOf } from "./rereview.js";
 import { REAPPROVAL_SUFFIX, REREVIEW_SUFFIX } from "./request.js";
@@ -285,8 +285,8 @@ interface QueueOffer {
  * profile's `routing` or a milestone. A documents-only one (every listed file matches `documents`) gets no branch work but
  * being brought up to date when behind (approved, or under `update.scope: "all"`); then it is not listed for routing.
  *
- * Subject keys: Describe or Approve work only is `…@<head12>`, looked at once per head; branch work due is
- * `…@<head12>-<base12>`, so a moved base lists it again.
+ * Subject keys: Describe or Approve work only is `…@<head12>`, looked at once per head (runs to approve under `ci.approveWhen:
+ * "approved"` are `…@<head12>-ci-approval`, §21); branch work due is `…@<head12>-<base12>`, so a moved base lists it again.
  */
 function selectContributors(profile: Profile, items: PullState[], rr?: { now: string; reads: ReReviewReads | undefined }, history?: QueueHistory): { reply: LoopCandidatesReply; plausible: number[]; /** The pull requests whose queue history the next round reads, those that could be queued first. */ queue: number[] } {
   const plausible: number[] = [];
@@ -298,6 +298,9 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
   const none = new Set((loop.labels?.none ?? []).map((l) => l.toLowerCase()));
   const kinds = kindLabels(m);
   const documents = (m.documents ?? []).map(globToRegExp);
+  // §21: CI plays no part in Route, Re-review and Advance; waiting runs are approved only where the approval is in force.
+  const noCi = ignoresCi(m);
+  const ciOnApproval = approvesCiOnApproval(m);
   const candidates: LoopCandidate[] = [];
   const skipped: LoopSkipped[] = [];
   const mergeLive: Array<{ number: number; key: string; taskArgs: string[] }> = [];
@@ -379,10 +382,13 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const lacksKind = kinds.length > 0 && !labels.some((l) => kinds.includes(l));
     const lacksMilestone = p.milestone === null;
     if (pending !== undefined && updateWanted) pendingSkip = `not updated: a review is pending (${pending}); updated after it posts`;
+    const approveRuns = p.awaitingApproval && (!documentsOnly || approved) && (ciOnApproval ? inForce : !scopeAll || inForce || m.ci?.approveBeforeReview === true);
+    // Runs that await approval come before the review stages, whose run would end at Approve; with CI ignored, only where they are due.
+    const runsFirst = noCi ? approveRuns : p.awaitingApproval;
     const reasons = [
       ...(mergeReady ? [`approved by ${loop.author}, clean and every check passed: ready to merge`] : []),
       ...(branchWork ? [conflicting ? "conflicts with its base" : scopeAll && !approved && !labels.includes(REVIEW_PASSED_LABEL) ? `behind its base (update.scope: all${inForce ? `, approved by ${loop.author}` : ", CI not approved without the maintainer's approval"})` : `behind its base and about to merge (${approved ? `approved by ${loop.author}` : REVIEW_PASSED_LABEL})`] : []),
-      ...(p.awaitingApproval && (!documentsOnly || approved) && (!scopeAll || inForce || m.ci?.approveBeforeReview === true) ? ["runs await approval"] : []),
+      ...(approveRuns ? ["runs await approval"] : []),
       ...(lacksKind ? ["no kind label"] : []),
       ...(lacksMilestone ? ["no milestone"] : []),
     ];
@@ -393,11 +399,12 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // route.includeAuthor false (§15.8): no routing, advance or re-review subject for the maintainer's own; a red one is still
     // listed for CI triage.
     const kept = keptFromPipeline(m, p.author);
-    const routeCi = documentsOnly ? "docs" : p.ciState === "success" ? "ok" : p.ciState === "failure" || p.ciState === "error" ? "red" : undefined;
+    // With `route.ci: "ignore"` a head is Route's once, whatever its CI says then or later, so its subject names no CI state.
+    const routeCi = documentsOnly ? "docs" : noCi ? "any" : p.ciState === "success" ? "ok" : p.ciState === "failure" || p.ciState === "error" ? "red" : undefined;
     // A head behind its base is routed when its CI is green and no update of it is wanted (#579): the update comes first, its new head is
     // routed. Red CI may come from the old base, so its author is not asked to act on it.
     const behindRed = behind && routeCi === "red";
-    const routeShape = m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (!updateWanted && !behindRed && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind || (m.route.unknownKind ?? "wait") !== "wait");
+    const routeShape = m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (!updateWanted && !behindRed && !runsFirst)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind || (m.route.unknownKind ?? "wait") !== "wait");
     const triage = m.ci?.triage;
     // `ci.triage.scope: "approved"` (§18.7): an approved head whose CI settled red is listed for triage alone, never for Route, once no
     // branch work is due on it. One that is not approved is never rerun, so the maintainer's own kept out of Route has nothing to triage.
@@ -407,14 +414,14 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const routeWork = routeShape && (!kept || keptTriage);
     let routeReady = routeWork && routeCi !== undefined;
     // Re-review (§16): a pull request GraphLoom's reviewer commented on at an older head, with nothing else to do but its labels;
-    // its reviews and commits are read (a later round) only once CI is green.
+    // its reviews and commits are read (a later round) only once CI is green (at once with `route.ci: "ignore"`).
     const reviewer = rr !== undefined ? reviewerOf(m) : undefined;
     const reviewerComment = reviewer === undefined ? undefined : p.reviews.find((r) => r.user.toLowerCase() === reviewer.toLowerCase() && r.state === "commented");
     const advanceOn = m.route?.advance?.enabled === true;
     // A review of this very head is looked at only for Advance, and only with no stage label: the review graphs set `gl:awaiting-author` on open items, so a pull request waiting on its author is not read every tick.
     const atHead = reviewerComment !== undefined && reviewerComment.commit === p.headSha;
-    const reReviewShape = !kept && reviewerComment !== undefined && (reviewerComment.commit !== p.headSha || (advanceOn && stages.length === 0)) && !conflicting && !branchWork && !mergeReady && !p.awaitingApproval && !documentsOnly && !approved && pending === undefined && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR));
-    const reReviewReady = reReviewShape && p.ciState === "success";
+    const reReviewShape = !kept && reviewerComment !== undefined && (reviewerComment.commit !== p.headSha || (advanceOn && stages.length === 0)) && !conflicting && !branchWork && !mergeReady && !runsFirst && !documentsOnly && !approved && pending === undefined && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR));
+    const reReviewReady = reReviewShape && (noCi || p.ciState === "success");
     if (reReviewReady) plausible.push(p.number);
     if (rr !== undefined && reReviewReady && rr.reads !== undefined) {
       const read = rr.reads.get(p.number);
@@ -434,7 +441,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     }
     if (rr !== undefined && reReviewShape && !reReviewReady && reasons.length === 0 && !routeWork) { skip(head, `re-review check waits for green CI (GitHub's rollup: ${p.ciState ?? "no checks yet"})`); continue; }
     if (approvedRed) reasons.push("approved, and its CI is red: ready for CI triage (ci.triage.scope: approved)");
-    if (routeReady) reasons.push(keptTriage ? "CI is red: ready for CI triage (route.includeAuthor is false, so it is not routed)" : documentsOnly ? "documents-only, ready to route to the maintainer" : `CI is ${routeCi === "ok" ? "green" : "red"}: ready to route`);
+    if (routeReady) reasons.push(keptTriage ? "CI is red: ready for CI triage (route.includeAuthor is false, so it is not routed)" : documentsOnly ? "documents-only, ready to route to the maintainer" : noCi ? "ready to route (route.ci: ignore)" : `CI is ${routeCi === "ok" ? "green" : "red"}: ready to route`);
     if (reasons.length === 0 && routeWork && routeCi === undefined) { skip(head, `ready to route, waiting for CI (GitHub's rollup: ${p.ciState ?? "no checks yet"})`); continue; }
     if (reasons.length === 0 && m.merge !== undefined && approved && !conflicting && !documentsOnly && !mergeReady) {
       skip(head, `approved by ${loop.author}, not merge-ready: GitHub says ${p.mergeState}${p.suitesPassed ? "" : ", and a check suite has not passed"}`);
@@ -443,6 +450,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     if (reasons.length === 0 && pendingSkip !== undefined) { skip(head, pendingSkip); continue; }
     if (reasons.length === 0 && kept) { skip(head, `nothing else is due: ${KEPT_REASON}`); continue; }
     if (reasons.length === 0 && m.route?.enabled === true && behindRed && stages.length === 0) { skip(head, "not routed: CI is red on a head behind its base, and the failure may come from the old base"); continue; }
+    if (reasons.length === 0 && ciOnApproval && p.awaitingApproval && !documentsOnly) { skip(head, `runs await approval, and are approved once ${loop.author} approved the pull request (ci.approveWhen: approved)`); continue; }
     if (reasons.length === 0) { skip(head, documentsOnly ? "documents-only and described" : "nothing to prepare: labelled, with a milestone, no branch work due and no run awaiting approval"); continue; }
     // Merge work is its own subject: the head's earlier run (Describe, Approve) must not stand for it.
     // A dry run's success (`-merge`) must not stand for the real merge once `merge.dryRun` is off: the real one is `-merge-live`.
@@ -455,9 +463,11 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const routeKey = `${head}-route-${routeCi}${keptTriage && triageSig === "" ? "-triage" : ""}${triageSig}${live ? "-live" : ""}`;
     // An approved head's triage is its own subject: a run that judged the same failure before the approval must not stand for it.
     const approvedKey = `${head}-triage-approved${p.suiteStamp !== null ? `-${p.suiteStamp}` : ""}${triage?.dryRun === true ? "-dry" : "-live"}`;
+    // With `ci.approveWhen: "approved"` the runs wait for the approval, often after another run of this head (Describe's work): their approval is its own subject.
+    const plainKey = ciOnApproval && approveRuns ? `${head}-ci-approval` : head;
     // Branch work paused by a pending review is its own subject: the run ends without the work, and the work is still due once the label is gone.
     const pausedConflict = conflicting && pending !== undefined;
-    const key = approvedRed ? approvedKey : routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}${pausedConflict ? "-review-pending" : ""}` : head;
+    const key = approvedRed ? approvedKey : routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}${pausedConflict ? "-review-pending" : ""}` : plainKey;
     // One real merge per tick (docs/design-pr-maintain.md §14.2): every merge moves the base, and a repository that requires
     // up-to-date branches refuses the next one (405). `-merge-live` subjects share an exclusivity group, lowest pull request
     // number first, so the loop starts the first that can start (one the hub already ran does not use the slot) and defers the
@@ -513,7 +523,11 @@ function reReviewDecision(profile: Profile, p: PullState, read: { reviews?: Loop
     if (list.at(-1)?.sha !== p.headSha) return { skip: "re-review check: the head moved while it was read; looked at again next tick", reviewed: true };
     return list;
   };
+  // With CI ignored (§21) the subject is its own: a run that waited for CI before the switch must not stand for it.
+  const anyCi = ignoresCi(m) ? "-any" : "";
   if (last.verdict === "clean") {
+    // §21: a clean review sets no gl:awaiting-author, so routing's own red-CI hold may have; Route, which reads the comments, tells.
+    if (ignoresCi(m) && p.labels.some((l) => l.toLowerCase() === STAGE_AWAITING_AUTHOR)) return { skip: `${what} was clean, but the pull request carries ${STAGE_AWAITING_AUTHOR}`, reviewed: false };
     if (advance?.enabled !== true) return { skip: `${what} left no open item to re-review`, reviewed: true };
     // Advance (§17.2): a clean review of this head, or of a head only merges of the base moved since; one subject per head and review.
     if (p.labels.some((l) => (STAGE_LABELS as readonly string[]).includes(l.toLowerCase()))) return { skip: `${what} was clean, but the pull request carries a stage label: the next stage is already set or the maintainer's`, reviewed: true };
@@ -524,7 +538,7 @@ function reReviewDecision(profile: Profile, p: PullState, read: { reviews?: Loop
       // The author changed the pull request since the clean review: a new head is a new subject, routed from the start.
       if (response.commits.length > 0 || response.rebased) return { skip: `${what} was clean, but the head changed since (${response.rebased ? "the history was rewritten" : "the author committed"}): routed from the start`, reviewed: false };
     }
-    return { key: `github:${ref}@${p.headSha.slice(0, 12)}-advance-${last.graph}-${last.head.slice(0, 12)}${advance.dryRun ? "" : "-live"}`, taskArgs: [`${ref} at ${p.headSha} ${REREVIEW_SUFFIX}`] };
+    return { key: `github:${ref}@${p.headSha.slice(0, 12)}-advance-${last.graph}-${last.head.slice(0, 12)}${anyCi}${advance.dryRun ? "" : "-live"}`, taskArgs: [`${ref} at ${p.headSha} ${REREVIEW_SUFFIX}`] };
   }
   if (last.verdict !== "open") return { skip: `${what} left no open item to re-review`, reviewed: true };
   if (!reOn || config === undefined) return { skip: `${what} left open items; route.reReview is not enabled`, reviewed: true };
@@ -539,5 +553,5 @@ function reReviewDecision(profile: Profile, p: PullState, read: { reviews?: Loop
   // The round cap (§17.4) is listed too: its run posts the one hold comment and stops.
   const rounds = posted.filter((r) => r.graph === last.graph).length;
   const capped = rounds >= (last.graph === "intake" ? config.maxIntakeReviews : config.maxCodeReviews);
-  return { key: `github:${ref}@${p.headSha.slice(0, 12)}-rereview-${last.head.slice(0, 12)}${capped ? "-cap" : ""}${config.dryRun ? "" : "-live"}`, taskArgs: [`${ref} at ${p.headSha} ${REREVIEW_SUFFIX}`] };
+  return { key: `github:${ref}@${p.headSha.slice(0, 12)}-rereview-${last.head.slice(0, 12)}${anyCi}${capped ? "-cap" : ""}${config.dryRun ? "" : "-live"}`, taskArgs: [`${ref} at ${p.headSha} ${REREVIEW_SUFFIX}`] };
 }
