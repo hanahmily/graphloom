@@ -21,7 +21,7 @@ import { approvalInForce, headApproved, maintainerApprovalInForce } from "./cont
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./constants.js";
 import { KEPT_REASON, keptFromPipeline, kindLabels, parseMaintainProfile, pendingReviewLabel, ProfileError, type Profile } from "./profile.js";
-import { entryText, fullText, queuedBy, queueEntryOf, queueItemOf, queueMode, QUEUE_HISTORY_PAGES, removedText, standing, type QueueEntry, type QueueItem } from "./queue.js";
+import { checksFailed, entryText, fullText, queuedBy, queueEntryOf, queueItemOf, queueMode, QUEUE_HISTORY_PAGES, removalStamp, removedText, standing, type QueueEntry, type QueueItem } from "./queue.js";
 import { authorResponse, graphloomReviews, NECESSITY_ITEM, pullCommits, reviewerOf } from "./rereview.js";
 import { REAPPROVAL_SUFFIX, REREVIEW_SUFFIX } from "./request.js";
 
@@ -265,6 +265,17 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
   return skipped.length > 0 ? { candidates, skipped } : { candidates };
 }
 
+/** A pull request a run adds to the merge queue, or judges after the queue removed it (§19). `place`: it may take a place in the queue. */
+interface QueueOffer {
+  number: number;
+  first: boolean;
+  base: string;
+  key: string;
+  taskArgs: string[];
+  skip: (reason: string) => void;
+  place: boolean;
+}
+
 /**
  * The contributor loop's selection (docs/design-pr-maintain.md §13.6): every other author's open pull request, forks
  * included, never the maintainer's (`loop.author`, unless `loop.includeAuthor`) or a draft, when any of these
@@ -279,7 +290,7 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
  */
 function selectContributors(profile: Profile, items: PullState[], rr?: { now: string; reads: ReReviewReads | undefined }, history?: QueueHistory): { reply: LoopCandidatesReply; plausible: number[]; /** The pull requests whose queue history the next round reads, those that could be queued first. */ queue: number[] } {
   const plausible: number[] = [];
-  const offers: Array<{ number: number; first: boolean; base: string; key: string; taskArgs: string[]; skip: (reason: string) => void }> = [];
+  const offers: QueueOffer[] = [];
   const queued: number[] = [];
   const m = profile.maintain;
   const loop = m.loop!;
@@ -339,11 +350,16 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
       if (!p.mergeQueueEnabled) { skip(head, `not queued: merge.via is "queue" and ${p.baseRef} has no merge queue`); continue; }
       const first = m.merge!.queue?.firstLabel !== undefined && labels.includes(m.merge!.queue.firstLabel.toLowerCase());
       const live = m.merge!.enabled && !m.merge!.dryRun;
-      const offer = { number: p.number, first, base: p.baseRef, key: `${head}-queue${live ? `${p.baseSha !== null ? `-${p.baseSha.slice(0, 12)}` : ""}-live` : ""}`, taskArgs: [`${ref} at ${p.headSha}`], skip: (reason: string) => skip(head, reason) };
+      const onBase = p.baseSha !== null ? `-${p.baseSha.slice(0, 12)}` : "";
+      const offer: QueueOffer = { number: p.number, first, base: p.baseRef, key: `${head}-queue${live ? `${onBase}-live` : ""}`, taskArgs: [`${ref} at ${p.headSha}`], skip: (reason: string) => skip(head, reason), place: true };
       if (!history.read) { offers.push(offer); continue; }
       const item = history.items.get(p.number);
       const s = item !== undefined && item.headSha === p.headSha ? standing(item) : undefined;
       if (s?.kind === "free") offers.push(offer);
+      // Its checks failed in the queue at this head (§19.5): the run judges the first removal, and queues it once more or returns it to its
+      // author; after a second it is returned, which needs no place in the queue. The subject names the removal, so each gets a run, and the
+      // base while the run may have ended before its work was due; with gl:awaiting-author on it, one last look per removal is enough.
+      else if (s?.kind === "removed" && s.settled && checksFailed(s) && (m.merge!.enabled || m.merge!.dryRun)) offers.push({ ...offer, place: s.times === 1, key: `${head}-queue-r${removalStamp(s.last)}${live ? `${labels.includes(STAGE_AWAITING_AUTHOR) ? "" : onBase}-live` : ""}` });
       else skip(head, s === undefined ? `not queued: ${history.problem !== undefined ? `its merge queue history could not be read (${history.problem})` : "its merge queue history was not read this tick; looked at again next tick"}` : s.kind === "removed" ? removedText(s) : s.kind === "unknown" ? `not queued: ${s.why}` : "not queued: the merge queue changed while it was read; looked at again next tick");
       continue;
     }
@@ -465,8 +481,8 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
   const maxQueued = m.merge?.queue?.maxQueued ?? 3;
   for (const o of offers) {
     const mine = queuedBy(items.flatMap((p) => (p.queueEntry !== null && p.baseRef === o.base ? [{ number: p.number, enqueuer: p.queueEntry.enqueuer }] : [])), loop.author);
-    if (mine.length >= maxQueued) o.skip(fullText(mine, maxQueued));
-    else if (candidates.length < MAX_CANDIDATES) candidates.push({ key: o.key, taskArgs: o.taskArgs, ...(o.key.endsWith("-live") ? { exclusive: QUEUE_GROUP, group: `${QUEUE_GROUP}:${profile.owner}/${profile.repo}` } : {}) });
+    if (o.place && mine.length >= maxQueued) o.skip(fullText(mine, maxQueued));
+    else if (candidates.length < MAX_CANDIDATES) candidates.push({ key: o.key, taskArgs: o.taskArgs, ...(o.key.endsWith("-live") ? { ...(o.place ? { exclusive: QUEUE_GROUP } : {}), group: `${QUEUE_GROUP}:${profile.owner}/${profile.repo}` } : {}) });
   }
   return { reply: skipped.length > 0 ? { candidates, skipped } : { candidates }, plausible, queue: [...offers.map((o) => o.number), ...queued] };
 }

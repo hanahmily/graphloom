@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.24.1";
+export const GRAPH_VERSION = "0.25.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -123,6 +123,7 @@ export const OUTCOME = {
   mergeDryRun: "merge-dry-run",
   queued: "queued",
   queueDryRun: "queue-dry-run",
+  queueReturned: "queue-returned",
   routed: "routed",
   routeWaiting: "route-waiting",
   routeDryRun: "route-dry-run",

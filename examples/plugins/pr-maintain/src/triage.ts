@@ -71,7 +71,8 @@ export type Triaging =
   | { kind: "refused"; reason: string; refs: string[] }
   | { kind: "failed"; reason: string; refs: string[] };
 
-interface RunItem {
+/** One workflow run, as `list-workflow-runs` reads it. */
+export interface RunItem {
   id: number;
   name: string;
   path: string | null;
@@ -79,6 +80,16 @@ interface RunItem {
   conclusion: string | null;
   attempt: number;
   updatedAt: number;
+  url: string | null;
+}
+
+/** One failed job of a run, as `list-jobs` reads it. */
+export interface FailedJobItem {
+  run: RunItem;
+  id: number;
+  name: string;
+  conclusion: string;
+  steps: JobStep[];
 }
 
 const FAILED_RUN = new Set(["failure", "timed_out"]);
@@ -88,7 +99,7 @@ function latestOf(evidence: readonly EvidenceRecord[], executorId: string, stale
 }
 
 /** The node's results of one executor, oldest first, without a failure that was tried again after a resume. Not for the logs. */
-function resultsOf(evidence: readonly EvidenceRecord[], executorId: string, stale: Stale): JobResult[] {
+export function resultsOf(evidence: readonly EvidenceRecord[], executorId: string, stale: Stale): JobResult[] {
   return withoutRetried(jobResults(evidence, executorId, TRIAGE_STAGE), stale);
 }
 
@@ -97,7 +108,7 @@ function resultsOf(evidence: readonly EvidenceRecord[], executorId: string, stal
  * read, so a later log says nothing about a resume: a log is matched by the job it names, and a failed read, which names none, is of
  * the first jobs that have no log.
  */
-function logsOf(evidence: readonly EvidenceRecord[], jobIds: readonly number[], stale: Stale): (JobResult | undefined)[] {
+export function logsOf(evidence: readonly EvidenceRecord[], jobIds: readonly number[], stale: Stale): (JobResult | undefined)[] {
   const reads = jobResults(evidence, GET_JOB_LOG.id, TRIAGE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
   const failed = reads.filter((r) => typeof r.github?.jobId !== "number");
   return jobIds.map((id) => reads.filter((r) => r.github?.jobId === id).at(-1) ?? failed.shift());
@@ -110,21 +121,21 @@ function baseLogOf(evidence: readonly EvidenceRecord[], jobIds: readonly number[
   return base === undefined || base.github?.jobId === baseJob ? base : jobResults(evidence, GET_JOB_LOG.id, TRIAGE_STAGE).at(-1);
 }
 
-const itemsOf = (r: JobResult | undefined): Record<string, unknown>[] | undefined =>
+export const itemsOf = (r: JobResult | undefined): Record<string, unknown>[] | undefined =>
   r !== undefined && r.failure === undefined && Array.isArray(r.github?.items) ? (r.github.items as Record<string, unknown>[]) : undefined;
-const completeOf = (r: JobResult): boolean => (r.github?.page as { complete?: unknown } | undefined)?.complete === true;
-const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+export const completeOf = (r: JobResult): boolean => (r.github?.page as { complete?: unknown } | undefined)?.complete === true;
+export const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
-function runsOf(items: Record<string, unknown>[]): RunItem[] {
+export function runsOf(items: Record<string, unknown>[]): RunItem[] {
   return items.flatMap((r) =>
     typeof r.id === "number"
-      ? [{ id: r.id, name: str(r.name) ?? "workflow", path: str(r.path), status: str(r.status), conclusion: str(r.conclusion), attempt: typeof r.runAttempt === "number" ? r.runAttempt : 1, updatedAt: Date.parse(str(r.updatedAt) ?? str(r.createdAt) ?? "") }]
+      ? [{ id: r.id, name: str(r.name) ?? "workflow", path: str(r.path), status: str(r.status), conclusion: str(r.conclusion), attempt: typeof r.runAttempt === "number" ? r.runAttempt : 1, updatedAt: Date.parse(str(r.updatedAt) ?? str(r.createdAt) ?? ""), url: str(r.url) }]
       : [],
   );
 }
 
 /** The text of a bounded log read: the whole log, or its head, the windows around errors and its tail. */
-function logText(r: JobResult | undefined): string | undefined {
+export function logText(r: JobResult | undefined): string | undefined {
   if (r === undefined || r.failure !== undefined || r.github === undefined || r.github.expired === true) return undefined;
   const g = r.github as { text?: unknown; head?: { text?: unknown } | null; tail?: { text?: unknown } | null; windows?: { text?: unknown }[] };
   if (typeof g.text === "string") return g.text;
@@ -132,8 +143,80 @@ function logText(r: JobResult | undefined): string | undefined {
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
+export const failedJobsOf = (items: Record<string, unknown>[], run: RunItem): FailedJobItem[] =>
+  items.flatMap((j) => {
+    if (typeof j.id !== "number" || (j.conclusion !== "failure" && j.conclusion !== "timed_out")) return [];
+    const steps = Array.isArray(j.steps) ? (j.steps as Record<string, unknown>[]).map((s) => ({ name: str(s.name) ?? "", conclusion: str(s.conclusion) })) : [];
+    return [{ run, id: j.id, name: str(j.name) ?? `job ${j.id}`, conclusion: String(j.conclusion), steps }];
+  });
+
+/** The pull request's files with their patches; undefined when they could not be read. */
+export function pullFilesOf(r: JobResult): PullFiles | undefined {
+  const items = itemsOf(r);
+  if (items === undefined) return undefined;
+  return { complete: completeOf(r), files: items.flatMap((f): ChangedFile[] => (typeof f.path === "string" ? [{ path: f.path, status: str(f.status), patch: str(f.patch), patchOmitted: f.patchOmitted === true }] : [])) };
+}
+
 const isoSeconds = (ms: number): string => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+/**
+ * The signature table's judgment of failed jobs whose logs were read (§18.1), or the next read it needs: a failing test asks for the
+ * base branch's recent failure of the same workflow, once. `failedRuns` are the runs whose jobs were read, in the order of `jobsReads`;
+ * the base's reads follow them there and in `runsReads`. Used for a red head and for the queue's run (§19.5).
+ */
+export function judgeJobs(x: {
+  evidence: readonly EvidenceRecord[];
+  p: PullSnapshot;
+  stale: Stale;
+  failedRuns: readonly RunItem[];
+  failedJobs: readonly FailedJobItem[];
+  logReads: readonly (JobResult | undefined)[];
+  runsReads: readonly JobResult[];
+  jobsReads: readonly JobResult[];
+  pull: PullFiles | undefined;
+  refs: string[];
+}): { read: { executorId: string; input: Record<string, unknown>; summary: string } } | { classification: Classification; /** When the failed runs last changed (ms); -Infinity when none says. */ anchor: number } {
+  const { evidence, p, stale, failedRuns, failedJobs, logReads, runsReads, jobsReads, pull, refs } = x;
+  const read = (executorId: string, input: Record<string, unknown>, summary: string) => ({ read: { executorId, input, summary } });
+  const anchor = Math.max(...failedRuns.map((r) => r.updatedAt).filter((n) => !Number.isNaN(n)), Number.NEGATIVE_INFINITY);
+  const jobs: FailedJob[] = failedJobs.map((j, k) => ({ workflow: j.run.name, workflowPath: j.run.path, job: j.name, conclusion: j.conclusion, steps: j.steps, log: logText(logReads[k]) }));
+  let classification: Classification = classify(jobs, pull);
+  const needing = classification.jobs.findIndex((v) => v.needsBase === true);
+  if (needing >= 0) {
+    const target = failedJobs[needing]!;
+    const workflow = target.run.path !== null ? baseName(target.run.path) : undefined;
+    const baseRuns = runsReads[1];
+    if (workflow !== undefined && Number.isFinite(anchor) && baseRuns === undefined) {
+      return read(LIST_WORKFLOW_RUNS.id, { branch: p.baseRef, workflow, conclusion: "failure", createdFrom: isoSeconds(anchor - BASE_DAYS * DAY_MS), createdBefore: isoSeconds(anchor), perPage: 5, maxPages: 1 }, `read the failed runs of ${workflow} on ${p.baseRef} in the last ${BASE_DAYS} days: did the failing test fail there too?`);
+    }
+    let base: BaseFailure | "unavailable" = "unavailable";
+    if (baseRuns !== undefined) {
+      refs.push(baseRuns.record.ref);
+      const items = itemsOf(baseRuns);
+      const newest = items === undefined ? undefined : runsOf(items).sort((a, b) => b.id - a.id)[0];
+      if (items !== undefined && completeOf(baseRuns)) {
+        if (newest === undefined) base = { failedTests: [] };
+        else {
+          const baseJobs = jobsReads[failedRuns.length];
+          if (baseJobs === undefined) return read(LIST_JOBS.id, { runId: newest.id, perPage: 100, maxPages: 1 }, `read the jobs of ${p.baseRef}'s failed run ${newest.id}: which job failed?`);
+          refs.push(baseJobs.record.ref);
+          const same = itemsOf(baseJobs)?.find((j) => typeof j.id === "number" && j.name === target.name && (j.conclusion === "failure" || j.conclusion === "timed_out"));
+          if (same === undefined) base = itemsOf(baseJobs) === undefined ? "unavailable" : { failedTests: [] };
+          else {
+            const baseLog = baseLogOf(evidence, failedJobs.map((j) => j.id), same.id as number, stale);
+            if (baseLog === undefined) return read(GET_JOB_LOG.id, { jobId: same.id as number, maxBytes: LOG_BYTES }, `read the log tail of ${p.baseRef}'s failed job "${target.name}": which test failed there?`);
+            refs.push(baseLog.record.ref);
+            const text = logText(baseLog);
+            base = text === undefined ? "unavailable" : { failedTests: failedTestsOf(text) };
+          }
+        }
+      }
+    }
+    classification = classify(jobs, pull, (j) => (j === jobs[needing] ? base : "unavailable"));
+  }
+  return { classification, anchor };
+}
 
 /**
  * The triage node's next step. `granted`: the runner config grants `rerun-failed-jobs` (`github.writeTokenEnv`); it is asked
@@ -212,7 +295,6 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   const failedRuns = runs.filter((r) => r.conclusion !== null && FAILED_RUN.has(r.conclusion)).sort((a, b) => a.id - b.id);
   if (failedRuns.length === 0) return route("CI triage skipped: CI is red, but no workflow run of the head failed (a commit status or another kind of check): there is nothing to rerun");
   if (failedRuns.length > MAX_TRIAGE_RUNS) return route(`CI triage skipped: ${failedRuns.length} workflow runs failed (more than ${MAX_TRIAGE_RUNS}): not the shape of one unstable job, the author sees it`);
-  const anchor = Math.max(...failedRuns.map((r) => r.updatedAt).filter((n) => !Number.isNaN(n)), Number.NEGATIVE_INFINITY);
 
   // (4) The comments: earlier reruns of this pull request (the marker), which cap and repeat the rerun.
   const commentsRead = latestOf(evidence, LIST_ISSUE_COMMENTS.id, stale);
@@ -227,18 +309,14 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
 
   // (5) The failed jobs of each failed run, then each failed job's log tail.
   const jobsReads = resultsOf(evidence, LIST_JOBS.id, stale);
-  const failedJobs: { run: RunItem; id: number; name: string; conclusion: string; steps: JobStep[] }[] = [];
+  const failedJobs: FailedJobItem[] = [];
   for (const [k, run] of failedRuns.entries()) {
     const r = jobsReads[k];
     if (r === undefined) return read(LIST_JOBS.id, { runId: run.id, perPage: 100, maxPages: 1 }, `read the jobs of workflow run ${run.id} (${run.name}): which failed?`);
     refs.push(r.record.ref);
     const items = itemsOf(r);
     if (items === undefined || !completeOf(r)) return route(`CI triage skipped: the jobs of ${run.name} (run ${run.id}) could not be read whole (${clipped(r.failure ?? "partial")}): the author sees the failure`);
-    for (const j of items) {
-      if (typeof j.id !== "number" || (j.conclusion !== "failure" && j.conclusion !== "timed_out")) continue;
-      const steps = Array.isArray(j.steps) ? (j.steps as Record<string, unknown>[]).map((s) => ({ name: str(s.name) ?? "", conclusion: str(s.conclusion) })) : [];
-      failedJobs.push({ run, id: j.id, name: str(j.name) ?? `job ${j.id}`, conclusion: String(j.conclusion), steps });
-    }
+    failedJobs.push(...failedJobsOf(items, run));
   }
   if (failedJobs.length === 0) return route("CI triage skipped: no failed job was found in the failed runs (cancelled or skipped jobs only)");
   if (failedJobs.length > MAX_TRIAGE_JOBS) return route(`CI triage skipped: ${failedJobs.length} jobs failed (more than ${MAX_TRIAGE_JOBS}): the author sees it`);
@@ -253,51 +331,12 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   const filesRead = latestOf(evidence, LIST_PULL_FILES.id, stale);
   if (filesRead === undefined) return read(LIST_PULL_FILES.id, { number: p.number, perPage: 100, maxPages: 10 }, `read the files pull request #${p.number} changes: does it touch what failed?`);
   refs.push(filesRead.record.ref);
-  const fileItems = itemsOf(filesRead);
-  const pull: PullFiles | undefined =
-    fileItems === undefined
-      ? undefined
-      : {
-          complete: completeOf(filesRead),
-          files: fileItems.flatMap((f): ChangedFile[] => (typeof f.path === "string" ? [{ path: f.path, status: str(f.status), patch: str(f.patch), patchOmitted: f.patchOmitted === true }] : [])),
-        };
+  const pull = pullFilesOf(filesRead);
 
   // (7) The classification. A failing test asks for the base branch's recent failure of the same workflow, once.
-  const jobs: FailedJob[] = failedJobs.map((j, k) => ({ workflow: j.run.name, workflowPath: j.run.path, job: j.name, conclusion: j.conclusion, steps: j.steps, log: logText(logReads[k]) }));
-  let classification: Classification = classify(jobs, pull);
-  const needing = classification.jobs.findIndex((v) => v.needsBase === true);
-  if (needing >= 0) {
-    const target = failedJobs[needing]!;
-    const workflow = target.run.path !== null ? baseName(target.run.path) : undefined;
-    const baseRuns = runsReads[1];
-    if (workflow !== undefined && Number.isFinite(anchor) && baseRuns === undefined) {
-      return read(LIST_WORKFLOW_RUNS.id, { branch: p.baseRef, workflow, conclusion: "failure", createdFrom: isoSeconds(anchor - BASE_DAYS * DAY_MS), createdBefore: isoSeconds(anchor), perPage: 5, maxPages: 1 }, `read the failed runs of ${workflow} on ${p.baseRef} in the last ${BASE_DAYS} days: did the failing test fail there too?`);
-    }
-    let base: BaseFailure | "unavailable" = "unavailable";
-    if (baseRuns !== undefined) {
-      refs.push(baseRuns.record.ref);
-      const items = itemsOf(baseRuns);
-      const newest = items === undefined ? undefined : runsOf(items).sort((a, b) => b.id - a.id)[0];
-      if (items !== undefined && completeOf(baseRuns)) {
-        if (newest === undefined) base = { failedTests: [] };
-        else {
-          const baseJobs = jobsReads[failedRuns.length];
-          if (baseJobs === undefined) return read(LIST_JOBS.id, { runId: newest.id, perPage: 100, maxPages: 1 }, `read the jobs of ${p.baseRef}'s failed run ${newest.id}: which job failed?`);
-          refs.push(baseJobs.record.ref);
-          const same = itemsOf(baseJobs)?.find((j) => typeof j.id === "number" && j.name === target.name && (j.conclusion === "failure" || j.conclusion === "timed_out"));
-          if (same === undefined) base = itemsOf(baseJobs) === undefined ? "unavailable" : { failedTests: [] };
-          else {
-            const baseLog = baseLogOf(evidence, failedJobs.map((j) => j.id), same.id as number, stale);
-            if (baseLog === undefined) return read(GET_JOB_LOG.id, { jobId: same.id as number, maxBytes: LOG_BYTES }, `read the log tail of ${p.baseRef}'s failed job "${target.name}": which test failed there?`);
-            refs.push(baseLog.record.ref);
-            const text = logText(baseLog);
-            base = text === undefined ? "unavailable" : { failedTests: failedTestsOf(text) };
-          }
-        }
-      }
-    }
-    classification = classify(jobs, pull, (j) => (j === jobs[needing] ? base : "unavailable"));
-  }
+  const judged = judgeJobs({ evidence, p, stale, failedRuns, failedJobs, logReads, runsReads, jobsReads, pull, refs });
+  if ("read" in judged) return read(judged.read.executorId, judged.read.input, judged.read.summary);
+  const { classification, anchor } = judged;
   const evidenceText = `${classification.reason} (fingerprint ${classification.fingerprint})`;
 
   // (8) The verdict and its limits.
