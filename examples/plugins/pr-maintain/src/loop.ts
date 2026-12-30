@@ -58,11 +58,35 @@ interface PullState {
   suiteStamp: string | null;
   /** GitHub's rollup of the head's checks and commit statuses: success, failure, error, pending or expected; null when it has none. */
   ciState: string | null;
-  /** Each reviewer's latest review: who, its state (lower-case) and the commit it was given on. */
-  reviews: { user: string; state: string | null; commit: string | null; association: string | null }[];
+  /** Each reviewer's latest review of any kind: who, its state (lower-case) and the commit it was given on. A comment takes the place of an earlier approval. */
+  reviews: Review[];
+  /**
+   * What says whether the pull request is approved: each reviewer's latest decision, whatever they commented since (GraphLoom's own reviews
+   * are comments, often from the maintainer's account). The listing's `opinionatedReviews` leaves out a reviewer whose latest decision was
+   * dismissed, so the dismissed ones of `reviews` go last and win. `reviews` itself when an older executor does not say.
+   */
+  decisions: Review[];
   /** Whether the base branch has a merge queue, and the pull request's entry in it (§19). */
   mergeQueueEnabled: boolean;
   queueEntry: QueueEntry | null;
+}
+
+interface Review {
+  user: string;
+  state: string | null;
+  commit: string | null;
+  association: string | null;
+}
+
+/** The reviews of a listing field, those without a reviewer left out. */
+function reviewsOf(raw: unknown): Review[] {
+  if (!Array.isArray(raw)) return [];
+  const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  return (raw as unknown[]).flatMap((r) => {
+    if (r === null || typeof r !== "object") return [];
+    const x = r as Record<string, unknown>;
+    return typeof x.user === "string" ? [{ user: x.user, state: text(x.state), commit: text(x.commit), association: text(x.association) }] : [];
+  });
 }
 
 /** The listing's read id in round 0, and in round 1's re-read: the evaluator forbids a read id repeated within a tick. */
@@ -195,6 +219,7 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
   const items: PullState[] = [];
   for (const raw of output.items as Record<string, unknown>[]) {
     if (raw === null || typeof raw !== "object" || !Number.isSafeInteger(raw.number) || typeof raw.headSha !== "string" || !/^[0-9a-f]{40,64}$/.test(raw.headSha)) continue;
+    const reviews = reviewsOf(raw.reviews);
     items.push({
       number: raw.number as number,
       author: typeof raw.author === "string" ? raw.author : null,
@@ -213,7 +238,8 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       fileTotal: typeof raw.fileTotal === "number" ? raw.fileTotal : null,
       // Unknown counts as a rename: the listing cannot then call the pull request documents-only.
       fileRenames: typeof raw.fileRenames === "number" ? raw.fileRenames : 1,
-      reviews: Array.isArray(raw.reviews) ? raw.reviews.flatMap((r) => (r !== null && typeof r === "object" && typeof (r as { user?: unknown }).user === "string" ? [{ user: (r as { user: string }).user, state: typeof (r as { state?: unknown }).state === "string" ? (r as { state: string }).state : null, commit: typeof (r as { commit?: unknown }).commit === "string" ? (r as { commit: string }).commit : null, association: typeof (r as { association?: unknown }).association === "string" ? (r as { association: string }).association : null }] : [])) : [],
+      reviews,
+      decisions: Array.isArray(raw.opinionatedReviews) ? [...reviewsOf(raw.opinionatedReviews), ...reviews.filter((r) => r.state === "dismissed")] : reviews,
       ciState: typeof raw.ciState === "string" ? raw.ciState.toLowerCase() : null,
       suitesPassed: Array.isArray(raw.checkSuites) && raw.checkSuites.length > 0 && raw.checkSuites.every((c) => c !== null && typeof c === "object" && (c as { status?: unknown }).status === "completed" && ["success", "neutral", "skipped"].includes(String((c as { conclusion?: unknown }).conclusion))),
       suiteStamp: suiteStampOf(raw.checkSuites),
@@ -323,7 +349,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     if (history !== undefined && p.queueEntry !== null) {
       queued.push(p.number);
       const read = history.read ? history.items.get(p.number)?.queueEntry : undefined;
-      const gone = headApproved(p.reviews, loop.author, p.author, p.headSha, m.merge?.selfApproval) ? "" : "; its current head is not approved";
+      const gone = headApproved(p.decisions, loop.author, p.author, p.headSha, m.merge?.selfApproval) ? "" : "; its current head is not approved";
       skip(head, `in the merge queue: ${entryText({ ...p.queueEntry, ...(read !== null && read !== undefined ? { atHead: read.atHead ?? null } : {}) })}${gone}`);
       continue;
     }
@@ -333,10 +359,10 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     let pendingSkip: string | undefined;
     const documentsOnly = documents.length > 0 && p.fileRenames === 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
     const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";
-    const approved = headApproved(p.reviews, loop.author, p.author, p.headSha, m.merge?.selfApproval);
+    const approved = headApproved(p.decisions, loop.author, p.author, p.headSha, m.merge?.selfApproval);
     // `update.scope: "all"` keeps every behind pull request current, approved or not; CI is approved only where the maintainer's approval is in force (§13.4).
     const scopeAll = m.update?.scope === "all";
-    const inForce = approvalInForce(p.reviews, loop.author, p.author, m.merge?.selfApproval);
+    const inForce = approvalInForce(p.decisions, loop.author, p.author, m.merge?.selfApproval);
     // A pull request with a review pending (its trigger label) is not updated: the new head would supersede the review (§13.4.1).
     const pending = pendingReviewLabel(m, labels);
     const behind = !conflicting && p.mergeState === "behind";
@@ -369,7 +395,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // Re-approval (§14.6): the maintainer's latest decision is a dismissal (GitHub dismisses a stale approval on a push), nothing
     // else is due on the branch, and the profile asks for it. Whether a push dismissed it, and whether the change is the one the
     // person approved, are the run's to read (the listing names neither); a dismissal by hand ends such a run with its reason.
-    if (m.merge?.reapproveAfterUpdate === true && !conflicting && !branchWork && maintainerApprovalInForce(p.reviews, loop.author).decision === "dismissed") {
+    if (m.merge?.reapproveAfterUpdate === true && !conflicting && !branchWork && maintainerApprovalInForce(p.decisions, loop.author).decision === "dismissed") {
       // Its own subject, ahead of any other work due on the head and sharing an exclusivity group with it: the check starts first,
       // and once it has settled (any outcome: the hub knows its key and it no longer uses the slot) the head's other reasons start
       // as if it were not there, in the same tick or the next.

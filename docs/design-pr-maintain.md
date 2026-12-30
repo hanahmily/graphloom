@@ -834,8 +834,7 @@ leftover label is excluded, if wanted, through `loop.labels.none`):
 - it conflicts with its base;
 - it is behind and about to merge (with `update.scope: "all"`, 0.12.0, simply behind: see §13.4; its
   runs then also await approval only where the maintainer's approval is in force): the maintainer's latest review is an approval given on
-  the current head (`list-pull-states` returns each reviewer's `latestReviews`: user, state
-  and commit; a push after it, a later request for changes, or someone else's approval does
+  the current head (`list-pull-states` returns user, state and commit; see "Which review is the approval" below; a push after it, a later request for changes, or someone else's approval does
   not count), or it carries `gl:review-passed`. A documents-only pull request is listed for
   that too, so an approved design document is brought up to date like any other (it never
   gets other branch work), and under `update.scope: "all"` when simply behind; with that
@@ -846,6 +845,20 @@ leftover label is excluded, if wanted, through `loop.labels.none`):
   and rerun their CI after every merge;
 - its runs await approval;
 - it lacks a kind label or a milestone.
+
+**Which review is the approval (0.26.1).** A person's latest decision: an approval, a request for changes or a dismissal; a
+comment decides nothing. `list-pull-states` gives two lists, and GitHub's documentation does not say what either does with a
+dismissal, so this is what it answers on public repositories (read 2026-12-30):
+
+| Field | GitHub's | Holds | Leaves out |
+| --- | --- | --- | --- |
+| `reviews` | `latestReviews` | each person's last review of any kind; `dismissed` when that one was dismissed | an approval the person commented after; a person asked to review again |
+| `opinionatedReviews` | `latestOpinionatedReviews` | each person's latest approval or request for changes, commented after or not | a person whose latest decision was dismissed |
+
+Everything that asks whether the pull request is approved (its update, its CI, Merge and the queue, CI triage, re-approval) reads
+`opinionatedReviews`, and after it the dismissals of `reviews`, which win: re-approval (§14.6) needs to see them. What looks for
+GraphLoom's own comment review (Re-review and Advance, §16, §17.2) reads `reviews`. A listing without `opinionatedReviews` (an older executor)
+is read from `reviews` alone, as before 0.26.1. The run reads every review (`list-pull-reviews`) and skips the comments itself.
 
 **Subject keys.** The loop runs one key once and never resubmits a key whose
 submission ended, archived included (loop design §7), so a key per head is a
@@ -1085,6 +1098,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
+| 0.26.1 (built) | Fix: a comment review after an approval hid the approval from the contributor loop, so its CI was not approved, its branch not updated and it was not merged or queued. GraphLoom's own reviews are comments, posted from the maintainer's account where that is the write token's. The loop now reads each person's latest decision (`opinionatedReviews` of `list-pull-states`, executor-github 0.21.1; §13.6). The run always did |
 | 0.26.0 (built) | CI only after the approval (§21): `route.ci: "ignore"` (default `"wait"`) takes CI out of Route, Re-review and Advance, and `ci.approveWhen: "approved"` (default `"policy"`) approves waiting workflow runs, on every path, only while the maintainer's approval is in force. No new node, edge or outcome; a profile without them has the same definition, reads, keys and behaviour as before |
 | 0.25.1 (built) | Carries the review kit change of issue-fix 0.44.0 (the profile's `pullRequest.releaseNote`, [the release note section](design-issue-fix-graph.md#the-release-note-section-0440)): a profile with it is accepted; nothing in the graph changed |
 | 0.25.0 (built) | Answering a removal from the merge queue (§19.5, `merge.via: "queue"` only): a head removed for `failed_checks` is judged by Triage on the queue's own workflow run. The first time, with every failed job unrelated, Merge queues it once more over the new edge `triage -> merge`; otherwise it gets one comment naming the failed job and test and moves to `gl:awaiting-author` (outcome `queue-returned`). Any other reason is never queued again at that head. The edge is declared in queue mode only, so every other profile's definition is unchanged |
@@ -1448,7 +1462,7 @@ only.
 - **Merge.** An automatic re-approval counts as the maintainer's approval for Merge (§14.1)
   and for the approval in force of §13.4: the maintainer decided on this code.
 - **Limits.** The loop lists on the latest decision `DISMISSED`; the run decides push or
-  manual. A read just after a push may precede GitHub's asynchronous dismissal; the
+  manual. A dismissal the maintainer's account commented after is in neither list of §13.6, so it is not listed for the check. A read just after a push may precede GitHub's asynchronous dismissal; the
   loop's next tick catches it. A transient read failure leaves the subject done for that
   head until the head changes. The check is its own subject
   (`…@<head12>-reapprove`), listed ahead of the head's other work and in one exclusivity group with it: once the
