@@ -45,11 +45,11 @@ const failedJob = (id: number, name = "check-links", step = "Install link checke
 const WORLD: World = { runs: [failedRun(501)], jobs: { 501: [failedJob(7001)] }, logs: { 7001: NPM_LOG }, files: [{ path: "docs/a.md", status: "modified", patch: "@@\n+hello", patchOmitted: false }], comments: [] };
 
 /** Run the machine to a non-job step, answering each job from the world. */
-function drive(profile: ReturnType<typeof profileWith>, world: World, evidence: EvidenceRecord[] = [], p = pull()): { step: Triaging; jobs: Array<{ executorId: string; input: Record<string, unknown> }>; evidence: EvidenceRecord[] } {
+function drive(profile: ReturnType<typeof profileWith>, world: World, evidence: EvidenceRecord[] = [], p = pull(), stale?: (record: EvidenceRecord) => boolean): { step: Triaging; jobs: Array<{ executorId: string; input: Record<string, unknown> }>; evidence: EvidenceRecord[] } {
   const jobs: Array<{ executorId: string; input: Record<string, unknown> }> = [];
   let seq = evidence.length;
   for (let i = 0; i < 40; i += 1) {
-    const step = triaging(evidence, p, profile);
+    const step = triaging(evidence, p, profile, stale);
     if (step.kind !== "job") return { step, jobs, evidence };
     const { executorId, input } = step.job;
     jobs.push({ executorId, input });
@@ -165,6 +165,81 @@ describe("CI triage: the rerun", () => {
     expect(drive(live, { ...WORLD, rerun: () => ({ github: { outcome: "refused", error: "403 Resource not accessible by integration" }, failure: "refused" }) }).step).toMatchObject({ kind: "refused", reason: expect.stringContaining("Actions: write") });
     expect(drive(live, { ...WORLD, rerun: () => ({ github: { outcome: "ambiguous" }, failure: "dropped" }) }).step).toMatchObject({ kind: "failed" });
     expect(drive(live, { ...WORLD, rerun: () => ({ github: { outcome: "reconciled" } }) }).step).toMatchObject({ kind: "done", outcome: "ci-rerun" });
+  });
+});
+
+describe("CI triage: a resumed run is judged by its validator, which sees no resume, as the graph judged it (#585)", () => {
+  /** The operator resumes: every failure up to now is stale to the graph, which goes on in `world`. */
+  const resume = (evidence: EvidenceRecord[], world: World, profile = live) => {
+    const before = new Set(evidence);
+    return drive(profile, world, [...evidence], pull(), (r) => before.has(r));
+  };
+  const agrees = (out: ReturnType<typeof drive>, profile = live): void => expect(triaging(out.evidence, pull(), profile)).toEqual(out.step);
+  const ambiguous = () => ({ github: { outcome: "ambiguous" }, failure: "dropped" });
+
+  it("a rerun of unknown outcome, tried again after the resume: rerun or reconciled, the receipt is accepted", () => {
+    const first = drive(live, { ...WORLD, rerun: ambiguous });
+    expect(first.step).toMatchObject({ kind: "failed" });
+    for (const outcome of ["rerun", "reconciled"]) {
+      const again = resume(first.evidence, { ...WORLD, rerun: () => ({ github: { outcome } }) });
+      expect(again.step).toMatchObject({ kind: "done", outcome: "ci-rerun" });
+      agrees(again);
+    }
+    // One that left no outcome at all (a crash) too.
+    const crashed = drive(live, { ...WORLD, rerun: () => ({ failure: "the runner died" }) as never });
+    agrees(resume(crashed.evidence, WORLD));
+  });
+
+  it("the latest attempt failed: still refused, by both", () => {
+    const again = resume(drive(live, { ...WORLD, rerun: ambiguous }).evidence, { ...WORLD, rerun: ambiguous });
+    expect(again.step).toMatchObject({ kind: "failed" });
+    agrees(again);
+  });
+
+  it("two failed runs, the second's rerun unknown: the first is not taken for the second", () => {
+    const two: World = { ...WORLD, runs: [failedRun(501), failedRun(502)], jobs: { 501: [failedJob(7001)], 502: [failedJob(7002)] }, logs: { 7001: NPM_LOG, 7002: NPM_LOG } };
+    const first = drive(live, { ...two, rerun: (input) => (input.runId === 502 ? ambiguous() : { github: { outcome: "rerun" } }) });
+    expect(first.step).toMatchObject({ kind: "failed" });
+    const again = resume(first.evidence, two);
+    expect(again.jobs.filter((j) => j.executorId.endsWith("rerun-failed-jobs")).map((j) => j.input.runId)).toEqual([502]);
+    expect(again.step).toMatchObject({ kind: "done", outcome: "ci-rerun" });
+    agrees(again);
+  });
+
+  it("a log that could not be read before the resume is read again, and each job keeps its own log", () => {
+    // Job 7001's log read failed without a word of which job it was; 7002's was read. Then the files read crashed and the run stopped.
+    const files: World["files"] = [{ path: "pkg/queue/queue.go", status: "modified", patch: "@@\n+x", patchOmitted: false }];
+    const world: World = { ...WORLD, files, jobs: { 501: [failedJob(7001), failedJob(7002, "unit", "Run tests")] }, logs: { 7001: NPM_LOG, 7002: ASSERT_LOG } };
+    const whole = drive(live, world);
+    const isLog = (r: EvidenceRecord, id: number): boolean => (r.payload as { github?: { jobId?: number } }).github?.jobId === id;
+    const at = whole.evidence.findIndex((r) => isLog(r, 7001));
+    const producer = (whole.evidence[at]!.payload as { producer: Record<string, unknown> }).producer;
+    const failedLog: EvidenceRecord = { ref: "ev-log-f", kind: "other", payload: { producer: { ...producer, operationId: "op-log-f" }, executorFailure: { operationId: "op-log-f", stageId: "triage", attempt: 1, status: "failed", summary: "502" } } };
+    const stopped = [...whole.evidence.slice(0, at), failedLog, whole.evidence[at + 1]!];
+    const again = resume(stopped, world);
+    expect(again.jobs.filter((j) => j.executorId.endsWith("get-job-log")).map((j) => j.input.jobId)).toEqual([7001]);
+    expect(again.step).toEqual(expect.objectContaining({ kind: "route", reason: (whole.step as { reason: string }).reason }));
+    agrees(again);
+  });
+
+  it("a pull request job's log and the base job's log both unreadable: each failure is cited once, as its own", () => {
+    const world: World = {
+      ...WORLD, files: [{ path: "pkg/queue/queue.go", status: "modified", patch: "@@\n+x", patchOmitted: false }],
+      runs: [failedRun(501, { name: "CI", path: ".github/workflows/ci.yml" })], jobs: { 501: [failedJob(7001, "build", "Build"), failedJob(7002, "unit", "Run tests")], [BASE_RUN]: [failedJob(9002, "unit", "Run tests")] },
+      logs: { 7001: "unreadable", 7002: ASSERT_LOG.replaceAll("pkg/queue", "pkg/other"), 9002: "unreadable" }, baseRuns: [failedRun(BASE_RUN, { headSha: "c".repeat(40) })],
+    };
+    const out = drive(live, world);
+    expect(out.jobs.filter((j) => j.executorId.endsWith("get-job-log")).map((j) => j.input.jobId)).toEqual([7001, 7002, 9002]);
+    // The same evidence with the two reads failed, naming no job, as the executor reports a failure.
+    const failedLogs = out.evidence.map((r): EvidenceRecord => {
+      const p = r.payload as { github?: { jobId?: number }; producer: { operationId: string } };
+      if (p.github?.jobId !== 7001 && p.github?.jobId !== 9002) return r;
+      return { ref: r.ref, kind: "other", payload: { producer: p.producer, executorFailure: { operationId: p.producer.operationId, stageId: "triage", attempt: 1, status: "failed", summary: "502" } } };
+    });
+    const step = triaging(failedLogs, pull(), live);
+    const logRefs = out.evidence.filter((r) => typeof (r.payload as { github?: { jobId?: number } }).github?.jobId === "number").map((r) => r.ref);
+    expect(step).toMatchObject({ kind: "route" });
+    expect((step as { refs: string[] }).refs.filter((r) => logRefs.includes(r))).toEqual(logRefs);
   });
 });
 

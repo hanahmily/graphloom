@@ -226,9 +226,13 @@ export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
   if (config.dryRun) return { kind: "done", outcome: "merge-dry-run", refs, reason: `would squash-merge pull request #${p.number} at ${head12} (approved by ${maintainer}, clean, every check passed) as "${message.title}"; ${note}; merge.dryRun is on, nothing was written` };
 
   // (6) The merge itself, bound to the head.
-  const merges = jobResults(evidence, MERGE_PULL_REQUEST.id, MERGE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
+  const tried = jobResults(evidence, MERGE_PULL_REQUEST.id, MERGE_STAGE);
+  const merges = tried.filter((r) => !(r.failure !== undefined && stale(r.record)));
   const last = merges.at(-1);
   if (last === undefined) {
+    // An attempt before a resume whose outcome is unknown is not "ready to merge" because the grant is gone since.
+    const unknown = tried.filter((r) => r.github === undefined || r.github.outcome === "ambiguous").at(-1);
+    if (!granted && unknown !== undefined) return { kind: "failed", refs: [...refs, unknown.record.ref], reason: "the outcome of the merge tried before the resume is unknown, and the runner config no longer sets github.mergeTokenEnv, so it is not tried again" };
     if (!granted) return { kind: "done", outcome: "merge-ready", refs, reason: `pull request #${p.number} at ${head12} is ready to merge, and merging is not enabled here: the runner config sets no github.mergeTokenEnv, so graphloom.github/merge-pull-request may not write` };
     return { kind: "job", job: { stageId: MERGE_STAGE, executorId: MERGE_PULL_REQUEST.id, effect: "write", input: { owner, repo, number: p.number, expectedHead: p.headSha, commitTitle: clipped(message.title, 250), commitMessage: message.message, idempotencyKey: `merge-${head12}` }, summary: `squash-merge pull request #${p.number} at ${head12} as "${clipped(message.title, 120)}"` } };
   }

@@ -130,6 +130,11 @@ function drive(w: World, profile = profileWith(), granted = true, p = pull(), af
   }
   throw new Error("Approve did not decide");
 }
+/** The operator resumed after a failure, `before` it: the graph drops it, asks again and settles; what Approve's evidence is then. */
+function resumedWith(evidence: EvidenceRecord[], executorId: string, failure: string): EvidenceRecord[] {
+  const at = evidence.findIndex((r) => (r.payload as { producer: { executorId: string } }).producer.executorId === executorId);
+  return [...evidence.slice(0, at), ...record(executorId, undefined, failure), ...evidence.slice(at)];
+}
 const approvals = (jobs: NextJob[]) => jobs.filter((j) => j.executorId === "graphloom.github/approve-workflow-run");
 
 describe("Approve: every condition holds", () => {
@@ -513,5 +518,26 @@ describe("the Approve validator after a branch write (docs/design-pr-maintain.md
     // On a contributor's pull request only the maintainer's approval counts, whatever became of another committer's.
     const gate = approvalGate([reviews("approve", [by("carol", "DISMISSED")])], pull({ headSha: NEW }), parsed, "update", { inForce: true, read: true, text: "" });
     expect(gate).toMatchObject({ kind: "closed", text: "maintainer's approval is gone after the branch write" });
+  });
+});
+
+describe("Approve: a failure a resume tried again does not decide (#585)", () => {
+  it("a crashed approval, or a workflow file not read, before the resume: the run ends approved, not held", () => {
+    const { state, evidence } = drive(world({ runs: [{ id: 11 }, { id: 12 }] }));
+    expect(state).toMatchObject({ kind: "done", outcome: "approved" });
+    for (const id of ["graphloom.github/approve-workflow-run", "graphloom.github/get-file"]) {
+      expect(approving(resumedWith(evidence, id, "the runner died"), pull(), profileWith())).toMatchObject({ kind: "done", outcome: "approved" });
+    }
+  });
+
+  it("the latest attempt failing still holds", () => {
+    const { evidence } = drive(world());
+    const last = evidence.slice(0, -1);
+    expect(approving([...last, ...record("graphloom.github/approve-workflow-run", undefined, "the runner died")], pull(), profileWith())).toMatchObject({ kind: "hold", hold: { id: "approval-refused" } });
+  });
+
+  it("resumed without the write grant after an unknown outcome: not said to be merely not enabled", () => {
+    const { evidence } = drive(world({ approve: { 11: [{ outcome: "ambiguous", failure: "dropped" }, { outcome: "ambiguous", failure: "dropped" }] } }));
+    expect(approving(evidence, pull(), profileWith(), () => true, false)).toMatchObject({ kind: "failed", reason: expect.stringContaining("no longer grants") });
   });
 });

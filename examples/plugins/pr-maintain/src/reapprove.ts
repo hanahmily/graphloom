@@ -26,7 +26,7 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { APPROVE_PULL, COMPARE_COMMITS, GET_PULL, LIST_PULL_REVIEWS, LIST_REVIEW_DISMISSALS, REAPPROVE_STAGE } from "./constants.js";
 import type { NextJob, Stale } from "./contributor.js";
-import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
+import { jobResults, short, withoutRetried, type JobResult, type PullSnapshot } from "./evidence.js";
 import type { Profile } from "./profile.js";
 
 const never: Stale = () => false;
@@ -252,7 +252,7 @@ export function reapproving(evidence: readonly EvidenceRecord[], p: PullSnapshot
   const changelog = profile.fix.changelog?.path;
   const paths = changelog === undefined ? [] : [changelog];
   const compare = (sha: string, why: string): Reapproving => read(COMPARE_COMMITS.id, { base: p.baseRef, head: sha, ...(paths.length > 0 ? { linesOf: paths } : {}), perPage: 100, maxPages: 4 }, why);
-  const compares = jobResults(evidence, COMPARE_COMMITS.id, REAPPROVE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
+  const compares = withoutRetried(jobResults(evidence, COMPARE_COMMITS.id, REAPPROVE_STAGE), stale);
   // The anchored commit first (a force-push may have removed it), the head second: the results are in the order they were asked.
   const anchored = compares[0];
   if (anchored === undefined) return compare(anchorSha, `compare ${short(anchorSha)} (${maintainer}'s approval ${anchor.id}) with ${p.baseRef}: what did the person approve?`);

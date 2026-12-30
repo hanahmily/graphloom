@@ -34,7 +34,7 @@ import {
   TRIAGE_STAGE,
 } from "./constants.js";
 import { headApproved, type NextJob, type Stale } from "./contributor.js";
-import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
+import { jobResults, short, type JobResult, type PullSnapshot, withoutRetried } from "./evidence.js";
 import type { Profile } from "./profile.js";
 import { ciState } from "./route.js";
 import { classify, failedTestsOf, type BaseFailure, type ChangedFile, type Classification, type FailedJob, type JobStep, type PullFiles } from "./triage-classify.js";
@@ -87,9 +87,27 @@ function latestOf(evidence: readonly EvidenceRecord[], executorId: string, stale
   return resultsOf(evidence, executorId, stale).at(-1);
 }
 
-/** The node's results of one executor, oldest first, without a failure the operator's resume made stale. */
+/** The node's results of one executor, oldest first, without a failure that was tried again after a resume. Not for the logs. */
 function resultsOf(evidence: readonly EvidenceRecord[], executorId: string, stale: Stale): JobResult[] {
-  return jobResults(evidence, executorId, TRIAGE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
+  return withoutRetried(jobResults(evidence, executorId, TRIAGE_STAGE), stale);
+}
+
+/**
+ * Each job's log read, in the order the jobs are asked for; undefined for one not read yet. The node goes on from a log it could not
+ * read, so a later log says nothing about a resume: a log is matched by the job it names, and a failed read, which names none, is of
+ * the first jobs that have no log.
+ */
+function logsOf(evidence: readonly EvidenceRecord[], jobIds: readonly number[], stale: Stale): (JobResult | undefined)[] {
+  const reads = jobResults(evidence, GET_JOB_LOG.id, TRIAGE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
+  const failed = reads.filter((r) => typeof r.github?.jobId !== "number");
+  return jobIds.map((id) => reads.filter((r) => r.github?.jobId === id).at(-1) ?? failed.shift());
+}
+
+/** The log read of the base branch's job, asked for after every one of `jobIds`: by its name, or the failed read past theirs. */
+function baseLogOf(evidence: readonly EvidenceRecord[], jobIds: readonly number[], baseJob: number, stale: Stale): JobResult | undefined {
+  const base = logsOf(evidence, [...jobIds, baseJob], stale).at(-1);
+  // Of several failed reads the last is the base's: an earlier one was a job's, tried again after a resume.
+  return base === undefined || base.github?.jobId === baseJob ? base : jobResults(evidence, GET_JOB_LOG.id, TRIAGE_STAGE).at(-1);
 }
 
 const itemsOf = (r: JobResult | undefined): Record<string, unknown>[] | undefined =>
@@ -224,7 +242,7 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   }
   if (failedJobs.length === 0) return route("CI triage skipped: no failed job was found in the failed runs (cancelled or skipped jobs only)");
   if (failedJobs.length > MAX_TRIAGE_JOBS) return route(`CI triage skipped: ${failedJobs.length} jobs failed (more than ${MAX_TRIAGE_JOBS}): the author sees it`);
-  const logReads = resultsOf(evidence, GET_JOB_LOG.id, stale);
+  const logReads = logsOf(evidence, failedJobs.map((j) => j.id), stale);
   for (const [k, j] of failedJobs.entries()) {
     const r = logReads[k];
     if (r === undefined) return read(GET_JOB_LOG.id, { jobId: j.id, maxBytes: LOG_BYTES }, `read the log tail of job "${j.name}" (${j.run.name}): why did it fail?`);
@@ -269,7 +287,7 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
           const same = itemsOf(baseJobs)?.find((j) => typeof j.id === "number" && j.name === target.name && (j.conclusion === "failure" || j.conclusion === "timed_out"));
           if (same === undefined) base = itemsOf(baseJobs) === undefined ? "unavailable" : { failedTests: [] };
           else {
-            const baseLog = logReads[failedJobs.length];
+            const baseLog = baseLogOf(evidence, failedJobs.map((j) => j.id), same.id as number, stale);
             if (baseLog === undefined) return read(GET_JOB_LOG.id, { jobId: same.id as number, maxBytes: LOG_BYTES }, `read the log tail of ${p.baseRef}'s failed job "${target.name}": which test failed there?`);
             refs.push(baseLog.record.ref);
             const text = logText(baseLog);
