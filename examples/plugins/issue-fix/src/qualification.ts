@@ -20,6 +20,8 @@ export function shippedProfile(name: "banyandb" | "banyandb-ql" | "graphloom" | 
 const BANYANDB = shippedProfile("banyandb");
 const GRAPHLOOM = shippedProfile("graphloom");
 const CHANGES_PATH = "CHANGES.md";
+/** The banyandb profile for a repository that keeps a changelog, which the shipped one does not name since 0.44.0. */
+const WITH_CHANGELOG: unknown = { ...(BANYANDB as object), changelog: { path: CHANGES_PATH, rule: "first-release-section-entry" } };
 /** The banyandb profile's own command ids. */
 const BYDB = { testCi: "test-ci", build: "build", lint: "lint", check: "check" } as const;
 
@@ -523,11 +525,11 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   c("write-scope", "go.mod with a recorded reason", [implementer({ ...READY, scopeExceptions: [{ path: "go.mod", reason: "the fix needs a newer dependency" }] }), green(passedReport, 0, { paths: ["go.mod"] })], "passed"),
   c("write-scope", "not checked out", [implementer(READY)], "inconclusive"),
 
-  c("changes-entry", "an entry under the current release", [file(CHANGES), green(), diff("- Warn instead of reporting a timeout for long scheduled actions.")], "passed"),
-  c("changes-entry", "an entry under an older release", [file(CHANGES.replace("- Older.", "- Older.\n- Late entry.")), green(), diff("- Late entry.")], "failed"),
-  c("changes-entry", "no new entry", [file(CHANGES), green(), command(COMMAND.changesDiff, 0, { stdout: "" })], "failed"),
-  c("changes-entry", "no release section", [file("# Changes\n\n- Warn.\n"), green(), diff("- Warn.")], "failed"),
-  c("changes-entry", "CHANGES.md not observed for this change", [file(CHANGES, OTHER), green(), diff("- Warn instead of reporting a timeout for long scheduled actions.")], "inconclusive"),
+  c("changes-entry", "an entry under the current release", [file(CHANGES), green(), diff("- Warn instead of reporting a timeout for long scheduled actions.")], "passed", undefined, WITH_CHANGELOG),
+  c("changes-entry", "an entry under an older release", [file(CHANGES.replace("- Older.", "- Older.\n- Late entry.")), green(), diff("- Late entry.")], "failed", undefined, WITH_CHANGELOG),
+  c("changes-entry", "no new entry", [file(CHANGES), green(), command(COMMAND.changesDiff, 0, { stdout: "" })], "failed", undefined, WITH_CHANGELOG),
+  c("changes-entry", "no release section", [file("# Changes\n\n- Warn.\n"), green(), diff("- Warn.")], "failed", undefined, WITH_CHANGELOG),
+  c("changes-entry", "CHANGES.md not observed for this change", [file(CHANGES, OTHER), green(), diff("- Warn instead of reporting a timeout for long scheduled actions.")], "inconclusive", undefined, WITH_CHANGELOG),
 
   c("open-code-review", "no comments", [codeReviewRun(reviewed([]))], "passed"),
   c("open-code-review", "only low comments", [codeReviewRun(reviewed([comment("low")]))], "passed"),

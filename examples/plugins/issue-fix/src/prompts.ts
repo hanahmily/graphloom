@@ -13,12 +13,21 @@ import { cutNote } from "./cuts.js";
 import { checkCommands, commandLabel, contextRefs, commandsFor, commandSummary, commandTier, enforcedProtectedPaths, finalCommands, hasRunnerList, issueRef, listAnd, runnerGuidance, testingGuidance, type CommandTier, type Profile, type ProfileCommand } from "./profile.js";
 import { ISSUES_DIR, ISSUES_FILE, ISSUES_MARKDOWN } from "./issues.js";
 import { filesBlock } from "./fit-assignment.js";
+import { MAX_NOTE_LINE_CHARS, MAX_NOTE_LINES, NO_NOTE, parseReleaseNote, readSection, renderSection, sameNote, type ReleaseNote } from "./release-note.js";
 
 export const MAX_SNAPSHOT_CHARS = 200_000;
 
 /** What the planner and the implementer are asked for `change`, so the delivered text describes the whole change. */
 const CHANGE_FIELD =
   "- change: what the change as a whole does and why, against the base commit, in a few sentences for a reviewer who has not seen this run. It becomes the commit message and the pull request summary, so keep it current every round: describe the end state, not this round's edits. Leave out review issue ids, files under .graphloom/, what you did or did not run, and first-person narration.";
+
+/** What the implementer is asked for `releaseNote` (release-note.ts), when the profile's pull requests carry one. */
+function releaseNoteField(profile: Profile): string[] {
+  if (profile.pullRequest.releaseNote === undefined) return [];
+  return [
+    `- releaseNote: the "${profile.pullRequest.releaseNote.heading}" section of the pull request, for the people who use ${profile.project}, not for its reviewers: what they notice once this change is released, in one short plain sentence (a "- " list of at most ${MAX_NOTE_LINES} when there are several separate effects, each at most ${MAX_NOTE_LINE_CHARS} characters). Give exactly ${NO_NOTE} when they notice nothing: tests, refactoring, CI, internal work. Say the effect, not the code change: name a function, file or test only when users use it by that name, in backticks. No heading, code block, HTML, checklist or link${profile.pullRequest.reference !== undefined ? ", and no issue number or tracker" : ""}. Keep it current every round, like change.`,
+  ];
+}
 
 export const UNCLEAR_POLICY = [
   "Unclear points (issue descriptions are often incomplete):",
@@ -308,6 +317,7 @@ export function implementInstruction(
     "Return the decision-record-v2 result again, updated with any decision you made while implementing.",
     "- summary is your report on this pass and goes to the graph only; it may say what you fixed or ran.",
     CHANGE_FIELD,
+    ...releaseNoteField(profile),
   ].join("\n");
 }
 
@@ -375,6 +385,11 @@ function chunked(text: string): string[] {
 export function deliverCommands(branch: string, message: string, body: string, replace?: string): EnvironmentCommand[] {
   const messageChunks = chunked(message).slice(0, 4);
   return [{ id: COMMAND.deliver, argv: ["sh", "-c", DELIVER, "deliver", branch, replace ?? "-", String(messageChunks.length), ...messageChunks, ...chunked(body).slice(0, 54)] }];
+}
+
+/** The pull request body a deliver command was given, whole: its report keeps only the end of a long one. */
+export function givenBody(argv: readonly string[]): string {
+  return argv.slice(7 + Number(argv[6] ?? 0)).join("");
 }
 
 /**
@@ -473,6 +488,31 @@ export function commitMessage(profile: Profile, args: { issue: number; issueTitl
   return withoutPrivateReferences(profile, [title, "", changeDescription(args.record, args.plan), "", trailer].join("\n"));
 }
 
+/** The body's first lines, which no agent writes: the title and the template's checklist. */
+function bodyHead(profile: Profile, issue: number, issueTitle: string): string[] {
+  return [profile.pullRequest.reference !== undefined ? `### ${implementsLine(profile, issueTitle)}` : `### Fix ${issueRef(profile, issue)}: ${issueTitle}`, ...profile.pullRequest.checklist];
+}
+
+/** The heading after the release note section: it ends the section. */
+const SUMMARY_HEADING = "## Summary";
+
+/**
+ * The release note the pull request body carries, or why it carries none; undefined when the profile asks for no section.
+ * The section stands right after the title and the checklist, before any text an agent wrote, so nothing in the rest of the
+ * body can hide, end or fake it. The note is used only when a release script reads its very lines back from there.
+ */
+export function releaseNoteOf(profile: Profile, args: { issue: number; issueTitle: string; record: DecisionRecord }): ReleaseNote | undefined {
+  const { releaseNote, reference } = profile.pullRequest;
+  if (releaseNote === undefined) return undefined;
+  const note = parseReleaseNote(args.record.releaseNote);
+  if ("problem" in note) return note;
+  const text = note.lines.join("\n");
+  if (reference !== undefined && (withoutPrivateReferences(profile, text) !== text || /#\d|\bGH-\d/i.test(text))) return { problem: "the release note names the private issue or its repository" };
+  if (text.split(/(?<=[.!?])\s+/).some(isBookkeeping)) return { problem: "the release note speaks of the run's own work, not of what users notice" };
+  const body = withoutPrivateReferences(profile, [...bodyHead(profile, args.issue, args.issueTitle), "", ...renderSection(releaseNote.heading, note.lines), "", SUMMARY_HEADING].join("\n"));
+  return sameNote(readSection(body, releaseNote.heading), note.lines) ? note : { problem: "a release script would not read the release note back as it was written (HTML, a comment or other markup outside backticks, in the note or in the lines above it)" };
+}
+
 /** The pull request body, following the profile's pull request template. */
 export function pullRequestDescription(
   profile: Profile,
@@ -520,11 +560,12 @@ export function pullRequestDescription(
     const others = d.options.filter((o) => o !== d.chosen).map(withoutBookkeeping).filter((o) => o !== "");
     return [`- ${point}: ${chosen}.${basis !== "" ? ` ${basis}` : ""}${d.options.length > 1 && others.length > 0 ? ` Alternatives: ${others.join("; ")}.` : ""}`];
   });
+  const note = releaseNoteOf(profile, args);
   const lines = [
-    profile.pullRequest.reference !== undefined ? `### ${implementsLine(profile, args.issueTitle)}` : `### Fix ${ref}: ${args.issueTitle}`,
-    ...profile.pullRequest.checklist,
+    ...bodyHead(profile, args.issue, args.issueTitle),
+    ...(note !== undefined && "lines" in note ? ["", ...renderSection(profile.pullRequest.releaseNote!.heading, note.lines)] : []),
     "",
-    "## Summary",
+    SUMMARY_HEADING,
     changeDescription(record, args.plan),
     ...(decisions.length > 0
       ? ["", "## Decisions", ...decisions]

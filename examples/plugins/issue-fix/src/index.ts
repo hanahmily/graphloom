@@ -131,6 +131,7 @@ export {
   commitMessage,
   deliverCommands,
   deliverableFollowUp,
+  releaseNoteOf,
   classFixNote,
   implementInstruction,
   issuesProtocol,
@@ -220,7 +221,8 @@ export {
   validatorsFor,
 } from "./validators.js";
 export { deliveredBranch, failedReads, NO_OVERRIDE, requestWithoutOverride, SKIPPED_OUTCOME, triageDecision, triageOf, triageOverride, triageQueries, triageReads, type Triage, type TriageOverride, type TriagePull, type TriageReads, type TriageVia } from "./triage.js";
-export { ACCEPTANCE_CONTRACT, ACCEPTANCE_SCHEMA, DELIVERY_CHECK, MAX_ACCEPTANCE_ATTEMPTS, acceptanceTag, bodyProblems, deliveredCommit, deliveryCheckCommands, deliveryOptions, parseAcceptance, type AcceptanceItem, type DeliveryOptions } from "./delivery-acceptance.js";
+export { ACCEPTANCE_CONTRACT, ACCEPTANCE_SCHEMA, DELIVERY_CHECK, MAX_ACCEPTANCE_ATTEMPTS, acceptanceTag, bodyProblems, deliveredCommit, deliveryCheckCommands, deliveryOptions, parseAcceptance, releaseNoteResult, type AcceptanceItem, type DeliveryOptions } from "./delivery-acceptance.js";
+export { MAX_NOTE_LINE_CHARS, MAX_NOTE_LINES, NO_NOTE, parseReleaseNote, readSection, renderSection, sameNote, type ReleaseNote } from "./release-note.js";
 export { DELIVERED_OUTCOME } from "./constants.js";
 export { DEFAULT_FRESH_SESSION, chainDescription, freshNote, freshSessionPolicy, implementerChain, implementerSessionChoice, type FreshSessionPolicy, type SessionChain, type SessionChoice } from "./fresh-session.js";
 export { HANDOFF_SNAPSHOT_CHARS, handoffLines, type FittedHandoff, type Handoff } from "./handoff.js";

@@ -24,7 +24,7 @@ and the [issues file](../../../docs/design-issue-fix-graph.md#the-issues-file).
 
 | Profile | Repository | Regression runner | Build checks | Changelog |
 |---|---|---|---|---|
-| [`profiles/banyandb.json`](profiles/banyandb.json) | apache/skywalking-banyandb, issues in apache/skywalking | `go-test` | `make test-ci` for the changed packages, lint (cheap tier); build, check (full tier; `make check` includes license-check) | `CHANGES.md` |
+| [`profiles/banyandb.json`](profiles/banyandb.json) | apache/skywalking-banyandb, issues in apache/skywalking | `go-test` | `make test-ci` for the changed packages, lint (cheap tier); build, check (full tier; `make check` includes license-check) | none: the pull request body carries a "Release note" section instead ([0.44.0](#the-release-note-section-0440)) |
 | [`profiles/graphloom.json`](profiles/graphloom.json) | hanahmily/graphloom (this repository) | `vitest` | `npm run typecheck`, `npm run build`, `npm test` | none |
 | [`profiles/canopy.json`](profiles/canopy.json) | apache/skywalking-banyandb, issues in apache/skywalking; Node/TypeScript changes under `canopy/` | `vitest` | the changed workspaces' tests, typecheck, lint (cheap tier); build, `npm test`, `make license-dep` (full tier) | `CHANGES.md` |
 | [`profiles/banyandb-ql.json`](profiles/banyandb-ql.json) | apache/skywalking-banyandb; the Measure QL tickets R01 to R06, tracked in the private hanahmily/banyandb-ql-design | `go-test` | banyandb's, plus the `bench-gates` final step | `CHANGES.md` |
@@ -224,6 +224,17 @@ reentry cap and the corrections budget; past them the supervisor decides. The
 reader costs one agent invocation per read. The run's outcome is then `delivered`
 with `delivery` `{ branch, commit, bodyArtifact }`, which the run hub's success
 event names. Design: [delivery acceptance](../../../docs/design-issue-fix-graph.md#delivery-acceptance-0400).
+
+## The release note section (0.44.0)
+
+With `"releaseNote": { "heading": "Release note" }` under the profile's `pullRequest` (off
+by default), the pull request body carries a section that says what the project's users
+notice, or `NONE`, for a repository whose release script collects the notes from merged
+pull requests. The implementer writes it as `releaseNote` in its decision record; the
+graph checks it without a model and the delivery check covers the section. A missing or
+unusable note never stops the run: the section is left out and the result says why.
+Independent of `changelog`. Design:
+[the release note section](../../../docs/design-issue-fix-graph.md#the-release-note-section-0440).
 
 ## Opening the pull request (0.43.0)
 

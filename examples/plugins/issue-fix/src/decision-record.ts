@@ -36,6 +36,12 @@ export interface DecisionRecord {
    */
   change?: string;
   title?: string;
+  /**
+   * What the project's users notice once the change is released, or NONE: the pull request body's release note section
+   * (release-note.ts), asked for only when the profile has `pullRequest.releaseNote`. An absent or unusable one leaves
+   * the section out; it never fails the record, so its type is open here and in the schema and `parseReleaseNote` decides.
+   */
+  releaseNote?: unknown;
   test?: RegressionTest;
   productionCaller?: string;
   decisions: Decision[];
@@ -100,6 +106,8 @@ export const DECISION_RECORD_SCHEMA = JSON.stringify({
     summary: { type: "string" },
     change: { type: "string" },
     title: { type: "string" },
+    // Text, but untyped on purpose: a harness fails the whole job on a field of the wrong type, and a bad note must not.
+    releaseNote: {},
     test: {
       type: "object",
       properties: {

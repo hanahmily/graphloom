@@ -239,10 +239,6 @@
     "go.sum",
     ".github"
   ],
-  "changelog": {
-    "path": "CHANGES.md",
-    "rule": "first-release-section-entry"
-  },
   "planning": {
     "reach": "Reach: for every behaviour the fix changes, the basis of that decision names each caller and lifecycle path that depends on the old behaviour (shutdown and Close, context cancellation, error returns, panics, retries, concurrency, resource release), starting with the changed type's own Close, Stop and shutdown paths, and the test that covers it; a path no test covers is stated there as a risk. For a wait the fix makes longer or unbounded, say what happens when the awaited code ignores cancellation or never returns.",
     "e2e": "the Kind end-to-end tests"
@@ -273,10 +269,12 @@
       "- [x] Explain briefly why the bug exists and how to fix it."
     ],
     "footer": [
-      "- [x] If this pull request closes/resolves/fixes an existing issue, replace the issue number. Fixes {issue}.",
-      "- [x] Update the [`CHANGES` log](https://github.com/apache/skywalking-banyandb/blob/main/CHANGES.md)."
+      "- [x] If this pull request closes/resolves/fixes an existing issue, replace the issue number. Fixes {issue}."
     ],
-    "e2eNote": "The end-to-end tests (Kind) were not run; this change needs them."
+    "e2eNote": "The end-to-end tests (Kind) were not run; this change needs them.",
+    "releaseNote": {
+      "heading": "Release note"
+    }
   },
   "harnesses": {
     "implementer": "claude-code",

@@ -169,6 +169,8 @@ const GO_TEST_REHEARSAL: GraphRehearsal = {
                 'Consider a periodic lower-severity "still running, elapsed N min" log line for operability on long backups, instead of a single status value — adjacent enhancement, not required by this issue.',
                 "Confirm whether a genuinely hung (never-completing) action needs its own distinct detection/alerting path in the real scheduler, per the openQuestion above.",
               ],
+              // Added by hand (0.44.0): the live run predates it. Only a profile with `pullRequest.releaseNote` delivers it.
+              releaseNote: "A scheduled backup that is still running past the time limit is reported as running, not as timed out.",
               needsE2E: false,
               scopeExceptions: [],
             },
@@ -788,8 +790,10 @@ function goTestQl(): GraphRehearsal {
 export function rehearsal(config: unknown): GraphRehearsal {
   let runner: string;
   let name: string;
+  let changelog = true;
   try {
     const profile = parseProfile(config);
+    changelog = profile.changelog !== undefined;
     // Several kinds: the go-test scenario, whose Go test a Go catch-all runner selects.
     const kinds = profile.runner.kinds.map((k) => k.id);
     runner = kinds.length === 1 ? kinds[0]! : kinds.includes("go-test") ? "go-test" : kinds[0]!;
@@ -800,7 +804,19 @@ export function rehearsal(config: unknown): GraphRehearsal {
   }
   if (name === "canopy" && runner === "vitest") return withIssueReads(CANOPY_REHEARSAL, config);
   if (name === "banyandb-ql" && runner === "go-test") return withIssueReads(goTestQl(), config);
-  return withIssueReads(runner === "vitest" ? VITEST_REHEARSAL : GO_TEST_WITH_REENTRY, config);
+  return withIssueReads(runner === "vitest" ? VITEST_REHEARSAL : changelog ? GO_TEST_WITH_REENTRY : withoutChangelog(GO_TEST_WITH_REENTRY), config);
+}
+
+/** The go-test scenarios for a profile that names no changelog: the implementer leaves CHANGES.md alone. */
+function withoutChangelog(given: GraphRehearsal): GraphRehearsal {
+  const scenarios = Object.entries(given.scenarios).map(([id, scenario]) => {
+    const results = Object.entries(scenario.results).map(([contract, answers]) => [
+      contract,
+      answers.map((answer) => (answer.effects === undefined ? answer : { ...answer, effects: answer.effects.filter((e) => e.path !== "CHANGES.md") })),
+    ]);
+    return [id, { ...scenario, results: Object.fromEntries(results) as RehearsalScenario["results"] }];
+  });
+  return { ...given, scenarios: Object.fromEntries(scenarios) as GraphRehearsal["scenarios"] };
 }
 
 /**

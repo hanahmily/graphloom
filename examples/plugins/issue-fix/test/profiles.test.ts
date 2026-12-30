@@ -757,7 +757,7 @@ describe("the canopy profile", () => {
   it("targets BanyanDB's repository and issue tracker, selects vitest and checks canopy changes", () => {
     expect(canopy.project).toBe("apache/skywalking-banyandb");
     expect(canopy.issues).toEqual(banyandb.issues);
-    expect(canopy.changelog).toEqual(banyandb.changelog);
+    expect(canopy.changelog).toEqual({ path: "CHANGES.md", rule: "first-release-section-entry" });
     expect(canopy.runner.kinds.map((k) => k.id)).toEqual(["vitest"]);
     expect(canopy.harnesses).toEqual(banyandb.harnesses);
     for (const p of ["canopy/server/test/bff.test.ts", "canopy/web/src/components/Pager.test.tsx", "canopy/web/src/x.test.ts", "canopy/e2e/tests/auth.spec.ts", "canopy/e2e/fixtures/skywalking/Tracing.proto"]) {
