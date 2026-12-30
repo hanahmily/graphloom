@@ -69,7 +69,7 @@ export interface MaintainSection {
    * optional) replaces the fix profile's `protectedPaths` for condition 4 (the diff check) only; unset, that list is
    * used. `.github/` and what the trusted workflows run hold the pull request whatever it says.
    */
-  ci?: { autoApprove: boolean; trustedWorkflows: string[]; protectedPaths?: string[]; /** 0.17.0 (§17.3): approve a waiting pull request's runs under the trust policy without the maintainer's approval of the head, so CI runs before any review. */ approveBeforeReview?: boolean; /** 0.19.0 (§18): rerun the failed jobs of a failed check that is unrelated to the pull request, once per head and failure fingerprint. */ triage?: TriageConfig };
+  ci?: { autoApprove: boolean; trustedWorkflows: string[]; protectedPaths?: string[]; /** 0.17.0 (§17.3): approve a waiting pull request's runs under the trust policy without the maintainer's approval of the head, so CI runs before any review. */ approveBeforeReview?: boolean; /** 0.26.0 (§21): `"approved"`: runs are approved, on every path, only while the pull request's approval is in force; absent for `"policy"`, the default. */ approveWhen?: "approved"; /** 0.19.0 (§18): rerun the failed jobs of a failed check that is unrelated to the pull request, once per head and failure fingerprint. */ triage?: TriageConfig };
   /**
    * Describe's classifier (§13.3): a read-only agent job that picks the kind label a pull request lacks, among the labels
    * `routing` names, from its title, description and a bounded diff. Off unless this section is present.
@@ -87,7 +87,7 @@ export interface MaintainSection {
    * contributor loop only: absent or `enabled` false, the graph never routes. `dryRun` reads and decides and records
    * "would move it to ..." without writing a label or a comment.
    */
-  route?: { enabled: boolean; dryRun: boolean; /** 0.17.0 (§17): a fix goes to `gl:intake-review` first too. */ intakeFirst?: boolean; /** 0.17.0 (§17.2): a clean review of the head advances the pull request to the next stage. */ advance?: AdvanceConfig; reReview?: ReReviewConfig; /** 0.20.0 (§15.7): what Route does with a pull request Describe left without a kind label. */ unknownKind?: UnknownKind; /** 0.21.0 (§15.8): false keeps `loop.author`'s own pull requests out of intake and code review, not out of CI triage (absent: true). */ includeAuthor?: boolean };
+  route?: { enabled: boolean; dryRun: boolean; /** 0.26.0 (§21): `"ignore"`: Route, Re-review and Advance neither wait for CI nor read it; absent for `"wait"`, the default. */ ci?: "ignore"; /** 0.17.0 (§17): a fix goes to `gl:intake-review` first too. */ intakeFirst?: boolean; /** 0.17.0 (§17.2): a clean review of the head advances the pull request to the next stage. */ advance?: AdvanceConfig; reReview?: ReReviewConfig; /** 0.20.0 (§15.7): what Route does with a pull request Describe left without a kind label. */ unknownKind?: UnknownKind; /** 0.21.0 (§15.8): false keeps `loop.author`'s own pull requests out of intake and code review, not out of CI triage (absent: true). */ includeAuthor?: boolean };
 }
 
 /**
@@ -178,6 +178,7 @@ function section(config: Record<string, unknown>): MaintainSection {
   if (s.merge !== undefined) merging(s, out);
   if (s.route !== undefined) routing(s, out);
   need(out.ci?.triage?.enabled !== true || out.route?.enabled === true, `graphs["pr-maintain"].ci.triage needs graphs["pr-maintain"].route enabled: a rerun happens in place of Route's red-CI path, and an unrelated failure is judged where Route would label it`);
+  reviewWithoutCi(out);
   if (s.loop === undefined) {
     need(out.holds !== "label", 'graphs["pr-maintain"].holds "label" needs loop.author: the maintainer\'s login, whose pull requests the contributor loop leaves to the author loop');
     return out;
@@ -280,15 +281,16 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
   if (s.ci !== undefined) {
     need(isObject(s.ci), `${where("ci")} must be { "autoApprove": true, "trustedWorkflows": [".github/workflows/<file>.yml", ...] }`);
     const c = s.ci as Record<string, unknown>;
-    onlyKeys(c, where("ci"), ["autoApprove", "trustedWorkflows", "protectedPaths", "approveBeforeReview", "triage"]);
+    onlyKeys(c, where("ci"), ["autoApprove", "trustedWorkflows", "protectedPaths", "approveBeforeReview", "approveWhen", "triage"]);
     need(c.approveBeforeReview === undefined || typeof c.approveBeforeReview === "boolean", `${where("ci.approveBeforeReview")} must be true or false (false, the default: with update.scope "all" the maintainer's approval of the head comes before CI is approved)`);
+    need(c.approveWhen === undefined || c.approveWhen === "policy" || c.approveWhen === "approved", `${where("ci.approveWhen")} must be "policy" (the default: waiting workflow runs are approved as update.scope and approveBeforeReview say) or "approved" (only once the pull request is approved, under the same trust policy)`);
     need(c.autoApprove === undefined || typeof c.autoApprove === "boolean", `${where("ci.autoApprove")} must be true or false (false, the default: the maintainer approves contributors' workflow runs)`);
     const list = c.trustedWorkflows ?? [];
     need(
       Array.isArray(list) && list.length <= 64 && list.every((w) => typeof w === "string" && WORKFLOW_PATH.test(w)),
       `${where("ci.trustedWorkflows")} must list at most 64 workflow files as .github/workflows/<file>.yml (or .yaml)`,
     );
-    out.ci = { autoApprove: c.autoApprove === true, trustedWorkflows: [...new Set(list as string[])], ...(c.approveBeforeReview === true ? { approveBeforeReview: true } : {}) };
+    out.ci = { autoApprove: c.autoApprove === true, trustedWorkflows: [...new Set(list as string[])], ...(c.approveBeforeReview === true ? { approveBeforeReview: true } : {}), ...(c.approveWhen === "approved" ? { approveWhen: "approved" } : {}) };
     if (c.triage !== undefined) {
       need(isObject(c.triage), `${where("ci.triage")} must be { "enabled": true, "dryRun": true, "maxRerunsPerDay": 5 }`);
       const t = c.triage as Record<string, unknown>;
@@ -368,15 +370,17 @@ function merging(s: Record<string, unknown>, out: MaintainSection): void {
 function routing(s: Record<string, unknown>, out: MaintainSection): void {
   need(isObject(s.route), `${where("route")} must be { "enabled": true } (or { "enabled": true, "dryRun": true } to decide without writing)`);
   const r = s.route as Record<string, unknown>;
-  onlyKeys(r, where("route"), ["enabled", "dryRun", "reReview", "intakeFirst", "advance", "unknownKind", "includeAuthor"]);
+  onlyKeys(r, where("route"), ["enabled", "dryRun", "ci", "reReview", "intakeFirst", "advance", "unknownKind", "includeAuthor"]);
   need(r.includeAuthor === undefined || typeof r.includeAuthor === "boolean", `${where("route.includeAuthor")} must be true or false (false: loop.author's own pull requests are never routed, advanced or re-reviewed; CI triage still applies)`);
   need(r.unknownKind === undefined || r.unknownKind === "wait" || r.unknownKind === "lean" || r.unknownKind === "feature", `${where("route.unknownKind")} must be "wait" (the default: a pull request without a kind label waits), "lean" (route on the classifier's recorded lean, else as a feature) or "feature"`);
   need(r.intakeFirst === undefined || typeof r.intakeFirst === "boolean", `${where("route.intakeFirst")} must be true or false (true: a fix goes to gl:intake-review first, like a feature)`);
   need(r.enabled === undefined || typeof r.enabled === "boolean", `${where("route.enabled")} must be true or false (false, the default: the graph never routes)`);
   need(r.dryRun === undefined || typeof r.dryRun === "boolean", `${where("route.dryRun")} must be true or false (true: decide and record, write nothing)`);
+  need(r.ci === undefined || r.ci === "wait" || r.ci === "ignore", `${where("route.ci")} must be "wait" (the default: a review stage waits for green CI, and red CI goes to gl:awaiting-author) or "ignore" (CI plays no part before the pull request is approved)`);
   // The kind labels decide Route's target; a re-review always asks for gl:code-review, so it needs none.
   need(r.enabled !== true || out.routing !== undefined, `${where("route")} needs ${where("routing")}: the kind labels that say whether a pull request is a feature or a fix`);
   out.route = { enabled: r.enabled === true, dryRun: r.dryRun === true };
+  if (r.ci === "ignore") out.route.ci = "ignore";
   if (r.intakeFirst === true) out.route.intakeFirst = true;
   if (r.includeAuthor === false) out.route.includeAuthor = false;
   if (r.unknownKind === "lean" || r.unknownKind === "feature") out.route.unknownKind = r.unknownKind;
@@ -430,6 +434,30 @@ function reReviewing(raw: unknown, out: MaintainSection): ReReviewConfig {
   }
   return { enabled: r.enabled === true, dryRun: r.dryRun === true, quietMinutes, maxCodeReviews, maxIntakeReviews, allowOpen, ...(r.reviewer !== undefined ? { reviewer: r.reviewer as string } : {}), judge };
 }
+
+/**
+ * `route.ci: "ignore"` and `ci.approveWhen: "approved"` (§21), refused where the rest of the profile contradicts them: each such profile
+ * would leave a pull request without a review, or keep CI in the review stages.
+ */
+function reviewWithoutCi(out: MaintainSection): void {
+  const [routeCi, approveWhen] = [where("route.ci"), where("ci.approveWhen")];
+  if (approvesCiOnApproval(out)) {
+    need(out.holds === "label", `${approveWhen} "approved" needs holds "label": only the contributor loop approves workflow runs`);
+    need(out.ci?.approveBeforeReview !== true, `${approveWhen} "approved" and ${where("ci.approveBeforeReview")} true contradict each other: the first approves CI only after the approval, the second before any review; remove approveBeforeReview`);
+    const routes = out.route?.enabled === true || out.route?.advance?.enabled === true || out.route?.reReview?.enabled === true;
+    need(!routes || ignoresCi(out), `${approveWhen} "approved" needs ${routeCi} "ignore": the review stages would wait for green CI, which would wait for the approval, so a pull request whose runs await approval would never be reviewed`);
+  }
+  if (ignoresCi(out)) {
+    need(approvesCiOnApproval(out), `${routeCi} "ignore" needs ${approveWhen} "approved": with "policy" a run that approves a pull request's workflow runs, or holds it because the trust policy refuses them, ends there and never routes that head`);
+    need(out.ci?.triage?.enabled !== true || out.ci.triage.scope === "approved", `${routeCi} "ignore" needs ${where("ci.triage.scope")} "approved": with "all" a red CI is triaged before the review, which would then wait for the rerun`);
+  }
+}
+
+/** Whether the review stages (Route, Re-review, Advance) leave CI out (`route.ci: "ignore"`, §21). */
+export const ignoresCi = (maintain: MaintainSection): boolean => maintain.route?.ci === "ignore";
+
+/** Whether waiting workflow runs are approved only while the pull request's approval is in force (`ci.approveWhen: "approved"`, §21). */
+export const approvesCiOnApproval = (maintain: MaintainSection): boolean => maintain.ci?.approveWhen === "approved";
 
 /** The harnesses a classifier may run on (the issue-fix profile's own set). */
 const CLASSIFY_HARNESSES = ["claude-code", "codex", "pi"];

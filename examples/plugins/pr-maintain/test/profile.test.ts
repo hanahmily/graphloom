@@ -90,7 +90,7 @@ describe("the profile", () => {
     expect(parseMaintainProfile(routed({ enabled: true, dryRun: true })).maintain.route).toEqual({ enabled: true, dryRun: true });
     expect(parseMaintainProfile(routed({})).maintain.route).toEqual({ enabled: false, dryRun: false });
     expect(() => parseMaintainProfile(routed({ enabled: "yes" }))).toThrow(/route.enabled must be true or false/);
-    expect(() => parseMaintainProfile(routed({ enabled: true, ci: {} }))).toThrow(/route.ci is not a field/);
+    expect(() => parseMaintainProfile(routed({ enabled: true, checks: {} }))).toThrow(/route.checks is not a field/);
     expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, route: { enabled: true } }))).toThrow(/needs .*routing/);
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" } })).maintain.route).toBeUndefined();
     expect(() => parseMaintainProfile(profileSet({ routing: { kind: ["bug"] } }))).toThrow(/routing.kind is not a field; the fields are feature, fix/);

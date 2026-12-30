@@ -5,6 +5,7 @@ pr-maintain 0.2.0, which also prepares other authors' pull requests, is designed
 in §13; its first slice (§13.8, row 0.2.0) is built in 0.2.0, the changelog slice
 (§13.5) in 0.3.0, and the later slices are designed. §20 (local verification of
 small pull requests in place of green checks, decided 2026-12-30) is designed and not built.
+§21 (CI only after the approval) is built in 0.26.0.
 
 ## 1. Problem and scope
 
@@ -1084,6 +1085,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
+| 0.26.0 (built) | CI only after the approval (§21): `route.ci: "ignore"` (default `"wait"`) takes CI out of Route, Re-review and Advance, and `ci.approveWhen: "approved"` (default `"policy"`) approves waiting workflow runs, on every path, only while the maintainer's approval is in force. No new node, edge or outcome; a profile without them has the same definition, reads, keys and behaviour as before |
 | 0.25.1 (built) | Carries the review kit change of issue-fix 0.44.0 (the profile's `pullRequest.releaseNote`, [the release note section](design-issue-fix-graph.md#the-release-note-section-0440)): a profile with it is accepted; nothing in the graph changed |
 | 0.25.0 (built) | Answering a removal from the merge queue (§19.5, `merge.via: "queue"` only): a head removed for `failed_checks` is judged by Triage on the queue's own workflow run. The first time, with every failed job unrelated, Merge queues it once more over the new edge `triage -> merge`; otherwise it gets one comment naming the failed job and test and moves to `gl:awaiting-author` (outcome `queue-returned`). Any other reason is never queued again at that head. The edge is declared in queue mode only, so every other profile's definition is unchanged |
 | 0.24.1 (built) | Fix (#585): a run resumed after a write of unknown outcome is judged by its validators as the graph judged it. A validator sees no resume, so Triage's refused the receipt after the second rerun, and Approve and Re-approval read a failure from before the resume as their result (a run that approved ended `held` or `not-reapproved`). A failure that a later result of the same executor follows was tried again and no longer decides; job logs are matched by the job they name. A merge or an approval of unknown outcome, resumed on a runner without the grant, stops as unknown and no longer ends as "not enabled". Route and Re-review read only the latest result of each executor and needed no change |
@@ -1518,6 +1520,8 @@ and `ci.settleSeconds` (an age floor for the latest completion). GitHub's own re
 rule and the `pending` reading above cover the common case, and a later version adds them if
 a repository needs them.
 
+With `route.ci: "ignore"` (0.26.0, §21) none of this is read: CI plays no part before the pull request is approved.
+
 ### 15.4 The loop: relisting when CI settles
 
 A run is keyed per subject and runs once, so a pull request that waited for CI must be
@@ -1683,7 +1687,7 @@ reason starts `not asked for:` and names the gate.
    - **pr-maintain's own replays.** A rebase keeps author dates, so this graph's replays do not
      count either.
    - No such commit: the run waits.
-4. **CI green on the head**, read as Route reads it (§15.3). Pending or red waits.
+4. **CI green on the head**, read as Route reads it (§15.3). Pending or red waits. Not read with `route.ci: "ignore"` (§21).
 5. **The open items** (`list-pull-review-comments`, read whole). The review's items are found in
    three places:
    - its inline comments (the top-level ones of that review, each with its
@@ -1905,6 +1909,7 @@ maintainer to approve before its CI ran, and for CI before any review. **`ci.app
 for the plain path**: Approve approves a waiting pull request's runs under the policy alone. A push or an update still
 needs the approval in force, since it replaces the head. A pull request the policy refuses ends held as before, with one
 comment (marker per head and reason) and **no label**, and the maintainer approves its CI by hand.
+The opposite order, no CI before the approval, is `ci.approveWhen: "approved"` (0.26.0, §21); a profile cannot have both.
 
 ### 17.4 The round cap
 
@@ -2652,3 +2657,86 @@ Open questions for the maintainer:
    no runner is used for it at all?
 8. **Image parity.** Is the sandbox image pinned by hand to CI's toolchain version, or should a later phase read the version from
    the repository's own file (`go.mod`, `.nvmrc`)?
+
+## 21. CI only after the approval (decided 2026-12-30, built in 0.26.0)
+
+The maintainer's rule: "remove ci step from the review workflow. ci only run after approved". Reviews read the change, not its
+test results, and CI time is spent only on a change that is about to merge. It is opt-in, by two settings of the profile's
+`graphs["pr-maintain"]` section:
+
+```json
+"ci": { "autoApprove": true, "approveWhen": "approved", "trustedWorkflows": [".github/workflows/ci.yml"], "triage": { "enabled": true, "scope": "approved" } },
+"route": { "enabled": true, "ci": "ignore", "intakeFirst": true, "reReview": { "enabled": true }, "advance": { "enabled": true } }
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `route.ci` | `"wait"`: §15.3, §16.2 gate 4 and §17.2 as they are | `"ignore"`: Route, Re-review and Advance neither read nor wait for CI, whether it is pending, never run, waiting for a workflow approval, cancelled or red. Nothing about CI moves a pull request to `gl:awaiting-author` |
+| `ci.approveWhen` | `"policy"`: §13.4, §13.7 and §17.3 as they are | `"approved"`: waiting workflow runs are approved, on every path (plain, after an update, after a push), only while the approval is in force. The trust policy of §13.7 is unchanged and applies on top |
+
+**Approved** is what §13.4 calls in force: the maintainer's latest decision is an approval, on any commit GitHub still counts, or, with
+`merge.selfApproval: "committer"`, another committer's of the maintainer's own pull request. `gl:review-passed` is not an approval.
+
+### 21.1 Profiles it refuses
+
+- `ci.approveWhen: "approved"` with `ci.approveBeforeReview: true`: one says CI before any review, the other CI after the approval.
+- `ci.approveWhen: "approved"` with Route, Re-review or Advance on and `route.ci` not `"ignore"`: a review stage would wait for CI that nobody
+  approves before the review, so a contributor's pull request would never be reviewed.
+- `route.ci: "ignore"` without `ci.approveWhen: "approved"`: a run that approves workflow runs, or holds them, ends there and does not route
+  the head, so CI would still come before the review.
+- `route.ci: "ignore"` with `ci.triage` enabled and its `scope` not `"approved"`: `scope: "all"` triages red CI before Route.
+- `ci.approveWhen: "approved"` without `holds: "label"`: the author loop approves no runs.
+
+### 21.2 Route
+
+Route reads the pull request again, then its reviews (`list-pull-reviews`) in place of its checks, and:
+
+- **approved at this head**, or the reviews cannot be read whole: it waits. An approved pull request needs no review stage, and one that may be
+  approved is not sent to one.
+- **no stage label, not reviewed by GraphLoom at this head**: it moves to its review stage by its kind (§15.2, §15.7, §17.1). Reviewed at this
+  head: it waits, since a review graph runs once per head; Re-review and Advance (§16, §17.2) own it.
+- **`gl:awaiting-author`** belongs to one of three. It is told from GitHub alone: the red-CI hold comments and GraphLoom's reviews.
+
+| It carries `gl:awaiting-author` because | Then |
+| --- | --- |
+| Route held it for red CI (a `graphloom-triage-hold` marker of any head), and GraphLoom's latest review, if any, was clean | It is routed on: to its review stage, or, when the clean review is of this very head, its label is removed and the next tick's Advance moves it on |
+| GraphLoom's latest review has open items, whatever older hold there is, or there is no hold | It waits for its author; Re-review asks for the next review once they answered |
+| The merge queue returned it (§19.5) after the hold | It waits for its author, as §19.5 says |
+
+The run's reason says that CI was not read, never that it is green. Documents-only pull requests are not routed, as before.
+
+### 21.3 The loop
+
+- An unapproved pull request with no stage label, or on a red-CI hold, is listed for routing at once, under `…@<head12>-route-any` (`-live` unless
+  `route.dryRun`). The subject names no CI state, so CI that settles later starts no second run, and it differs from `-route-ok` and
+  `-route-red`, so a head that routed or waited before the switch is looked at once more. A dry run's success never stands for the live one.
+- Runs that await approval do not hold back routing, Re-review or Advance. On an unapproved pull request that nothing else is due on they start
+  no run and no comment: `loop decisions` says `runs await approval, and are approved once <author> approved the pull request`.
+- With the approval in force, waiting runs are listed under `…@<head12>-ci-approval`, before the head's review stage. The subject is its own, so
+  a run made at the same head before the approval does not stand for it.
+- Merge, the merge queue (§14, §19) and CI triage (§18.7) are unchanged: every check must have passed.
+
+### 21.4 Describe and the graph
+
+Describe reads the reviews on every contributor-loop run, for Approve's gate. CI triage runs before Route only on a head that is approved
+(§18.7 does nothing on any other), so an unapproved pull request with red CI goes to Route. No node, edge or outcome is new, and the
+requirements' text differs only for a profile that sets one of the two.
+
+### 21.5 What follows from it
+
+- **The first tick after the switch.** Each pull request that waited for CI gets its review label. Those that Route put on
+  `gl:awaiting-author` for red or cancelled CI are routed on; those that wait on a review's open items stay. The hook reads the reviews of
+  a few pull requests per tick (§16.4), so a longer list takes a few ticks.
+- **Red CI after the approval** is §18.7, unchanged: an unrelated failure has its failed jobs rerun once with a marker comment; a related one, the same failure
+  again, or one past the cap writes nothing, and the pull request waits for a person. The run's `route-waiting` reason and the loop's skip reason
+  (`approved by <author>, not merge-ready: …`) say so on the hub; on GitHub only the red checks do.
+- **A push or GitHub's branch update after the approval** starts runs that again need approval. If the repository dismisses stale approvals on a push,
+  they wait for the maintainer to approve again (or for `merge.reapproveAfterUpdate`, §14.6).
+- **An approval kept from an older head** is in force for CI (§13.4), but the new head is not approved: its runs are approved first and it is
+  routed on the next tick. If the trust policy refuses the runs, it is held with its comment and is routed once a person approved them.
+- **The review graphs** neither wait for CI nor select by it; their report shows the head's check counts as they are, often none.
+
+Verification: `test/ci-after-approval.test.ts` for the profile and its refusals, the loop's subjects in each CI state, Route, Re-review, Advance and
+the approval gate; through the controller, `pr-maintain-contributor.approval.test.ts` walks one pull request with red CI and a waiting run from
+open through both reviews to the approval, its runs' approval and the merge queue's dry run, and covers red CI after the approval, runs the trust
+policy refuses, a red-CI hold routed on and a review's open items left alone.
