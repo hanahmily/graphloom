@@ -231,6 +231,25 @@ export const CONSISTENT_WORLD: World = {
   logs: { 7001: LOGS.goTest(), 7002: LOGS.goTest(), 7011: LOGS.goTest(), 7012: LOGS.goTest(), 7021: LOGS.goTest(), 7022: LOGS.goTest() },
 };
 
+/**
+ * One failing job on one pull request by one author, in a file the pull request itself changed: an author-owned cluster of class
+ * unknown (a single failure), the case `analyze.scope: "any"` takes. The pull request's changed files are listed with it.
+ */
+export const PR_SINGLE_WORLD: World = {
+  runs: [run(800, WORKFLOWS.pull, { event: "pull_request", pullNumbers: [731], actor: "gina", headBranch: "gina/merge-rewrite", headSha: "c".repeat(40), headRepository: "gina/app" })],
+  jobs: [job(8001, 800, "unit (ubuntu-latest)")],
+  logs: { 8001: LOGS.goTest() },
+  pulls: [{ number: 731, title: "Rewrite Merge", state: "open", files: ["series/merge.go", "series/merge_test.go"] }],
+};
+
+/** A repository failure seen once (class unknown) beside a pull request's: the repository's is analysed first when only one fits. */
+export const SINGLE_BOTH_WORLD: World = {
+  runs: [run(810, WORKFLOWS.base, { event: "push", updatedAt: at("14", "30") }), ...PR_SINGLE_WORLD.runs],
+  jobs: [job(8101, 810, "lint", { completedAt: at("14", "30"), failedStep: "Run lint" }), ...PR_SINGLE_WORLD.jobs],
+  logs: { 8101: LOGS.lint(), ...PR_SINGLE_WORLD.logs },
+  pulls: PR_SINGLE_WORLD.pulls!,
+};
+
 /** Infra and timeouts: a lost runner, a registry rate limit, a timeout, a run that never started, and an expired log. */
 export const MIXED_WORLD: World = {
   runs: [

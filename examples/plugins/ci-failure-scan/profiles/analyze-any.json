@@ -1,0 +1,19 @@
+{
+  "project": "acme/app",
+  "graphs": {
+    "ci-failure-scan": {
+      "loop": {},
+      "ci": {
+        "scan": {
+          "workflows": [
+            { "path": ".github/workflows/ci.yml", "kind": "pull_request" },
+            { "path": ".github/workflows/test.yml", "kind": "base", "branches": ["main"] },
+            { "path": ".github/workflows/daily.yml", "kind": "scheduled" },
+            { "path": ".github/workflows/flaky.yml", "kind": "flaky" }
+          ]
+        }
+      },
+      "analyze": { "enabled": true, "scope": "any", "minFailures": 1, "minRuns": 1, "maxPerRun": 1, "maxPerDay": 3 }
+    }
+  }
+}

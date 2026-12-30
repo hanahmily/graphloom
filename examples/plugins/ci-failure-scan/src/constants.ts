@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "ci-failure-scan";
-export const GRAPH_VERSION = "0.6.1";
+export const GRAPH_VERSION = "0.7.0";
 export const PRIVATE_STATE_SCHEMA = "ci-failure-scan-private-v1";
 
 /** The nodes, in order: scan -> extract -> cluster -> summarize (docs/design-ci-failure-graph.md §3.1). Scan and Summarize are terminal. */
@@ -74,6 +74,8 @@ export const COMMAND = { ledgerRead: "ledger-read", ledgerWrite: "ledger-write",
 export const claimCommandId = (fp: string): string => `claim-${fp}`;
 export const fixClaimCommandId = (fp: string): string => `fixclaim-${fp}`;
 export const citeCommandId = (fp: string): string => `cite-${fp}`;
+/** Recorded in place of the claim when the runner does not serve the read of a pull request's files: that cluster is skipped, not claimed. */
+export const pullSkipCommandId = (fp: string): string => `pullskip-${fp}`;
 /** `ledger-write` exits with this code when the compare-and-swap lost three races. */
 export const LEDGER_MOVED = 75;
 

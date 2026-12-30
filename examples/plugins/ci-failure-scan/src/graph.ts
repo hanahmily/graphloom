@@ -44,6 +44,8 @@ import {
   EXTRACT_STAGE,
   GRAPH_ID,
   GRAPH_VERSION,
+  LIST_PULL_FILES,
+  pullSkipCommandId,
   PUBLISH_REPORT,
   PUBLISH_BRANCH,
   CREATE_PULL,
@@ -62,7 +64,7 @@ import {
   STAGE_ORDER,
   SUMMARIZE_STAGE,
 } from "./constants.js";
-import { MAX_CANDIDATES_TRIED, agentJobId, agentServed, analysisLines, analysisOf, analysisOutcomeIsAnalyzed, citeCommand, finishedAnalyses, givenFor, ROOT_CAUSE_SCHEMA, type AnalysisView } from "./analyze.js";
+import { MAX_CANDIDATES_TRIED, agentJobId, agentServed, analysisLines, analysisOf, analysisOutcomeIsAnalyzed, citeCommand, finishedAnalyses, givenFor, ROOT_CAUSE_SCHEMA, type Analysis, type AnalysisView } from "./analyze.js";
 import { publishState } from "./publish-pr.js";
 import { BASE_SCRIPT, CHECK_SCRIPT, DELIVER_ID, DELIVER_SCRIPT, DIFF_ID, DIFF_SCRIPT, FIX_SCHEMA, MAX_DIFF_BYTES, REVIEW_SCHEMA, STATUS_ID, STATUS_SCRIPT, baseCheckId, branchOf, checkId, fixAssignment, fixContext, fixJobId, proposalOf, reviewAssignment, reviewJobId, unfixedLine, type FixContext } from "./fix.js";
 import { coverageLine, coverageState, establishedOf, type CoverageVerdict } from "./covered.js";
@@ -129,7 +131,7 @@ const REQUIREMENTS: GraphDefinition["requirements"] = [
   },
   {
     id: REQUIREMENT_ROOT_CAUSE,
-    statement: "Every cluster claimed for analysis has its analysis recorded: the agent's ci-root-cause-v1 answer (or the failure it returned) with each claim's citations held against the excerpts the agent was given and the repository's lines at the base head; an answer whose citations do not hold is not established.",
+    statement: "Every cluster claimed for analysis has its analysis recorded: the agent's ci-root-cause-v1 answer (or the failure it returned) with each claim's citations held against the excerpts the agent was given and the repository's lines at the base head; an answer whose citations do not hold is not established. For a pull request author's cluster the answer also says whether the pull request's own change introduced the failure (yes, no or unknown), and a yes or no whose evidence does not hold is unverified. The graph makes no GitHub write of any kind but the report page.",
     evidenceSchema: ROOT_CAUSE_CONTRACT,
     identityArtifactSchema: ROOT_CAUSE_CONTRACT,
   },
@@ -164,7 +166,7 @@ export const historyDays = (profile: Profile): number => (profile.analyze.enable
 
 export function jobsBudget(profile: Profile, w = { startMs: 0, endMs: 0, key: "", name: "", start: "", end: "" }): number {
   const reads = listings(profile, w).length + profile.scan.maxRuns + profile.scan.maxJobs + 4;
-  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length + (profile.deliver.mode === "draft-pr" ? 8 : 0) : 0) : 0);
+  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + (profile.analyze.scope === "any" ? 2 * profile.analyze.maxPerRun : 0) + (profile.report.publish && profile.analyze.scope === "any" ? 2 : 0) + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length + (profile.deliver.mode === "draft-pr" ? 8 : 0) : 0) : 0);
 }
 
 function definitionFor(profile: Profile): GraphDefinition {
@@ -322,7 +324,10 @@ export function advanceScanGraph(view: RunView): GraphDecision {
     const fx = fixContext(clustered, view.evidence, (r) => isStaleFailure(r, view));
     if (fx.kind === "unsettled") return supervise({ reason: fx.reason, evidenceRefs: refs(view) }, "escalate a fix context that no longer holds");
     if (fx.kind === "target") return fixFlow(view, clustered, fx, coveredText);
-    const flakyNote = fx.flaky.length > 0 ? `. Flaky, not fixed (a flaky fix needs a repeated reproduction this version does not run): ${fx.flaky.join(", ")}` : "";
+    const classOf = (fp: string): string | undefined => clustered.clusters.find((c) => c.fingerprint === fp)?.class;
+    const flakyOnly = fx.flaky.filter((fp) => classOf(fp) !== "unknown");
+    const singles = fx.flaky.filter((fp) => classOf(fp) === "unknown");
+    const flakyNote = `${flakyOnly.length > 0 ? `. Flaky, not fixed (a flaky fix needs a repeated reproduction this version does not run): ${flakyOnly.join(", ")}` : ""}${singles.length > 0 ? `. Not fixed (one failure does not show it is consistent): ${singles.join(", ")}` : ""}`;
     const full = `${coveredText}${uncovered.length > 0 ? `. ${uncovered.length} uncovered${clustered.profile.fix.enabled ? "" : ": Fix is off (fix.enabled)"}` : ""}${flakyNote}`.slice(0, 1_900);
     return stop({ reason: "complete", blocker: full, outcome: uncovered.length === 0 ? COVERED_OUTCOME : ANALYZED_OUTCOME, nothingToDeliver: true }, full);
   }
@@ -468,16 +473,26 @@ function covered(view: RunView, clustered: ReturnType<typeof loadClustered>, est
 /** Analyze: the claim, the agent, the check of its citations, one candidate at a time; then the node's requirement. */
 function advanceAnalyze(view: RunView, clustered: ReturnType<typeof loadClustered>, analysis: AnalysisView): GraphDecision {
   const state = analysis.states.at(-1);
-  if (state === undefined || state.kind === "done") return settle(view, ANALYZE_STAGE, REQUIREMENT_ROOT_CAUSE);
+  if (state === undefined || state.kind === "done") {
+    // The analysis goes on the day's page: a second publication (never a stop), before the node's requirement.
+    const done = finishedAnalyses(analysis);
+    const page = done !== undefined ? analysisPagePublish(view, clustered, done) : undefined;
+    return page ?? settle(view, ANALYZE_STAGE, REQUIREMENT_ROOT_CAUSE);
+  }
+  if (state.kind === "pulls") return sendReads(view, ANALYZE_STAGE, state.reads);
   if (state.kind === "problem") return supervise({ reason: state.problem, evidenceRefs: refs(view) }, "escalate an analysis step that failed");
   const profile = clustered.profile;
   const fp = state.candidate.cluster.fingerprint;
+  // A pull request's cluster needs the read of its files: without the grant it is not claimed (it is analysed once the runner serves the read), the node goes on.
+  if (state.kind === "claim" && state.candidate.cluster.owner === "author" && view.executors !== undefined && !view.executors.some((e) => e.id === LIST_PULL_FILES.id && e.effectGranted !== false)) {
+    return commandJob(view, ANALYZE_STAGE, `Skip cluster ${fp}: the runner does not serve ${LIST_PULL_FILES.id}, so the pull request's files cannot be read`, { id: pullSkipCommandId(fp), argv: ["sh", "-c", 'echo "skipped $0"', fp], timeoutMs: 10_000 });
+  }
   if (state.kind === "claim") {
-    return commandJob(view, ANALYZE_STAGE, `Claim cluster ${fp} for an analysis (at most ${profile.analyze.maxPerDay} a day, once in ${profile.analyze.cooldownDays} days)`, claimCommand(clustered.window, fp, profile.analyze.maxPerDay, profile.analyze.cooldownDays, profile.ledger.retainDays));
+    return commandJob(view, ANALYZE_STAGE, `Claim cluster ${fp} for an analysis (at most ${profile.analyze.maxPerDay} a day, once in ${profile.analyze.cooldownDays} days)`, claimCommand(clustered.window, fp, profile.analyze.maxPerDay, profile.analyze.cooldownDays, profile.ledger.retainDays, "claims", state.candidate.claimKey ?? fp));
   }
   if (state.kind === "cite") return commandJob(view, ANALYZE_STAGE, `Check ${state.specs.length} repository citation(s) of the analysis of ${fp} against the base head`, citeCommand(fp, state.specs));
   if (view.budgets.jobs <= 0 || view.budgets.agentInvocations <= 0) return stop({ reason: "budgets exhausted", blocker: "no job or agent invocation left for the analysis", retryable: false }, "cannot analyse: budgets");
-  const given = givenFor(profile, clustered.window, state.candidate, clustered.clusters, clustered.excerpts, clustered.ledger);
+  const given = givenFor(profile, clustered.window, state.candidate, clustered.clusters, clustered.excerpts, clustered.ledger, undefined, state.files);
   // Claude Code and Codex take `model` and `effort`; Pi takes `modelId` and has no effort.
   const { model, effort, harness } = profile.analyze;
   const harnessOptions = harness === "pi" ? (model !== null ? { modelId: model } : undefined) : model !== null || effort !== null ? { ...(model !== null ? { model } : {}), ...(effort !== null ? { effort } : {}) } : undefined;
@@ -562,6 +577,23 @@ function pagePublish(view: RunView, task: Task, clustered: ReturnType<typeof loa
   return dispatch(job, `publish the day's page of CI failures (${plan.path})`);
 }
 
+/**
+ * The second publication of the day's page, after Analyze: the page again with the analysis section (and the analysis file beside it).
+ * Wanted when the profile publishes and has `analyze.scope: "any"` (the profiles of 0.6 publish one page, as before), the runner grants the report executor and a cluster was analysed. Never a stop: two attempts,
+ * then the result says why not.
+ */
+function analysisPagePublish(view: RunView, clustered: ReturnType<typeof loadClustered>, analyses: readonly Analysis[]): GraphDecision | undefined {
+  const profile = clustered.profile;
+  if (!profile.report.publish || profile.analyze.scope !== "any" || !analyses.some((a) => a.status !== "refused")) return undefined;
+  if (view.executors?.find((e) => e.id === PUBLISH_REPORT.id)?.effectGranted !== true) return undefined;
+  const status = pageStatus(view.evidence, clustered.window, ANALYZE_STAGE);
+  if (status.state === "published" || (status.state === "failed" && status.attempts >= 2)) return undefined;
+  const plan = planPage(profile, clustered.window, clustered.summary, clustered.earlier, analyses);
+  if (plan.state === "skip" || view.budgets.jobs < 2) return undefined;
+  const job: JobSpec = { stageId: ANALYZE_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: `Publish the analysis on the page of ${clustered.window.name.slice(0, 10)} to ${profile.report.repo}`, executor: PUBLISH_REPORT, input: plan.input };
+  return dispatch(job, `publish the analysis on the day's page of CI failures (${plan.path})`);
+}
+
 /** The newest run of the command failed, and the operator has resumed since: it is tried again. */
 function staleCommand(view: RunView, id: string): boolean {
   const run = commandRuns(view.evidence, id).at(-1);
@@ -579,8 +611,8 @@ function commandJob(view: RunView, stageId: string, instruction: string, command
 
 function readJob(stageId: string, read: PlannedRead): JobSpec {
   const effect = "read" as const;
-  // Already covered?'s reads return their failure to the node: an unknown pull request is a recorded result, never a stop.
-  return { stageId, kind: "command", purpose: "diagnostic", readOnly: true, effect, instruction: read.label.charAt(0).toUpperCase() + read.label.slice(1), executor: read.executor, input: read.input, ...(stageId === COVERED_STAGE ? { onFailure: "return" as const } : {}) };
+  // Already covered?'s reads and Analyze's pull request file reads return their failure to the node: an unknown pull request is a recorded result, never a stop.
+  return { stageId, kind: "command", purpose: "diagnostic", readOnly: true, effect, instruction: read.label.charAt(0).toUpperCase() + read.label.slice(1), executor: read.executor, input: read.input, ...(stageId === COVERED_STAGE || stageId === ANALYZE_STAGE ? { onFailure: "return" as const } : {}) };
 }
 
 /** Dispatches the reads (one batch of at most eight), or says why it cannot: no jobs left, or an input the executor's declared shape refuses. */
@@ -608,6 +640,7 @@ function lastFailure(view: RunView): { record: EvidenceRecord; stageId: string; 
     // The page's publication and the analysis agent are optional work whose failure is a recorded result, never a stop.
     if (failure !== undefined && isObject(producer) && (producer["executorId"] === PUBLISH_REPORT.id || producer["executorId"] === CODING_AGENT.id)) continue;
     if (failure !== undefined && failure.stageId === COVERED_STAGE) continue;
+    if (failure !== undefined && failure.stageId === ANALYZE_STAGE && isObject(producer) && producer["executorId"] === LIST_PULL_FILES.id) continue;
     if (failure !== undefined && isObject(producer) && (producer["executorId"] === PUBLISH_BRANCH.id || producer["executorId"] === CREATE_PULL.id)) continue;
     if (failure !== undefined && isObject(producer) && producer["executorId"] === CODING_AGENT.id && (failure.stageId === FIX_STAGE || failure.stageId === REVIEW_STAGE)) continue;
     if (failure !== undefined && (STAGE_ORDER as readonly string[]).includes(failure.stageId ?? "")) {

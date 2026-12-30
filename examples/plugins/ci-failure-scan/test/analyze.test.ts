@@ -36,7 +36,7 @@ const run = (over: Parameters<typeof simulate>[0] extends infer O ? Partial<O> :
 
 describe("the analyze profile", () => {
   it("is off by default, with the design's thresholds", () => {
-    expect(parseProfile(sampleConfig()).analyze).toEqual({ enabled: false, minFailures: 3, minRuns: 2, horizonDays: 14, maxPerRun: 1, maxPerDay: 3, flaky: true, cooldownDays: 7, harness: "claude-code", model: null, effort: null, timeoutMs: null });
+    expect(parseProfile(sampleConfig()).analyze).toEqual({ enabled: false, minFailures: 3, minRuns: 2, horizonDays: 14, maxPerRun: 1, maxPerDay: 3, flaky: true, cooldownDays: 7, scope: "recurring", harness: "claude-code", model: null, effort: null, timeoutMs: null });
   });
   it("refuses a horizon beyond the ledger's retention, an unknown harness and an unknown key", () => {
     expect(() => parseProfile(on({ horizonDays: 30 }))).toThrow(/retainDays/);
@@ -197,7 +197,7 @@ describe("reading the answer", () => {
   it("judges whitespace-insensitively", () => {
     const root = parseRootCause(answer())! as RootCause;
     const j = judge(root, { texts: new Map([[FP, "expected   3 series,\n got 4"]]), fingerprints: new Set([FP]) }, FP, new Map([["series/merge.go:3", { state: "ok" as const, text: "\treturn len(a)  + len(b) + 1" }]]));
-    expect(j).toEqual({ verdict: "established", problems: [] });
+    expect(j).toEqual({ verdict: "established", problems: [], introducedByPull: "not-applicable", pullProblems: [] });
   });
 });
 
