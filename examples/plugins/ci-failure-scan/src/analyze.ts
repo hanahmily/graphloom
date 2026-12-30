@@ -259,8 +259,12 @@ function pullBlock(c: Cluster, candidate: Candidate, files: PullFiles, prior: Re
     "",
     "This failure is a PULL REQUEST's: it failed only on pull request runs, on no base, scheduled or flaky-workflow run of this scan. The maintainer's question is whether the pull request's OWN change introduced it, or whether it comes from the base branch, a flaky test or the infrastructure. Pull request(s) it ran on (data):",
   ];
-  for (const p of pulls) lines.push(`- ${p.number === null ? "a pull request with no number" : `#${p.number}`} by ${p.actor ?? "an unknown author"}: head ${p.headRepository ?? "?"}:${p.headBranch ?? "?"} at ${p.headSha === null ? "an unknown commit" : p.headSha.slice(0, 12)}; run ${p.runId}`);
+  // What the pull request's author chose (branch, name) is data: fenced and clipped, never part of the instructions.
+  const clip = (v: string | null, max = 80): string => (v === null ? "?" : clipText(oneLine(v), max));
+  lines.push(fence("pull requests", pulls.map((p) => `- ${p.number === null ? "a pull request with no number" : `#${p.number}`} by ${clip(p.actor, 40)}: head ${clip(p.headRepository, 60)}:${clip(p.headBranch)} at ${p.headSha === null ? "an unknown commit" : clip(p.headSha.slice(0, 12), 12)}; run ${p.runId}`).join("\n")));
   const known = pulls.flatMap((p) => (p.number !== null && files.byPull.has(p.number) ? [{ p, f: files.byPull.get(p.number)! }] : []));
+  const unread = pulls.flatMap((p) => (p.number !== null && !files.byPull.has(p.number) ? [`#${p.number}`] : []));
+  if (known.length > 0 && unread.length > 0) lines.push(`The changed files of ${unread.join(", ")} are NOT available${files.failed ? " (a read failed)" : ""}: a verdict that rests on those pull requests is unknown.`);
   if (known.length === 0) lines.push(`The changed files of the pull request are NOT available${files.failed ? " (the read of them failed)" : ""}: you cannot show that its change introduced the failure, so \"yes\" is not available to you.`);
   for (const { p, f } of known) {
     const shown = f.paths.slice(0, MAX_FILES_SHOWN);
@@ -393,6 +397,8 @@ function judgePull(r: RootCause, given: Given4Judge, cites: ReadonlyMap<string, 
   if (p.statement === "") problems.push("introducedByPull states no reason");
   if (p.citations.length === 0) problems.push("introducedByPull has no citation");
   if (p.verdict === "yes" && !p.citations.some((c) => c.source === "pull")) problems.push("introducedByPull is yes but cites no file the pull request changed");
+  if (p.verdict === "yes" && !p.citations.some((c) => c.source !== "pull")) problems.push("introducedByPull is yes but ties the changed file to the failure by no excerpt or repository line");
+  if (p.verdict === "no" && !p.citations.some((c) => c.source !== "pull")) problems.push("introducedByPull is no but cites no excerpt or repository line");
   for (const c of p.citations) {
     const problem = citationProblem(c, given, cites);
     if (problem !== undefined) problems.push(`introducedByPull: ${problem}`);

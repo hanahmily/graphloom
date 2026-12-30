@@ -34,6 +34,9 @@ describe("analyze.scope", () => {
     expect(parseProfile(sampleConfig({ analyze: { enabled: true } })).analyze.scope).toBe("recurring");
     expect(parseProfile(any()).analyze).toMatchObject({ scope: "any", minFailures: 1, minRuns: 1 });
     expect(() => parseProfile(any({ scope: "all" }))).toThrow(/analyze.scope/);
+    // A profile that only sets the scope analyses a failure seen once; the thresholds are the profile's when it sets them.
+    expect(parseProfile(sampleConfig({ analyze: { enabled: true, scope: "any" } })).analyze).toMatchObject({ minFailures: 1, minRuns: 1 });
+    expect(parseProfile(sampleConfig({ analyze: { enabled: true, scope: "any", minFailures: 2 } })).analyze).toMatchObject({ minFailures: 2, minRuns: 1 });
   });
 });
 
@@ -81,15 +84,19 @@ describe("the pull request's verdict", () => {
     expect(judged({})).toMatchObject({ introducedByPull: "yes", pullProblems: [] });
   });
   it("holds a yes without a changed file, or naming one the pull request did not change, as unverified", () => {
-    expect(judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[1]] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: [expect.stringContaining("cites no file the pull request changed")] });
-    expect(judged({ introducedByPull: { ...pullAnswer, citations: [{ ...pullAnswer.citations[0]!, path: "other.go" }] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: [expect.stringContaining("not a file the pull request changed")] });
+    expect(judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[1]] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("cites no file the pull request changed")]) });
+    expect(judged({ introducedByPull: { ...pullAnswer, citations: [{ ...pullAnswer.citations[0]!, path: "other.go" }] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("not a file the pull request changed")]) });
     expect(judged({}, { pullFiles: new Set() })).toMatchObject({ introducedByPull: "unverified" });
+  });
+  it("holds a yes that cites a changed file but ties it to the failure by nothing, and a no that cites only a file", () => {
+    expect(judged({ introducedByPull: { ...pullAnswer, citations: [pullAnswer.citations[0]] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("ties the changed file")]) });
+    expect(judged({ introducedByPull: { verdict: "no", statement: "x", citations: [pullAnswer.citations[0]] } })).toMatchObject({ introducedByPull: "unverified" });
   });
   it("holds no when the evidence holds, and not when its quote is not in the excerpt or it cites nothing", () => {
     const no = { verdict: "no", statement: "the same assertion failed on the base branch", citations: [{ source: "excerpt", fingerprint: FP, path: "", line: 0, quote: "expected 3 series, got 4" }] };
     expect(judged({ introducedByPull: no })).toMatchObject({ introducedByPull: "no" });
-    expect(judged({ introducedByPull: { ...no, citations: [{ ...no.citations[0]!, quote: "words nobody wrote" }] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: [expect.stringContaining("not in the excerpt")] });
-    expect(judged({ introducedByPull: { ...no, citations: [] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: [expect.stringContaining("no citation")] });
+    expect(judged({ introducedByPull: { ...no, citations: [{ ...no.citations[0]!, quote: "words nobody wrote" }] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("not in the excerpt")]) });
+    expect(judged({ introducedByPull: { ...no, citations: [] } })).toMatchObject({ introducedByPull: "unverified", pullProblems: expect.arrayContaining([expect.stringContaining("no citation")]) });
     expect(judged({ introducedByPull: { ...no, statement: "" } })).toMatchObject({ introducedByPull: "unverified" });
   });
   it("accepts unknown with no evidence, refuses not-applicable for a pull request's cluster, and ignores the field for the repository's", () => {
@@ -162,6 +169,16 @@ describe("a pull request's single failure through Analyze", () => {
     expect(stopOf(r).outcome).toBe("scanned");
     expect(stopOf(r).blocker).toContain(`does not serve ${LIST_PULL_FILES.id}`);
     expect(r.calls).not.toContain(CODING_AGENT.id);
+    // Nothing was claimed: the cluster is analysed once the runner serves the read.
+    expect(r.calls.filter((c) => c.startsWith("claim-"))).toEqual([]);
+  });
+
+  it("analyses the repository's cluster first and skips only the pull request's when the runner does not serve list-pull-files", () => {
+    const r = run(SINGLE_BOTH_WORLD, { config: any({ maxPerRun: 2 }), executors: served([LIST_PULL_FILES.id]) });
+    expect(r.calls.filter((c) => c === CODING_AGENT.id)).toHaveLength(1);
+    expect(stopOf(r).outcome).toBe("analyzed");
+    expect(stopOf(r).blocker).toContain("Analysis skipped for the rest");
+    expect(r.calls.filter((c) => c.startsWith("claim-"))).toHaveLength(1);
   });
 
   it("is not made under the default scope: the single failure ends scanned with no analysis job", () => {
@@ -220,6 +237,18 @@ describe("the analysis on the day's page", () => {
     const failing = run(PR_SINGLE_WORLD, { config: withPage(), override: (job: { executor?: { id: string }; stageId: string }) => (job.executor?.id === PUBLISH_REPORT.id && job.stageId === "analyze" ? { fail: "GitHub answered 502" } : undefined) });
     expect(failing.calls.filter((c) => c === PUBLISH_REPORT.id)).toHaveLength(3);
     expect(stopOf(failing).outcome).toBe("analyzed");
+  });
+  it("scrubs a secret-shaped string the agent copied from a log, in both files", () => {
+    const r = run(PR_SINGLE_WORLD);
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    const a: Analysis = { fingerprint: FP, status: "analyzed", verdict: "likely", rootCause: `it prints ${token}`, owner: "author", introducedByPull: "unknown", pullStatement: "", pullProblems: [], pulls: [731], changedFiles: 2 };
+    const plan = planPage(parseProfile(withPage()), WINDOW, r.summary as never, new Map(), [a]);
+    const files = (plan as unknown as { input: { files: Array<{ contentBase64: string }> } }).input.files.map((f) => Buffer.from(f.contentBase64, "base64").toString("utf8"));
+    expect(files).toHaveLength(2);
+    for (const html of files) {
+      expect(html).not.toContain(token);
+      expect(html).toContain("it prints");
+    }
   });
   it("renders the answer for every status, escapes what the agent wrote, and gives the verdict words", () => {
     const r = run(PR_SINGLE_WORLD);

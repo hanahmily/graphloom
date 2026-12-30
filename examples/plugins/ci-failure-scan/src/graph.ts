@@ -165,7 +165,7 @@ export const historyDays = (profile: Profile): number => (profile.analyze.enable
 
 export function jobsBudget(profile: Profile, w = { startMs: 0, endMs: 0, key: "", name: "", start: "", end: "" }): number {
   const reads = listings(profile, w).length + profile.scan.maxRuns + profile.scan.maxJobs + 4;
-  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + (profile.analyze.scope === "any" ? 2 * profile.analyze.maxPerRun : 0) + (profile.report.publish ? 1 : 0) + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length + (profile.deliver.mode === "draft-pr" ? 8 : 0) : 0) : 0);
+  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + (profile.analyze.scope === "any" ? 2 * profile.analyze.maxPerRun : 0) + (profile.report.publish ? 2 : 0) + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length + (profile.deliver.mode === "draft-pr" ? 8 : 0) : 0) : 0);
 }
 
 function definitionFor(profile: Profile): GraphDefinition {
@@ -305,11 +305,6 @@ export function advanceScanGraph(view: RunView): GraphDecision {
   if (analysis.candidates.length === 0) return stop({ reason: "complete", blocker: text, outcome: SCANNED_OUTCOME, nothingToDeliver: true }, text);
   if (!agentServed(view.executors)) {
     const skipped = `${text}. Analysis skipped: ${analysis.candidates.length} cluster(s) qualify but the runner does not serve ${CODING_AGENT.id}`.slice(0, 1_900);
-    return stop({ reason: "complete", blocker: skipped, outcome: SCANNED_OUTCOME, nothingToDeliver: true }, skipped);
-  }
-  const pullsUnserved = analysis.candidates.some((c) => c.cluster.owner === "author") && view.executors !== undefined && (view.executors.find((e) => e.id === LIST_PULL_FILES.id) === undefined || view.executors.find((e) => e.id === LIST_PULL_FILES.id)?.effectGranted === false);
-  if (pullsUnserved) {
-    const skipped = `${text}. Analysis skipped: a pull request's failure qualifies (analyze.scope any) but the runner does not serve ${LIST_PULL_FILES.id}, which gives the agent the files the pull request changed`.slice(0, 1_900);
     return stop({ reason: "complete", blocker: skipped, outcome: SCANNED_OUTCOME, nothingToDeliver: true }, skipped);
   }
   if (!accepted(view, ANALYZE_STAGE)) return advanceAnalyze(view, clustered, analysis);
@@ -482,6 +477,14 @@ function advanceAnalyze(view: RunView, clustered: ReturnType<typeof loadClustere
     const done = finishedAnalyses(analysis);
     const page = done !== undefined ? analysisPagePublish(view, clustered, done) : undefined;
     return page ?? settle(view, ANALYZE_STAGE, REQUIREMENT_ROOT_CAUSE);
+  }
+  // A pull request's cluster needs the read of its files: without the grant the clusters before it stay analysed, it is not even claimed, and the run says so.
+  const author = state.kind === "claim" || state.kind === "pulls" ? state.candidate.cluster.owner === "author" : false;
+  if (author && view.executors !== undefined && !view.executors.some((e) => e.id === LIST_PULL_FILES.id && e.effectGranted !== false)) {
+    const before = analysis.states.flatMap((st) => (st.kind === "done" ? [st.analysis] : []));
+    const lines = analysisLines(before);
+    const skipped = `${resultText(clustered.summary)}. ${lines.length > 0 ? `Analysis: ${lines.join(" | ")}. ` : ""}Analysis skipped for the rest: a pull request's failure qualifies (analyze.scope any) but the runner does not serve ${LIST_PULL_FILES.id}, which gives the agent the files the pull request changed`.slice(0, 1_900);
+    return stop({ reason: "complete", blocker: skipped, outcome: analysisOutcomeIsAnalyzed(before) ? ANALYZED_OUTCOME : SCANNED_OUTCOME, nothingToDeliver: true }, skipped);
   }
   if (state.kind === "pulls") return sendReads(view, ANALYZE_STAGE, state.reads);
   if (state.kind === "problem") return supervise({ reason: state.problem, evidenceRefs: refs(view) }, "escalate an analysis step that failed");

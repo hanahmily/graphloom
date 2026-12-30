@@ -49,7 +49,8 @@ export interface Profile {
     minRuns: number;
     /**
      * Which clusters are eligible: `recurring` (the default) the repository's consistent or flaky clusters; `any` also a cluster of
-     * class unknown (a single failure) and a pull request author's cluster (design §3.5, 0.7.0). Infra is never analysed.
+     * class unknown (a single failure) and a pull request author's cluster (design §3.5, 0.7.0); then `minFailures` and `minRuns` default
+     * to 1 (not 3 and 2) so that a profile that only sets the scope analyses a failure seen once. Infra is never analysed.
      */
     scope: "recurring" | "any";
     horizonDays: number;
@@ -266,8 +267,8 @@ export function parseProfile(config: unknown): Profile {
     },
     analyze: {
       enabled: analyze.enabled === true,
-      minFailures: integer(`${where}analyze.minFailures`, analyze.minFailures, 3, 1, 1000),
-      minRuns: integer(`${where}analyze.minRuns`, analyze.minRuns, 2, 1, 1000),
+      minFailures: integer(`${where}analyze.minFailures`, analyze.minFailures, analyze.scope === "any" ? 1 : 3, 1, 1000),
+      minRuns: integer(`${where}analyze.minRuns`, analyze.minRuns, analyze.scope === "any" ? 1 : 2, 1, 1000),
       horizonDays,
       maxPerRun: integer(`${where}analyze.maxPerRun`, analyze.maxPerRun, 1, 1, 3),
       maxPerDay: integer(`${where}analyze.maxPerDay`, analyze.maxPerDay, 3, 1, 20),
