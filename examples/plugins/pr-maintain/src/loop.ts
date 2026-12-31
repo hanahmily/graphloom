@@ -23,6 +23,7 @@ import { REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./cons
 import { approvesCiOnApproval, ignoresCi, KEPT_REASON, keptFromPipeline, kindLabels, parseMaintainProfile, pendingReviewLabel, ProfileError, type Profile } from "./profile.js";
 import { checksFailed, entryText, fullText, queuedBy, queueEntryOf, queueItemOf, queueMode, QUEUE_HISTORY_PAGES, removalStamp, removedText, standing, type QueueEntry, type QueueItem } from "./queue.js";
 import { authorResponse, graphloomReviews, NECESSITY_ITEM, pullCommits, reviewerOf } from "./rereview.js";
+import { countedSuites, passes, type Suite } from "./suites.js";
 import { REAPPROVAL_SUFFIX, REREVIEW_SUFFIX } from "./request.js";
 
 const PER_PAGE = 100;
@@ -52,7 +53,7 @@ interface PullState {
   fileRenames: number;
   /** Whether a check suite of the head awaits a maintainer's approval (`action_required`). */
   awaitingApproval: boolean;
-  /** Whether the head has check suites and every one completed passing (success, neutral or skipped). */
+  /** Whether the head has check suites that count (suites.ts) and every one of them completed passing (success, neutral or skipped). */
   suitesPassed: boolean;
   /** When the head's check suites last changed (the newest `updatedAt` among them), in whole seconds (base 36): a rerun of a job, a suite that finishes, changes it. Null when the listing did not say. */
   suiteStamp: string | null;
@@ -197,6 +198,13 @@ function readItems(r: LoopReadResult | undefined): { items: unknown[]; complete:
   return { items: out.items, complete: out.page?.complete === true };
 }
 
+/** Whether at least one of the head's check suites counts, and every one that does passed. */
+function suitesPass(suites: unknown): boolean {
+  if (!Array.isArray(suites) || suites.some((c) => c === null || typeof c !== "object")) return false;
+  const { counted } = countedSuites(suites as Suite[]);
+  return counted.length > 0 && counted.every(passes);
+}
+
 /** The newest `updatedAt` among the head's check suites, as base-36 seconds; null when none says. */
 function suiteStampOf(suites: unknown): string | null {
   if (!Array.isArray(suites)) return null;
@@ -241,7 +249,7 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       reviews,
       decisions: Array.isArray(raw.opinionatedReviews) ? [...reviewsOf(raw.opinionatedReviews), ...reviews.filter((r) => r.state === "dismissed")] : reviews,
       ciState: typeof raw.ciState === "string" ? raw.ciState.toLowerCase() : null,
-      suitesPassed: Array.isArray(raw.checkSuites) && raw.checkSuites.length > 0 && raw.checkSuites.every((c) => c !== null && typeof c === "object" && (c as { status?: unknown }).status === "completed" && ["success", "neutral", "skipped"].includes(String((c as { conclusion?: unknown }).conclusion))),
+      suitesPassed: suitesPass(raw.checkSuites),
       suiteStamp: suiteStampOf(raw.checkSuites),
       mergeQueueEnabled: raw.mergeQueueEnabled === true,
       queueEntry: queueEntryOf(raw.queueEntry),

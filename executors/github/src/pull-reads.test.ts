@@ -515,6 +515,18 @@ describe("the contributor loop's reads", () => {
     expect(item).toMatchObject({ maintainerCanModify: true, mergeable: false, mergeableState: "dirty", closes: ["acme/demo#12", "other/repo#3"] });
   });
 
+  it("list-pull-states and list-check-suites say each suite's app and how many check runs it has, null where GitHub does not", async () => {
+    const head = "6".repeat(40);
+    const checkSuites = [{ status: "queued", conclusion: null, app: "quality-gate", checkRuns: 0 }, { status: "completed", conclusion: "success", checkRuns: 49 }, { status: "queued", conclusion: null, app: null, checkRuns: null }];
+    const server = await startFakeGitHub({ pulls: [{ number: 6, title: "x", state: "open", head: "fix", base: "main", body: "", headSha: head, checkSuites }] });
+    cleanups.push(() => server.close());
+    const want = [{ app: "quality-gate", checkRuns: 0 }, { app: "github-actions", checkRuns: 49 }, { app: null, checkRuns: null }];
+    expect(github(await run(server, "list-check-suites", { owner: "acme", repo: "demo", sha: head })).items).toMatchObject(want);
+    const g = github(await run(server, "list-pull-states", { owner: "acme", repo: "demo" }));
+    expect(g.items[0].checkSuites).toMatchObject(want);
+    expect(server.requests.filter((r) => r.path === "/graphql")).toHaveLength(1);
+  });
+
   it("list-check-suites lists a commit's check suites with their conclusions", async () => {
     const server = await startFakeGitHub({ pulls: [{ number: 6, title: "x", state: "open", head: "fix", base: "main", body: "", headSha: "6".repeat(40), checkSuites: [{ status: "completed", conclusion: "action_required" }] }] });
     cleanups.push(() => server.close());

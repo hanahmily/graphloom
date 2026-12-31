@@ -1770,12 +1770,14 @@ interface RawCheckSuite {
   conclusion?: string | null;
   head_sha?: string;
   app?: { slug?: string } | null;
+  latest_check_runs_count?: number | null;
 }
 
 /**
  * The check suites of a commit (`GET /repos/{o}/{r}/commits/{sha}/check-suites`): one per app that checks it, with its
  * status and conclusion. A suite whose conclusion is `action_required` holds workflow runs waiting for a maintainer to
- * approve them (a first-time contributor's), which have no check runs yet, so `list-check-runs` cannot show them.
+ * approve them (a first-time contributor's), which have no check runs yet, so `list-check-runs` cannot show them. `checkRuns` is how many
+ * the suite has: an installed app that never reports leaves its suite queued with none.
  */
 export const listCheckSuites = defineExecutor<CheckRunsInput, JobOutput>({
   id: "graphloom.github/list-check-suites",
@@ -1809,6 +1811,7 @@ export const listCheckSuites = defineExecutor<CheckRunsInput, JobOutput>({
         conclusion: c.conclusion ?? null,
         headSha: c.head_sha ?? null,
         app: c.app?.slug ?? null,
+        checkRuns: typeof c.latest_check_runs_count === "number" ? c.latest_check_runs_count : null,
       }));
       return {
         summary: `listed ${items.length} check suites of ${input.sha.slice(0, 12)}; ${describeComplete(pages.page)}`,
@@ -2718,7 +2721,7 @@ interface RawPullState {
   maintainerCanModify?: boolean;
   milestone?: { number?: number; title?: string } | null;
   files?: { totalCount?: number; nodes?: ({ path?: string; changeType?: string } | null)[] } | null;
-  commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null; updatedAt?: string | null } | null)[] } | null; statusCheckRollup?: { state?: string | null } | null } | null } | null)[] } | null;
+  commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null; updatedAt?: string | null; app?: { slug?: string } | null; checkRuns?: { totalCount?: number } | null } | null)[] } | null; statusCheckRollup?: { state?: string | null } | null } | null } | null)[] } | null;
   isMergeQueueEnabled?: boolean;
   mergeQueueEntry?: RawQueueEntry | null;
   latestReviews?: RawLatestReviews | null;
@@ -2742,7 +2745,7 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
         headRefName headRefOid headRepository { nameWithOwner } isCrossRepository baseRefName baseRefOid
         mergeable mergeStateStatus maintainerCanModify
         files(first: 100) { totalCount nodes { path changeType } }
-        commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion updatedAt } } statusCheckRollup { state } } } }
+        commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion updatedAt app { slug } checkRuns { totalCount } } } statusCheckRollup { state } } } }
         latestReviews(first: 20) { nodes { state authorAssociation author { login } commit { oid } } }
         latestOpinionatedReviews(first: 20) { nodes { state authorAssociation author { login } commit { oid } } }
         isMergeQueueEnabled mergeQueueEntry { ${QUEUE_ENTRY_FIELDS} }
@@ -2790,9 +2793,10 @@ function pullStateItem(p: RawPullState) {
     // Each reviewer's standing decision (GitHub's `latestOpinionatedReviews`): their latest `approved` or `changes_requested`, whatever
     // they commented since; none for one whose latest decision was dismissed. Null when GitHub did not say.
     opinionatedReviews: p.latestOpinionatedReviews === undefined || p.latestOpinionatedReviews === null ? null : latestReviewItems(p.latestOpinionatedReviews),
-    // The head commit's check suites; `action_required` is a workflow run waiting for a maintainer's approval.
+    // The head commit's check suites, with the app each is for and how many check runs it has (null when GitHub did not say);
+    // `action_required` is a workflow run waiting for a maintainer's approval.
     checkSuites: (p.commits?.nodes?.at(-1)?.commit?.checkSuites?.nodes ?? []).flatMap((c) =>
-      c === null ? [] : [{ status: typeof c.status === "string" ? c.status.toLowerCase() : null, conclusion: typeof c.conclusion === "string" ? c.conclusion.toLowerCase() : null, updatedAt: typeof c.updatedAt === "string" ? c.updatedAt : null }],
+      c === null ? [] : [{ status: typeof c.status === "string" ? c.status.toLowerCase() : null, conclusion: typeof c.conclusion === "string" ? c.conclusion.toLowerCase() : null, updatedAt: typeof c.updatedAt === "string" ? c.updatedAt : null, app: typeof c.app?.slug === "string" ? c.app.slug : null, checkRuns: typeof c.checkRuns?.totalCount === "number" ? c.checkRuns.totalCount : null }],
     ),
     // GitHub's rollup of the head's checks and commit statuses: `success`, `failure`, `error`, `pending` or `expected`; null when the head has none.
     ciState: typeof p.commits?.nodes?.at(-1)?.commit?.statusCheckRollup?.state === "string" ? p.commits.nodes.at(-1)!.commit!.statusCheckRollup!.state!.toLowerCase() : null,

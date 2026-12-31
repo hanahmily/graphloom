@@ -1098,6 +1098,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
+| 0.26.2 (built) | Fix: an installed app that never reports leaves an empty check suite queued on the head for ever, and an approved, green pull request was then never merged or queued (and with `route.ci: "wait"` never routed). Such a suite no longer counts (§14.1); a merge run's reason says how many were left out. `list-check-suites` and `list-pull-states` give each suite's `app` and `checkRuns` (executor-github 0.21.2) |
 | 0.26.1 (built) | Fix: a comment review after an approval hid the approval from the contributor loop, so its CI was not approved, its branch not updated and it was not merged or queued. GraphLoom's own reviews are comments, posted from the maintainer's account where that is the write token's. The loop now reads each person's latest decision (`opinionatedReviews` of `list-pull-states`, executor-github 0.21.1; §13.6). The run always did |
 | 0.26.0 (built) | CI only after the approval (§21): `route.ci: "ignore"` (default `"wait"`) takes CI out of Route, Re-review and Advance, and `ci.approveWhen: "approved"` (default `"policy"`) approves waiting workflow runs, on every path, only while the maintainer's approval is in force. No new node, edge or outcome; a profile without them has the same definition, reads, keys and behaviour as before |
 | 0.25.1 (built) | Carries the review kit change of issue-fix 0.44.0 (the profile's `pullRequest.releaseNote`, [the release note section](design-issue-fix-graph.md#the-release-note-section-0440)): a profile with it is accepted; nothing in the graph changed |
@@ -1302,6 +1303,15 @@ All of these hold on the head the run reads, each recorded in the evidence:
    in §14.1 holds. A repository that wants this sets it in its profile.
 3. **CI is green and settled** on the head, by the contract of `design-pr-triage-loop.md`
    §5: every check suite completed, none failing, none awaiting approval or pending.
+   **An empty suite of another app does not count** (0.26.2). GitHub may open a check suite for
+   an app installed on the repository that never reports to it: it stays `queued` with no check
+   run, while GitHub calls the pull request clean. A suite is left out only when all three hold:
+   it is not completed, it has zero check runs, and its app is known and is not `github-actions`.
+   An empty suite of GitHub Actions is waited for (its jobs may not have appeared yet), a suite
+   with check runs counts whatever its app, and one whose app or count is not known counts, as
+   does every suite an older executor lists. At least one suite that counts must be there. The
+   loop's listing, Merge and §15.3 share the rule (`suites.ts`), and the reason of a merge run
+   says how many suites it left out.
    The profile's `merge.requiredChecks` (default: whatever GitHub's branch protection
    requires) must be among the passing ones.
 4. No label in the profile's `merge.blockLabels` (such as `do-not-merge`), and none of the
@@ -1528,6 +1538,8 @@ so the base moving does not matter to it. Topology: edges `describe → route` a
 Read from the head's check suites (`list-check-suites`) and its combined commit status
 (`list-commit-statuses`). Pending is never green: no suite and no status yet, a suite not
 completed or awaiting approval, a pending status, a read that failed or is not complete.
+Empty suites of apps other than GitHub Actions do not count (§14.1); a head with nothing but
+those is pending, whatever its commit statuses unless one failed.
 Red is a completed suite whose conclusion is not `success`, `neutral` or `skipped`, or a
 failing status. Not yet built from the triage design: `ci.expected` (named required checks)
 and `ci.settleSeconds` (an age floor for the latest completion). GitHub's own required-check

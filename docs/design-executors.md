@@ -168,7 +168,8 @@ described below, but not effects elsewhere on the machine.
   GitHub dropped a patch for size), `list-pull-commits`, `list-pull-reviews`,
   `list-pull-review-comments`, `list-check-runs` (for a commit sha), `list-check-suites`
   (0.6.0: a commit's check suites with status and conclusion; `action_required` marks
-  workflow runs waiting for a maintainer's approval, which have no check runs yet),
+  workflow runs waiting for a maintainer's approval, which have no check runs yet; since 0.21.2
+  each also has `checkRuns`, how many check runs it has, beside its `app`, null when GitHub does not say),
   `list-commit-statuses` (0.11.0: a commit's combined status and each context, `GET .../commits/{sha}/status`),
   `list-workflow-runs` (0.7.0: a head commit's workflow runs, `GET /actions/runs?head_sha=`,
   each with `id`, `name`, `event`, `status`, `conclusion` (`action_required` while it
@@ -230,7 +231,8 @@ described below, but not effects elsewhere on the machine.
   approval, and none for a reviewer who is asked to review again. `opinionatedReviews` (0.21.1) are
   `latestOpinionatedReviews`: each reviewer's latest approval or request for changes, whatever they
   commented since, and none for one whose latest decision was dismissed (null when GitHub gives none);
-  one more connection in the same query. What a queue did earlier is
+  one more connection in the same query. Since 0.21.2 each of its `checkSuites` names its `app` and
+  its `checkRuns` count too (null when GitHub does not say). What a queue did earlier is
   `list-queue-history` (0.21.0): for up to 50 pull requests by number, in one GraphQL query, the
   additions and removals (`reason` as GitHub spells it, `beforeCommit`: the commit the queue tested)
   oldest first, when the current head appeared (`headSince`), whether the entry was made for it

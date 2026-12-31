@@ -37,6 +37,7 @@ import { headApproved, type NextJob, type Stale } from "./contributor.js";
 import { jobResults, short, type JobResult, type PullSnapshot, withoutRetried } from "./evidence.js";
 import type { Profile } from "./profile.js";
 import { ciState } from "./route.js";
+import type { Suite } from "./suites.js";
 import { classify, failedTestsOf, type BaseFailure, type ChangedFile, type Classification, type FailedJob, type JobStep, type PullFiles } from "./triage-classify.js";
 
 const never: Stale = () => false;
@@ -275,7 +276,7 @@ export function triaging(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   const statusRead = latestOf(evidence, LIST_COMMIT_STATUSES.id, stale);
   if (statusRead === undefined) return read(LIST_COMMIT_STATUSES.id, { sha: p.headSha }, `read the commit statuses of ${head12}: is CI red?`);
   refs.push(statusRead.record.ref);
-  const suites = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) && completeOf(suitesRead) ? (suitesRead.github.items as Array<{ status?: unknown; conclusion?: unknown }>) : undefined;
+  const suites = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) && completeOf(suitesRead) ? (suitesRead.github.items as Suite[]) : undefined;
   const statuses = statusRead.failure === undefined ? (statusRead.github as { state?: unknown; totalCount?: unknown; complete?: unknown } | undefined) : undefined;
   const ci = ciState(suites, statuses);
   if (ci.state !== "red") return route(`CI triage skipped: CI of ${head12} is ${ci.state}${ci.state === "pending" ? ` (${ci.why})` : ""}`);

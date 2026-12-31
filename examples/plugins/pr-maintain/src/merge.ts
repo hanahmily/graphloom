@@ -19,6 +19,7 @@ import { headApproved, maintainerApproves, type NextJob, type Stale } from "./co
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import type { Profile } from "./profile.js";
 import { checksFailed, entryText, fullText, queuedBy, queueEntryOf, queueMode, queueRead, queueReadJob, removalText, removedText, standing } from "./queue.js";
+import { countedSuites, ignoredText, passes, type Suite } from "./suites.js";
 
 const never: Stale = () => false;
 const lower = (s: string): string => s.toLowerCase();
@@ -49,11 +50,18 @@ function latest(evidence: readonly EvidenceRecord[], executorId: string, stageId
 
 const clipped = (text: string, max = 300): string => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
-/** A check suite is passing when it completed with a conclusion that blocks nothing. */
-const PASSING = new Set(["success", "neutral", "skipped"]);
-
-/** `again`: the one removal at this head that Triage judged unrelated in this run (§19.5): only that one does not stop the queueing. */
+/**
+ * `again`: the one removal at this head that Triage judged unrelated in this run (§19.5): only that one does not stop the queueing.
+ * The reason of a run that left check suites out (suites.ts) says how many.
+ */
 export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, stale: Stale = never, granted = false, again?: { removal: string }): Merging {
+  const left = { suites: 0 };
+  const step = judging(evidence, p, profile, stale, granted, again, left);
+  return left.suites > 0 && (step.kind === "done" || step.kind === "failed") ? { ...step, reason: `${step.reason}; ${ignoredText(left.suites)}` } : step;
+}
+
+/** `left.suites` is set to how many check suites did not count. */
+function judging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, stale: Stale, granted: boolean, again: { removal: string } | undefined, left: { suites: number }): Merging {
   const { owner, repo } = profile;
   const config = profile.maintain.merge;
   const head12 = short(p.headSha);
@@ -97,16 +105,18 @@ export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
   if (viaQueue && (reviewsRead.github?.page as { complete?: unknown } | undefined)?.complete !== true) return waiting("not merged: the reviews were not all read, so no approval can be taken as in force");
   if (!headApproved(reviews, maintainer, p.author, p.headSha, config.selfApproval)) return waiting(`not merged: ${maintainer}${config.selfApproval === "committer" && p.author !== null && p.author.toLowerCase() === maintainer.toLowerCase() ? " (the author) and no other committer have" : " has"} not approved ${head12} (a later request for changes, or a push after the approval, withdraws it)`);
 
-  // (3) Every check of the head completed and none failed.
+  // (3) Every check suite of the head that counts completed and none failed.
   const suitesRead = latest(evidence, LIST_CHECK_SUITES.id, MERGE_STAGE, stale, since);
   if (suitesRead === undefined) return read(LIST_CHECK_SUITES.id, { sha: p.headSha, perPage: 100 }, `read the check suites of ${head12}: have they all passed?`);
   refs.push(suitesRead.record.ref);
-  const suites = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) ? (suitesRead.github.items as Array<{ status?: unknown; conclusion?: unknown; app?: unknown }>) : undefined;
-  if (suites === undefined) return waiting(`not merged: the check suites could not be read (${clipped(suitesRead.failure ?? "no items")})`);
-  if (suites.length === 0) return waiting(`not merged: ${head12} has no check suite yet`);
+  const listed = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) ? (suitesRead.github.items as Suite[]) : undefined;
+  if (listed === undefined) return waiting(`not merged: the check suites could not be read (${clipped(suitesRead.failure ?? "no items")})`);
+  const { counted: suites, ignored } = countedSuites(listed);
+  left.suites = ignored;
+  if (suites.length === 0) return waiting(`not merged: ${head12} has no check suite${ignored > 0 ? " that counts" : ""} yet`);
   const open = suites.filter((s) => s.status !== "completed");
   if (open.length > 0) return waiting(`not merged: ${open.length} check suite(s) of ${head12} have not completed`);
-  const failed = suites.filter((s) => !PASSING.has(String(s.conclusion)));
+  const failed = suites.filter((s) => !passes(s));
   if (failed.length > 0) return waiting(`not merged: ${failed.length} check suite(s) of ${head12} did not pass (${[...new Set(failed.map((s) => String(s.conclusion ?? "none")))].join(", ")})`);
 
   // Merge-ready. Without the switch it ends here, said plainly.
