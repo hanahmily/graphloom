@@ -196,7 +196,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
   let version: string | undefined;
   try { version = selfInstall().record.version; } catch { version = undefined; }
   let closing = false;
-  // Aborted at close: a long wait answers at once (empty), so the server can stop; its client reconnects.
+  // Aborted at close: a long wait answers at once (empty), so the server can stop; its client reconnects. A loop tick in flight starts nothing more.
   const shutdown = new AbortController();
   const environment = options.environment ?? process.env;
   let doctoring = false;
@@ -321,7 +321,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
         next: [`graphloom hub wait --submission ${started.submissionId}`, `graphloom hub inspect ${started.submissionId}`] });
     }
     const reason = report.result.kind === "blocked" ? report.result.reason ?? "blocked" : undefined;
-    await events.loopMark(name, "blocked", reason, reason === undefined ? undefined : { ...common, type: "loop.blocked", severity: "attention", message: `loop ${name}: tick ${report.tickId} blocked: ${reason}`.slice(0, 1500), next: blockedNext(reason) });
+    // A tick the hub's own stop cut off says nothing about the loop: an earlier blocked mark is neither cleared nor replaced.
+    if (report.result.kind !== "interrupted") await events.loopMark(name, "blocked", reason, reason === undefined ? undefined : { ...common, type: "loop.blocked", severity: "attention", message: `loop ${name}: tick ${report.tickId} blocked: ${reason}`.slice(0, 1500), next: blockedNext(reason) });
     // A tick blocked before it read the hold and the blocked subjects says nothing about them: their marks (and open events) stay.
     if (report.holdRead !== true) return;
     const held = report.held;
@@ -371,6 +372,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     },
     // No scheduled tick while the hub is closing or has a persistence fault.
     canTick: () => !closing && scheduler.list().fault === undefined,
+    closing: shutdown.signal,
     ...(options.loopTimer !== undefined ? { timer: options.loopTimer } : {}),
     ...(options.loopJitter !== undefined ? { jitter: options.loopJitter } : {}),
     ...(options.loopNow !== undefined ? { now: options.loopNow } : {}),

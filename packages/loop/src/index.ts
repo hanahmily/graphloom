@@ -14,4 +14,4 @@ export { checkTaskRequestTemplate, expandTaskRequest, hasControlCharacter, MAX_E
 export type { KeyView, ScanState, SubjectView, TickDecisionsInput, TickOutcome, TickResult } from "./tick.js";
 export { blockedSubjects, holdReleasable, liveGroupRuns, mapHubState, MAX_RUN_KEY_BYTES, runOutcome, scanOutcomes, succeededLabel, tickDecisions } from "./tick.js";
 export type { Due, ScheduleControl } from "./schedule.js";
-export { jitterMs, MAX_JITTER_MS, nextDue, nextTickAfter, retickPlan } from "./schedule.js";
+export { INTERRUPTED_TICK_SPACING_MS, interruptedNextTick, jitterMs, MAX_JITTER_MS, nextDue, nextTickAfter, retickPlan } from "./schedule.js";

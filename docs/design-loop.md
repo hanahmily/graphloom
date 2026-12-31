@@ -471,7 +471,8 @@ its file. One tick:
    (`HubLoopsOptions.evaluate`, `serveHub`'s `loopEvaluate`). One that cannot run
    (a driver that cannot contain it, a timeout, an OOM kill, too much or malformed
    output, an exit it does not explain) is a `blocked` tick (`evaluator failed:
-   <reason>`); a hub built with no evaluator at all answers 503;
+   <reason>`), except a child the hub itself killed because it is stopping, which is an
+   `interrupted` tick (below); a hub built with no evaluator at all answers 503;
 3. `tickDecisions` (packages/loop, pure) maps the outcome: `candidates` go through
    `decide()` with the hub's answer for each candidate's run key (`Hub.lookupKey`,
    the same key scoping as `knowsKey`; a live state maps to queued, running or
@@ -549,6 +550,36 @@ reported and its live ticks `blocked: recovery failed`), and again at the start 
 every live tick of that loop. Each recovery is one line in the decision log
 (`result: recovered`, with `recovery: [{ key, action, runId? }]`).
 
+**A tick the hub's stop cuts off.** A stop or restart of the hub does not wait for a
+tick, and says nothing about the loop, so a tick it cuts off is `interrupted`, never
+`blocked`: no `loop.blocked` mark and no event (section 8.2), and `lastTick`,
+`deferredUntil` and an earlier blocked mark stay as they were. Its log line and tick file
+say `interrupted: the hub stopped ...`.
+
+- *Who says so.* The hub, which knows it is closing, never the signal's name. Closing the
+  driver kills a contained child that still runs and `runContained` then fails with
+  `HubClosingError`, as it does for a child asked for once the driver is closing (it is not
+  started). A child that ended first, or for another reason (a timeout, too much output,
+  an OOM kill, somebody's `SIGKILL`), is reported as it ended and blocks the tick as before.
+- *Where it lands.* Before the evaluation, no evaluator is asked. In the live starts, the
+  preflight and the capture of a task are not waited for, no further intent is written, and
+  a start between its intent and its submit is not submitted: its intent stays, and startup
+  recovery settles it as after a crash. A submit already asked for is always waited for (the
+  hub finishes it or refuses it), and one that landed is recorded `started`. A real failure
+  found meanwhile (a failed preflight, a bundle that is gone) is still `blocked`.
+- *The next tick.* A tick that counts for the schedule moves `nextTickAt` up to one minute
+  after **its own start** (the loop's `retick.after` when it declares one, section 6.2;
+  never later than the time already set), so the restarted hub ticks at its first beat past
+  that, and however often a hub restarts, a loop ticks no faster than that spacing. A tick
+  that had already started something keeps its interval: the next one would start up to
+  `maxStartsPerTick` more within it. A manual dry run moves nothing, as always.
+- *The caller* of a manual `loop tick` (live or dry run) is told the hub stopped before the
+  tick answered, with the `loop decisions` command that shows how it ended, and exits 1.
+
+A hub that is killed (SIGKILL, a crash, its stop timeout) records nothing: the tick's start
+is on disk, so the loop ticks again at its interval, and a tick that crashes the hub is not
+repeated at once.
+
 A dry-run tick **reads only**: it takes no store lock, writes no intent, creates no
 `state.json` and submits nothing.
 
@@ -558,7 +589,7 @@ A dry-run tick **reads only**: it takes no store lock, writes no intent, creates
 | `ticks/<tickId>.json` | The tick's full decisions and the evaluator's transcript (at most 1 MiB; over it the transcript is replaced by a note), written atomically, mode 0600; the newest 50 are kept. A tick id is `t-<UTC compact time>-<8 hex>` |
 
 A log line holds `tickId`, `at`, `dryRun`, `result` (`decided`, `refused`,
-`blocked`, `deferred` or, for a recovery line, `recovered`, with `reason` or
+`blocked`, `deferred`, `interrupted` or, for a recovery line, `recovered`, with `reason` or
 `until`), the candidate, start and skip counts, the decisions (`subject`,
 `action`, `key`, `generation`, `reason`; never the task arguments), a live tick's
 `submissions` (`subject`, `key`, `submissionId`, `runId`), and the bundle's
@@ -904,7 +935,7 @@ each with a severity and the exact commands the operator runs next:
 | Event | Severity | When | `next` |
 | --- | --- | --- | --- |
 | `loop.started` | info | A tick submitted a run: one per start, with the loop, the subject, the submission and the run | `graphloom hub wait --submission <s>`, `graphloom hub inspect <s>` |
-| `loop.blocked` | attention | A tick was blocked (preflight failed, bundle changed (not a version-only change, section 11) or missing, the repository or a toolchain no longer resolves, recovery, the evaluator or `state.json` failed) or the tick itself failed. Raised once per reason: a loop blocked again for the same reason raises nothing until a tick that is not blocked | `graphloom loop status <name>`, then `graphloom hub doctor` (a preflight) or `graphloom loop add <definition> --replace` (a bundle change), then `graphloom loop tick <name>` |
+| `loop.blocked` | attention | A tick was blocked (preflight failed, bundle changed (not a version-only change, section 11) or missing, the repository or a toolchain no longer resolves, recovery, the evaluator or `state.json` failed) or the tick itself failed. Raised once per reason: a loop blocked again for the same reason raises nothing until a tick that is not blocked. A tick the hub's own stop cut off (`interrupted`, section 6.1) raises nothing and leaves the mark as it is | `graphloom loop status <name>`, then `graphloom hub doctor` (a preflight) or `graphloom loop add <definition> --replace` (a bundle change), then `graphloom loop tick <name>` |
 | `loop.held` | attention | A tick found the loop held (section 8.1), naming the loop, the subject, the held submission and its blocker. Raised once per hold: a tick still held by the same run raises nothing. `hub status` prints `Loop held:` and `hub doctor` warns `loop held` for every held loop | `graphloom loop status <name>`, `graphloom hub inspect <s>`, `graphloom loop release <name>` |
 | `loop.subject-blocked` | attention | A run of a loop with `hold: "subject"` is blocked: the subject is skipped and the loop goes on. Raised once per change of the set of blocked subjects (not while the loop is also held) | `graphloom loop status <name>`, `graphloom hub inspect <s>` |
 | `loop.released` | info | The operator released the hold, or a tick lifted it because the blocked run that held it succeeded or was canceled or archived (`by` is `hub (auto: …)`) | `graphloom loop status <name>` |
@@ -1440,7 +1471,8 @@ running version N while an install has moved `current` to N+1 loads the N+1 bund
 `@graphloom/sdk` lives only in the N+1 tree; without the entry's closure the tick would be
 `blocked: ... Cannot find package '@graphloom/sdk'` until the hub restarts.
 
-A hub that is killed (SIGKILL, a crash) cannot kill its evaluator child. The child polls its parent process id once a second
+A hub that stops kills its evaluator child, and the tick is `interrupted`, not blocked (section 6.1, "A tick the hub's stop cuts
+off"). A hub that is killed (SIGKILL, a crash) cannot kill its evaluator child. The child polls its parent process id once a second
 after its start line and exits when it changes (`watchParent`), so it does not run beside the evaluator of the restarted hub. The
 child's cgroup directory is left empty and is not removed by a restart.
 

@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseTaskYaml } from "@graphloom/controller";
+import { HubClosingError } from "@graphloom/hub";
 import { LoopStore, type EvaluateOutcome } from "@graphloom/loop";
 import type { LoopCandidate } from "@graphloom/sdk";
 import { hubRequest, type HubHttpError } from "../src/hub-client.js";
@@ -444,6 +445,49 @@ describe("crash points and recovery", () => {
     const log = (await readFile(path.join(w.dir, "decisions.ndjson"), "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { result: { kind: string }; recovery?: unknown[] });
     expect(log.map((l) => l.result.kind)).toEqual(["blocked", "recovered", "decided"]);
     expect(log[1]!.recovery).toEqual([{ key: KEY("a"), action: "abandoned" }]);
+  });
+
+  it.each(["intent", "task", "captured", "submitted", "started"] as const)("the hub starts to close after %s: the tick is interrupted, never blocked; what landed is recorded, the rest is not attempted", async (step) => {
+    const w = await world({}, cands("a", "b"));
+    await w.live();
+    const stop = new AbortController();
+    const loops = createHubLoops({ ...w.options(), closing: stop.signal, afterStep: (at) => { if (at === step) stop.abort(); } });
+    const report = await loops.tickLoop("nightly", { dryRun: false });
+    const landed = step === "submitted" || step === "started";
+    expect(report.result).toEqual({ kind: "interrupted", reason: landed ? "the hub stopped after 1 of 2 starts" : "the hub stopped before anything was started" });
+    expect(report.decisions.map((d) => [d.subject, d.action])).toEqual([["a", landed ? "start" : "skip"], ["b", "skip"]]);
+    expect(w.state.submitted).toEqual(landed ? [KEY("a")] : []);
+    // A tick that started something keeps its interval: the next one would start up to maxStartsPerTick more.
+    const control = JSON.parse(await readFile(path.join(w.dir, "loop.json"), "utf8")) as { lastTickStartedAt: string; nextTickAt: string; lastTick?: unknown };
+    const wait = Date.parse(control.nextTickAt) - Date.parse(control.lastTickStartedAt);
+    if (landed) expect(wait).toBeGreaterThanOrEqual(24 * 3_600_000); else expect(wait).toBe(60_000);
+    expect(control.lastTick).toBeUndefined();
+    // Recovery as after a crash: a is settled by what the hub holds, and each subject runs once.
+    const restarted = createHubLoops(w.options());
+    expect((await restarted.recover()).recovered.map((r) => r.action)).toEqual(landed ? [] : ["abandoned"]);
+    await restarted.tickLoop("nightly", { dryRun: false });
+    expect(w.hub.list().submissions.map((s) => s.key).sort()).toEqual([KEY("a"), KEY("b")]);
+  });
+
+  it("a submit the hub refuses because it is closing is interrupted; any other failure of it while closing stays a blocked tick", async () => {
+    for (const [error, kind] of [[new HubClosingError("hub is closed"), "interrupted"], [new Error("disk full"), "blocked"]] as const) {
+      const w = await world({}, cands("a"));
+      await w.live();
+      const stop = new AbortController();
+      const loops = createHubLoops({ ...w.options(), closing: stop.signal, submit: async () => { stop.abort(); throw error; } });
+      expect((await loops.tickLoop("nightly", { dryRun: false })).result.kind).toBe(kind);
+      expect((await createHubLoops(w.options()).recover()).recovered).toEqual([{ loop: "nightly", key: KEY("a"), action: "abandoned" }]);
+    }
+  });
+
+  it("a hub already closing before the evaluation asks no evaluator; a bundle that is gone still blocks", async () => {
+    const w = await world({}, cands("a"));
+    await w.live();
+    const loops = createHubLoops({ ...w.options(), closing: AbortSignal.abort() });
+    expect((await loops.tickLoop("nightly", { dryRun: false })).result).toEqual({ kind: "interrupted", reason: "the hub stopped before the evaluation" });
+    expect(w.state.calls).toBe(0);
+    await rm(path.join(w.work, "plugins", "g"), { recursive: true, force: true });
+    expect((await loops.tickLoop("nightly", { dryRun: false })).result).toEqual({ kind: "blocked", reason: "bundle missing" });
   });
 
   it("unpark settles a dangling intent itself, even on a disabled loop; it submits nothing", async () => {

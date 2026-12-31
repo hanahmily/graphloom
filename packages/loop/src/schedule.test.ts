@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { jitterMs, nextDue, nextTickAfter, retickPlan } from "./schedule.js";
+import { interruptedNextTick, jitterMs, nextDue, nextTickAfter, retickPlan } from "./schedule.js";
 
 const every = (everyMs: number) => ({ everyMs });
 const HOUR = 3_600_000;
@@ -72,6 +72,16 @@ describe("nextDue", () => {
     expect(nextDue(every(HOUR), { enabled: true, lastTickStartedAt: at(10 * HOUR).toISOString() }, at(0), () => 0).due).toBe(true);
     const near = { enabled: true, lastTickStartedAt: T0, nextTickAt: at(HOUR + 60_000).toISOString() };
     expect(nextDue(every(HOUR), near, at(0), never).due).toBe(false);
+  });
+});
+
+describe("interruptedNextTick", () => {
+  it("is a minute after the cut-off tick's start, or the loop's own retick.after, and never later than the schedule's time", () => {
+    const next = at(3_600_000).toISOString();
+    expect(interruptedNextTick({}, T0, next)).toBe(at(60_000).toISOString());
+    expect(interruptedNextTick({}, T0, undefined)).toBe(at(60_000).toISOString());
+    expect(interruptedNextTick({ retick: { on: ["merged"], after: "5m", afterMs: 300_000 } }, T0, next)).toBe(at(300_000).toISOString());
+    expect(interruptedNextTick({}, T0, at(30_000).toISOString())).toBe(at(30_000).toISOString());
   });
 });
 
