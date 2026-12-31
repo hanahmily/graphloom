@@ -4,10 +4,16 @@
 /**
  * pr-maintain's contributor loop with `merge.via: "queue"` end to end (docs/design-pr-maintain.md §19), against the fake GitHub's merge queue.
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { evaluate } from "@graphloom/loop";
+import type { LoopCandidatesInput, LoopCandidatesReply } from "@graphloom/sdk";
 import { createController, loadRunState } from "@graphloom/controller";
 import type { FakeGitHub, FakePull } from "@graphloom/executor-github/testing";
-import { HEAD, CI_WORKFLOW, type Case, run, REVIEWS_PATH, writes, pr, comments, approvedHead, clean, forwardRefusalsOf } from "./pr-maintain-contributor.js";
+import { createLoopReadHost } from "../src/loop-read-host.js";
+import { HEAD, CI_WORKFLOW, type Case, profile, run, REVIEWS_PATH, writes, pr, comments, approvedHead, clean, forwardRefusalsOf } from "./pr-maintain-contributor.js";
 
 describe("merge.via: queue puts the pull request in GitHub's merge queue (docs/design-pr-maintain.md §19)", () => {
   const VIA = { enabled: true, via: "queue" };
@@ -43,6 +49,36 @@ describe("merge.via: queue puts the pull request in GitHub's merge queue (docs/d
     expect(github.enqueues).toHaveLength(1);
     expect(writes(github)).toHaveLength(before);
   }, 240_000);
+
+  it("an app that never reports to its check suite holds nothing back: from the loop's listing to the queue's dry run", async () => {
+    // The suites of a real pull request, approved and clean: two apps' queued and empty since the push, GitHub Actions' all passed.
+    const never = (app: string) => ({ status: "queued", conclusion: null, app, checkRuns: 0 });
+    const passes = (checkRuns: number) => ({ status: "completed", conclusion: "success", app: "github-actions", checkRuns });
+    const checkSuites = [never("quality-gate"), never("build-server"), passes(2), passes(1), passes(6), passes(2), passes(49)];
+    const suitesOf = (suites: typeof checkSuites) => base({ merge: { ...VIA, dryRun: true }, pull: { ...clean, author: "contributor", milestone: 1, checkSuites: suites, latestReviews: [{ user: "maintainer", state: "approved", commit: HEAD, association: "MEMBER" }] } });
+    const { report, github } = await run("prc-queue-empty-suites", suitesOf(checkSuites));
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome).toMatchObject({ label: "queue-dry-run" });
+    expect(report.blocker ?? "").toContain("2 check suite(s) of apps other than github-actions ignored");
+    expect([...github.enqueues, ...github.merges]).toEqual([]);
+
+    // The tick that starts it: the shipped hook, the real evaluator and the real listing of the same GitHub.
+    const plugin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../examples/plugins/pr-maintain");
+    const { loopCandidates } = (await import(/* @vite-ignore */ path.join(plugin, "dist/index.js"))) as { loopCandidates: (input: LoopCandidatesInput) => LoopCandidatesReply };
+    const allowedReads = (JSON.parse(readFileSync(path.join(plugin, "graphloom.manifest.json"), "utf8")) as { loop: { reads: string[] } }).loop.reads;
+    const tick = async () => {
+      const host = await createLoopReadHost({ config: { github: { tokenEnv: "READ_TOKEN", baseUrl: github.baseUrl } }, env: { READ_TOKEN: "read-token" }, loopName: "maintain", tickId: "t1" });
+      try {
+        return await evaluate({ hook: async (input) => loopCandidates(input), read: (read) => host.read(read, new AbortController().signal) }, { protocol: 1, profile: profile(undefined, undefined, { ...VIA, dryRun: true }), now: "2026-12-31T10:00:00.000Z", allowedReads });
+      } finally {
+        await host.close();
+      }
+    };
+    expect(await tick()).toMatchObject({ candidates: [{ key: `github:acme/widget#7@${HEAD.slice(0, 12)}-queue`, taskArgs: [`acme/widget#7 at ${HEAD}`] }] });
+    // GitHub Actions' own suite, still empty, is waited for.
+    pr(github).checkSuites = [...checkSuites, never("github-actions")];
+    expect(await tick()).toMatchObject({ candidates: [], skipped: [{ reason: expect.stringContaining("a check suite has not passed") }] });
+  }, 120_000);
 
   it("never queues one the queue took out at this head, one past maxQueued, or one whose base has no queue, and merges none directly", async () => {
     const removed = await run("prc-queue-removed", base({ setup: withQueue((g) => { g.queueAdd(7, "maintainer"); g.queueRemove(7, "manual", { by: "someone" }); }) }));

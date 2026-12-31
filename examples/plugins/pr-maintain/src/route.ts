@@ -34,6 +34,7 @@ import { CLASSIFY_CONTRACT, parseClassification } from "./classify.js";
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import { ignoresCi, KEPT_REASON, keptFromPipeline, type Profile } from "./profile.js";
 import { graphloomReviews, reviewerOf } from "./rereview.js";
+import { countedSuites, ignoredText, passes, type Suite } from "./suites.js";
 
 const never: Stale = () => false;
 const lower = (s: string): string => s.toLowerCase();
@@ -49,21 +50,20 @@ export type Routing =
 /** What CI says about a head. `pending` is never green: no CI, an unreadable CI and a CI still running all wait. */
 export type CiState = { state: "green" } | { state: "red"; why: string } | { state: "pending"; why: string };
 
-/** A check suite is passing when it completed with a conclusion that blocks nothing. */
-const PASSING = new Set(["success", "neutral", "skipped"]);
-
-/** The CI state of a head from its check suites and its combined commit status (docs/design-pr-maintain.md §15.3). */
-export function ciState(suites: readonly { status?: unknown; conclusion?: unknown }[] | undefined, statuses: { state?: unknown; totalCount?: unknown; complete?: unknown } | undefined): CiState {
-  if (suites === undefined) return { state: "pending", why: "the check suites could not be read" };
+/** The CI state of a head from its check suites that count (suites.ts) and its combined commit status (docs/design-pr-maintain.md §15.3). */
+export function ciState(listed: readonly Suite[] | undefined, statuses: { state?: unknown; totalCount?: unknown; complete?: unknown } | undefined): CiState {
+  if (listed === undefined) return { state: "pending", why: "the check suites could not be read" };
   if (statuses === undefined) return { state: "pending", why: "the commit statuses could not be read" };
   const total = typeof statuses.totalCount === "number" ? statuses.totalCount : 0;
-  if (suites.length === 0 && total === 0) return { state: "pending", why: "the head has no check suite and no commit status yet" };
+  const { counted: suites, ignored } = countedSuites(listed);
+  if (listed.length === 0 && total === 0) return { state: "pending", why: "the head has no check suite and no commit status yet" };
   const waiting = suites.filter((s) => s.status !== "completed" || s.conclusion === "action_required");
-  const failed = suites.filter((s) => s.status === "completed" && s.conclusion !== "action_required" && !PASSING.has(String(s.conclusion)));
+  const failed = suites.filter((s) => s.status === "completed" && s.conclusion !== "action_required" && !passes(s));
   const statusState = typeof statuses.state === "string" ? statuses.state : "pending";
   if (failed.length > 0) return { state: "red", why: `${failed.length} check suite(s) did not pass (${[...new Set(failed.map((s) => String(s.conclusion ?? "none")))].join(", ")})` };
   if (total > 0 && (statusState === "failure" || statusState === "error")) return { state: "red", why: `a commit status is ${statusState}` };
   if (waiting.length > 0) return { state: "pending", why: `${waiting.length} check suite(s) have not completed or await approval` };
+  if (suites.length === 0 && ignored > 0) return { state: "pending", why: `no check suite that counts yet; ${ignoredText(ignored)}` };
   if (total > 0 && statusState !== "success") return { state: "pending", why: `the combined commit status is ${statusState}` };
   if (statuses.complete === false) return { state: "pending", why: "not every commit status was read" };
   return { state: "green" };
@@ -193,7 +193,7 @@ export function routing(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
       const statusRead = latest(evidence, LIST_COMMIT_STATUSES.id, stale);
       if (statusRead === undefined) return read(LIST_COMMIT_STATUSES.id, { sha: p.headSha }, `read the commit statuses of ${head12}: is CI settled?`);
       refs.push(statusRead.record.ref);
-      const suites = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) && (suitesRead.github?.page as { complete?: unknown } | undefined)?.complete !== false ? (suitesRead.github.items as Array<{ status?: unknown; conclusion?: unknown }>) : undefined;
+      const suites = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) && (suitesRead.github?.page as { complete?: unknown } | undefined)?.complete !== false ? (suitesRead.github.items as Suite[]) : undefined;
       const statuses = statusRead.failure === undefined ? (statusRead.github as { state?: unknown; totalCount?: unknown; complete?: unknown } | undefined) : undefined;
       const ci = ciState(suites, statuses);
       if (ci.state === "pending") return waiting(`not routed: CI of ${head12} is not settled (${ci.why}); routed once it is`);

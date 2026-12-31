@@ -42,6 +42,7 @@ import { clip, jobResults, short, type JobResult, type PullSnapshot } from "./ev
 import { agentRuns } from "./kit/evidence.js";
 import { ignoresCi, KEPT_REASON, keptFromPipeline, pendingReviewLabel, type MaintainSection, type Profile, type ReReviewConfig } from "./profile.js";
 import { ciState } from "./route.js";
+import type { Suite } from "./suites.js";
 
 export const REREVIEW_CONTRACT = "pr-rereview-v1";
 const str = { type: "string" };
@@ -498,7 +499,7 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
     const statusRead = latestOf(evidence, LIST_COMMIT_STATUSES.id, stale);
     if (statusRead === undefined) return read(LIST_COMMIT_STATUSES.id, { sha: p.headSha }, `read the commit statuses of ${head12}: is CI green?`);
     refs.push(statusRead.record.ref);
-    const suites = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) && (suitesRead.github?.page as { complete?: unknown } | undefined)?.complete !== false ? (suitesRead.github.items as Array<{ status?: unknown; conclusion?: unknown }>) : undefined;
+    const suites = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) && (suitesRead.github?.page as { complete?: unknown } | undefined)?.complete !== false ? (suitesRead.github.items as Suite[]) : undefined;
     const statuses = statusRead.failure === undefined ? (statusRead.github as { state?: unknown; totalCount?: unknown; complete?: unknown } | undefined) : undefined;
     const ci = ciState(suites, statuses);
     if (ci.state !== "green") return waiting(`CI of ${head12} is ${ci.state} (${ci.why})`);

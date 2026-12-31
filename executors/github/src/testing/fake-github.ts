@@ -69,7 +69,7 @@ export interface FakePull {
   createdAt?: string;
   maintainerCanModify?: boolean;
   /** The head commit's check suites (`action_required`: workflow runs waiting for a maintainer's approval). */
-  checkSuites?: { status: string; conclusion: string | null; updatedAt?: string; /** When the suite was created; the pull request's own creation time when absent. */ createdAt?: string; /** The branch it ran for; GitHub names none for a fork. */ branch?: string }[];
+  checkSuites?: { status: string; conclusion: string | null; updatedAt?: string; /** When the suite was created; the pull request's own creation time when absent. */ createdAt?: string; /** The branch it ran for; GitHub names none for a fork. */ branch?: string; /** Its app; `github-actions` when absent, null for one GitHub does not name. */ app?: string | null; /** How many check runs it has; 1 when absent, null when GitHub does not say. */ checkRuns?: number | null }[];
   /** The head commit's statuses (`GET .../commits/:sha/status`); the combined state is derived (failure/error > pending > success). */
   commitStatuses?: { context: string; state: "success" | "failure" | "error" | "pending" }[];
   /** Each reviewer's latest review, as list-pull-states returns them (GraphQL `latestReviews`). */
@@ -1166,7 +1166,7 @@ export async function startFakeGitHub(
     }
     if (resource === "commits" && sub === "check-suites" && method === "GET") {
       const suites = pulls.filter((p) => (p.headSha ?? "abc123") === id).flatMap((p) => p.checkSuites ?? []);
-      paginate(res, url, suites.map((c, i) => ({ id: 7000 + i, status: c.status, conclusion: c.conclusion, head_sha: id, app: { slug: "github-actions" } })), (slice) => ({ total_count: suites.length, check_suites: slice }));
+      paginate(res, url, suites.map((c, i) => ({ id: 7000 + i, status: c.status, conclusion: c.conclusion, head_sha: id, app: c.app === null ? null : { slug: c.app ?? "github-actions" }, ...(c.checkRuns === null ? {} : { latest_check_runs_count: c.checkRuns ?? 1 }) })), (slice) => ({ total_count: suites.length, check_suites: slice }));
       return;
     }
     if (resource === "commits" && sub === "status" && method === "GET") {
@@ -1420,9 +1420,10 @@ function rawPull(owner: string, repo: string, pull: FakePull, milestoneOf: Miles
   };
 }
 
-/** GitHub's `statusCheckRollup` of a fake pull's head: failure, pending (a suite not completed or a status pending) or success; null with no check at all. */
+/** GitHub's `statusCheckRollup` of a fake pull's head: failure, pending (a suite with check runs not completed, or a status pending) or success; null with no check at all. */
 function rollupOf(p: FakePull): { state: string } | null {
-  const suites = p.checkSuites ?? [];
+  // GitHub rolls up check runs, so a suite that has none says nothing here.
+  const suites = (p.checkSuites ?? []).filter((c) => c.checkRuns !== 0);
   const statuses = p.commitStatuses ?? [];
   if (suites.length === 0 && statuses.length === 0) return null;
   const failing = (c: string | null): boolean => c !== null && !["success", "neutral", "skipped", "action_required"].includes(c);
@@ -1614,7 +1615,7 @@ function graphql(
                   const standing = p.latestOpinionatedReviews === undefined ? (p.latestReviews ?? []).filter((r) => ["approved", "changes_requested"].includes(r.state.toLowerCase())) : p.latestOpinionatedReviews;
                   return { latestReviews: nodes(p.latestReviews), latestOpinionatedReviews: standing === null ? null : nodes(standing) };
                 })(),
-                commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase(), ...(c.updatedAt !== undefined ? { updatedAt: c.updatedAt } : {}) })) }, statusCheckRollup: rollupOf(p) } }] },
+                commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase(), ...(c.updatedAt !== undefined ? { updatedAt: c.updatedAt } : {}), app: c.app === null ? null : { slug: c.app ?? "github-actions" }, checkRuns: c.checkRuns === null ? null : { totalCount: c.checkRuns ?? 1 } })) }, statusCheckRollup: rollupOf(p) } }] },
               };
             }),
             pageInfo: { hasNextPage: end < all.length, endCursor: end < all.length ? cursorOf(end) : null },
