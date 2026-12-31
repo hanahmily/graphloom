@@ -1190,6 +1190,8 @@ driver's `runContained` runs it in its own cgroup `<cgroupRoot>/e-<uuid>` with
 6-minute wall clock and 8 MiB of stdout, after which the hub writes `cgroup.kill`,
 checks the cgroup is empty and removes it. A host that cannot create the cgroup (or has
 no memory controller when a limit is asked) runs nothing: containment is not optional.
+A child the closing hub killed itself, or no longer started, is a `HubClosingError`; every
+other end is reported as it was.
 `hub.json`'s `loopEvaluators` (1 to 8, default 1) caps how many such children run at
 once. The hub's other CLI children (the doctor, observe, cleanup) are not contained
 this way; they run as plain children in the hub's own leaf cgroup.
@@ -1780,7 +1782,7 @@ acknowledged by the hub. The conditions and what ends them:
 | `submission.disk-low` | The submission's launch is no longer held for disk (it started, or left the queue) or it is archived |
 | `hub.storage-high` | The hub's state is below 75% full |
 | `loop.held` | The loop's hold is lifted: `loop release`, or a tick that lifted it by itself (`resolvedBy` is the `loop.released` event), or a tick that read the hold and found none; or another hold takes its place. A tick blocked before it read the hold (a bundle change, a preflight, recovery, the evaluator, `state.json`; its report has no `holdRead`) says nothing about it. At start the hub squares the hold marks with the loops' own state, so a release whose event was never written (the hub stopped in between) resolves the hold's event then |
-| `loop.blocked` | A tick that is not blocked; or a block for another reason takes its place |
+| `loop.blocked` | A tick that is not blocked (one the hub's own stop cut off changes nothing); or a block for another reason takes its place |
 | `loop.subject-blocked` | A tick that read the subjects found none blocked; or a changed set takes its place |
 
 An end is a fact, not a condition, and is never resolved: `submission.succeeded`
@@ -2030,7 +2032,10 @@ kill scope (§6), so a `systemctl --user stop` or `restart` of the hub, a crash 
 `hub.env` change leaves every run running, its `desiredAction` stays `execute`, its
 slot stays occupied (slots are persisted), and the next hub re-attaches to it. Only
 the hub's own children (the observe, cleanup and loop-evaluator one-shots) go with
-it, and are tried again. `TimeoutStopSec=15` bounds that. `KillMode=mixed` is kept
+it, and are tried again (a loop tick cut off this way is `interrupted`, not blocked, and
+runs again about a minute after it started: [loop design
+§6.1](design-loop.md#61-storage-capture-routes-and-the-tick-path-slices-1-to-4)).
+`TimeoutStopSec=15` bounds that. `KillMode=mixed` is kept
 for those children; it never reaches a launch. See [systemd's termination
 rules](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html).
 User pause remains held. External execution still requires runner reconciliation

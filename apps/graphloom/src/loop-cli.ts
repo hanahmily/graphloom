@@ -11,7 +11,7 @@ import { evaluate, replay, validInstant, DEFAULT_EVALUATE_LIMITS, type EvaluateD
 import { createChildPluginHost, type PluginHost } from "@graphloom/plugin-host";
 import { LoopReplyError, validateLoopManifest, type LoopCandidatesInput, type LoopManifest } from "@graphloom/sdk";
 import { hubPaths } from "./hub-config.js";
-import { hubRequest } from "./hub-client.js";
+import { HubHttpError, hubRequest } from "./hub-client.js";
 import { type DisableAllReply, type LoopAddReply, type LoopDecisionsReply, type LoopHeld, type LoopReleaseReply, type LoopRemoveReply, type LoopStatusReply, type LoopSummary, type LoopUnparkReply, type TickReport, type TickStatusReply } from "./hub-loops.js";
 import { confinedHookLauncher, defaultConfinementProbe, type ConfinementProbe } from "./loop-confine.js";
 import { createLoopReadHost, type LoopReadHost } from "./loop-read-host.js";
@@ -167,7 +167,8 @@ const LOOP_HELP = [
   "and ticks one that is due, at most one tick per loop at a time and at most the hub's loopEvaluators evaluators at once (first come,",
   "first served). A loop's next tick is the start of its last tick plus its interval plus a spread of up to 10% of the interval (at most",
   "five minutes); a loop that never ticked is due at once; after the hub was down an overdue loop ticks once, then goes back on its",
-  "interval; a deferred outcome holds scheduled ticks back until its time. enable makes the loop live (its ticks submit runs), enable",
+  "interval; a tick the hub's own stop cut off is \"interrupted\", not blocked, and runs again about a minute after it started, once the",
+  "hub is back; a deferred outcome holds scheduled ticks back until its time. enable makes the loop live (its ticks submit runs), enable",
   "--dry-run makes it dry-run (its ticks only record decisions), enable --rehearsal makes it a rehearsal: everything as live, but the",
   "loop keeps a separate store (<hub dir>/loops/<name>/rehearsal/state.json) and its submissions are rehearsals on the stand-ins, with",
   "keys scoped apart from real ones. A loop whose definition has no task template cannot be enabled live or as a rehearsal. enable and",
@@ -306,7 +307,11 @@ async function loopHubCommand(argv: string[], out: (line: string) => void, err: 
       while (reply.status === "running") {
         if (Date.now() >= deadline) return fail(`tick ${started.tickId} has not finished after ${Math.round(timing.timeoutMs / 1000)} s; it keeps running in the hub (graphloom loop decisions ${name} shows it when it is done)`);
         await new Promise((resolve) => setTimeout(resolve, timing.pollMs));
-        reply = await hubRequest<TickStatusReply>("GET", `/v1/loops/${encodeURIComponent(name)}/ticks/${encodeURIComponent(started.tickId)}`, undefined, socket);
+        try { reply = await hubRequest<TickStatusReply>("GET", `/v1/loops/${encodeURIComponent(name)}/ticks/${encodeURIComponent(started.tickId)}`, undefined, socket); }
+        catch (error) {
+          if (error instanceof HubHttpError && error.status !== 503) throw error;
+          return fail(`the hub stopped, or cannot be reached, before tick ${started.tickId} answered (${error instanceof Error ? error.message : String(error)}); once it runs again, graphloom loop decisions ${name} shows how the tick ended (interrupted: the hub's stop cut it off)`);
+        }
       }
       if (reply.status === "failed") return fail(`tick ${reply.tickId} failed: ${reply.error}`);
       out(json ? JSON.stringify(reply) : formatTick(name, reply));

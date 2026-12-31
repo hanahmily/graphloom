@@ -208,6 +208,8 @@ graphloom hub inbox --ack <event-id>
   `version-only change ... accepted automatically`. `preflight: ...`: quote the failing
   checks and `graphloom hub doctor`; the hub service's environment is the
   operator's. Then offer `graphloom loop tick <name>`.
+  A tick shown `interrupted: the hub stopped ...` in `loop decisions` is not a
+  block: the restarted hub ticks the loop again by itself about a minute later.
 
 ## 7. Catch up and stop
 

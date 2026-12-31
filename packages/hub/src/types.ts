@@ -59,6 +59,14 @@ export interface HubContainedResult {
 export class HubContainmentUnavailable extends Error {
   constructor(message: string) { super(`containment unavailable: ${message}`); this.name = "HubContainmentUnavailable"; }
 }
+/**
+ * The hub is closing, and that is why this did not happen: a submission it no longer takes, a contained child it did not start,
+ * or one it killed itself while closing. Never thrown for a child that ended for another reason (its own exit, a timeout, too
+ * much output, an OOM kill, somebody else's signal): the caller may take it as "ask again after the restart".
+ */
+export class HubClosingError extends Error {
+  constructor(message = "hub is shutting down") { super(message); this.name = "HubClosingError"; }
+}
 
 /**
  * What starting a launch returns: the bootstrap's process identity, and, for a systemd unit, the `InvocationID` and cgroup
@@ -100,6 +108,7 @@ export interface HubDriver {
   /**
    * Runs one child to its end in its own cgroup, killed whole on a timeout or too much output, and reports how it ended. It
    * holds no run slot. Fails closed: a host that cannot contain it throws HubContainmentUnavailable and nothing runs.
+   * A child that closing the driver killed, or that was asked for once it was closing, is a HubClosingError, not a result.
    * A driver without this method cannot run one.
    */
   runContained?(spec: HubContainedSpec): Promise<HubContainedResult>;

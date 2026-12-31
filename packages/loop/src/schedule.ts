@@ -65,6 +65,20 @@ export function nextDue(definition: Pick<LoopDefinition, "everyMs">, control: Sc
   return { due: t >= at, at: new Date(at).toISOString() };
 }
 
+/** The least time between the start of a tick the hub's stop cut off and the next one, for a loop without its own `retick.after`. */
+export const INTERRUPTED_TICK_SPACING_MS = 60_000;
+
+/**
+ * Pure: when a loop ticks again after a tick the hub's own stop cut off before it started anything (docs/design-loop.md section
+ * 6.1): the minimum spacing of an extra tick (`retick.after`, else a minute) past that tick's start, so however often the hub
+ * restarts, ticks come no faster than that; never later than `scheduledAt`, the time the schedule already gave.
+ */
+export function interruptedNextTick(definition: Pick<LoopDefinition, "retick">, startedAt: string, scheduledAt: string | undefined): string {
+  const soon = Date.parse(startedAt) + (definition.retick?.afterMs ?? INTERRUPTED_TICK_SPACING_MS);
+  const scheduled = instant(scheduledAt);
+  return new Date(scheduled === undefined ? soon : Math.min(soon, scheduled)).toISOString();
+}
+
 /**
  * Pure: whether a loop that ended runs with a `retick` outcome ticks again before its schedule says (docs/design-loop.md section
  * 6.2). `settled` are the outcomes the loop's runs reached that no tick has recorded yet (the outcome scan's); `seen` the keys an

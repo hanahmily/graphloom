@@ -8,7 +8,7 @@ import { constants } from "node:fs";
 import { access, appendFile, mkdir, readFile, realpath, rmdir, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { HubLaunch, HubProcessIdentity, HubSubmission } from "@graphloom/sdk";
-import { HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec, type HubDriver, type HubExecutionObservation, type HubPrepared } from "./types.js";
+import { HubClosingError, HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec, type HubDriver, type HubExecutionObservation, type HubPrepared } from "./types.js";
 import { formatBytes, parseMemoryEvents, readLaunchMemory, readLaunchPressure, validLaunchMemory, type HubLaunchMemory, type HubMemoryLimits } from "./memory.js";
 import { connectLaunch, CONTROL_PROTOCOL, type LaunchChannel, type LaunchControlMessage } from "./control.js";
 import { LAUNCHES_SLICE, killUnit, listLaunchUnits, probeSystemd, showUnit, startUnit, stopUnit } from "./unit.js";
@@ -182,11 +182,14 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
   const memoryRecordPath = (submissionId: string, launchId: string): string => path.join(options.directory, "submissions", submissionId, "launches", `${launchId}.memory.json`);
   const grantsInFlight = new Set<string>();
   /** Contained one-shot children still running, so closing the driver can kill them. */
-  const contained = new Set<{ directory: string; child: ChildProcess }>();
+  const contained = new Set<{ directory: string; child: ChildProcess; interrupt: () => void }>();
+  /** Set by `close`, for good: no contained child is started any more. */
+  let closing = false;
   async function runContained(spec: HubContainedSpec): Promise<HubContainedResult> {
     if (!path.isAbsolute(spec.executable) || spec.args.some((arg) => typeof arg !== "string" || arg.includes("\0"))) throw new Error("a contained child needs a fixed absolute executable and valid argv");
     if (!/^[^\r\n\0]{1,256}$/.test(spec.startLine)) throw new Error("a contained child's start line must be one line");
     if (![spec.timeoutMs, spec.maxStdoutBytes, spec.maxStderrBytes].every((n) => Number.isSafeInteger(n) && n > 0)) throw new Error("a contained child needs a positive timeout and output bounds");
+    if (closing) throw new HubClosingError("the hub is closing: the contained child was not started");
     const directory = path.join(root, `e-${randomUUID()}`);
     const killGroup = async () => { await writeFile(path.join(directory, "cgroup.kill"), "1").catch(() => undefined); };
     // Containment first: no child exists until its cgroup does, with its limits in place and its control files writable.
@@ -199,14 +202,18 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
       await rmdir(directory).catch(() => undefined);
       throw new HubContainmentUnavailable(`cannot create a cgroup under ${root}: ${String(error instanceof Error ? error.message : error).slice(0, 512)}`);
     }
+    // Asked again with nothing awaited before the child is in `contained`: `close` either sees the child or stops it here.
+    if (closing) { await rmdir(directory).catch(() => undefined); throw new HubClosingError("the hub is closing: the contained child was not started"); }
     const child = spawn(spec.executable, spec.args, { cwd: spec.cwd, env: spec.env, stdio: ["pipe", "pipe", "pipe"], detached: false });
-    const entry = { directory, child };
-    contained.add(entry);
     let stdout: Buffer[] = [];
     let stdoutBytes = 0;
     let stderr = Buffer.alloc(0);
     let outputTooLarge = false;
     let timedOut = false;
+    /** `close` is what kills this child: it was still running, and nothing else had stopped it. */
+    let interrupted = false;
+    const entry = { directory, child, interrupt: () => { if (!timedOut && !outputTooLarge && child.exitCode === null && child.signalCode === null) interrupted = true; } };
+    contained.add(entry);
     // After a kill the child must end within 10 s; past that the run is given up on (the cgroup stays, and the caller is told).
     let giveUp = () => {};
     const gaveUp = new Promise<undefined>((resolve) => { giveUp = () => { setTimeout(() => resolve(undefined), 10_000).unref(); }; });
@@ -235,6 +242,7 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
         stop();
         await closed.catch(() => undefined);
         await rmdir(directory).catch(() => undefined);
+        if (interrupted) throw new HubClosingError("the hub is closing: it killed the contained child");
         throw new HubContainmentUnavailable(`the child could not be put in its cgroup: ${String(error instanceof Error ? error.message : error).slice(0, 512)}`);
       }
       timer = setTimeout(() => { timedOut = true; stop(); }, spec.timeoutMs);
@@ -250,9 +258,12 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
       }
       const events = await readFile(path.join(directory, "memory.events"), "utf8").then(parseMemoryEvents, () => undefined);
       await rmdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+      const oomKilled = events !== undefined && (events.oomKill > 0 || events.oomGroupKill > 0);
+      // A child that still ended by itself, or was out of memory first, is reported as it ended.
+      if (interrupted && ended.signal !== null && !oomKilled) throw new HubClosingError("the hub is closing: it killed the contained child");
       return {
         exitCode: ended.code, signal: ended.signal, stdout: outputTooLarge ? "" : Buffer.concat(stdout).toString("utf8"), stderrTail: stderr.toString("utf8"),
-        timedOut, outputTooLarge, oomKilled: events !== undefined && (events.oomKill > 0 || events.oomGroupKill > 0),
+        timedOut, outputTooLarge, oomKilled,
       };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
@@ -329,7 +340,10 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
       // Closing the hub never touches a launch: only its connections and its own one-shot children go.
       for (const channel of channels.values()) channel.close();
       channels.clear();
-      for (const { directory, child } of contained) { await writeFile(path.join(directory, "cgroup.kill"), "1").catch(() => undefined); child.kill("SIGKILL"); }
+      closing = true;
+      // Each child is marked and killed in one step, nothing awaited between: no other end can fall in between and pass for this one.
+      for (const { child, interrupt } of contained) { interrupt(); child.kill("SIGKILL"); }
+      for (const { directory } of contained) await writeFile(path.join(directory, "cgroup.kill"), "1").catch(() => undefined);
     },
   };
 }

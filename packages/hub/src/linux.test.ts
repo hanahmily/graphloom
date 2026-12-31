@@ -12,7 +12,7 @@ import { installFakeSystemd, type FakeSystemd } from "./fake-systemd.js";
 import { LAUNCHES_SLICE, listLaunchUnits, newLaunchUnit, showSlice } from "./unit.js";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import type { HubDriver } from "./types.js";
+import { HubClosingError, type HubDriver } from "./types.js";
 
 const cgroups = vi.hoisted(() => ({ root: "", enabled: true, memoryFiles: true, members: new Map<string, Set<number>>(), killed: [] as string[] }));
 vi.mock("node:fs/promises", async (original) => {
@@ -337,11 +337,36 @@ function run(start){ ${body} }`);
   it("closing the driver kills a contained child that is still running", async () => {
     const f = await fixture();
     const file = await child(f, `process.stdout.write('up'); setInterval(()=>{},1000);`);
-    const running = f.driver.runContained!(spec(file));
-    await eventually(async () => expect([...cgroups.members.keys()].some((k) => path.basename(k).startsWith("e-"))).toBe(true));
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const running = f.driver.runContained!(spec(file)).then((result) => ({ result }), (error: unknown) => ({ error }));
+    await eventually(async () => expect([...cgroups.members].some(([k, pids]) => path.basename(k).startsWith("e-") && pids.size > 0)).toBe(true));
     await f.driver.close!();
-    const result = await running;
-    expect(result.exitCode === 0).toBe(false);
+    // Said by the driver, which knows it did it, not read from the signal; and nothing of the child is left.
+    expect(await running).toEqual({ error: expect.any(HubClosingError) });
+    expect((await readdir(cgroups.root)).filter((n) => n.startsWith("e-"))).toEqual([]);
+  });
+
+  it("a closed driver starts no contained child", async () => {
+    const f = await fixture();
+    const marker = path.join(f.directory, "ran");
+    const file = await child(f, `fs.writeFileSync(${JSON.stringify(marker)},'x'); process.exit(0);`);
+    // One is asked for just before the close (its cgroup is still being made), one after it.
+    const early = f.driver.runContained!(spec(file));
+    const refused = expect(early).rejects.toBeInstanceOf(HubClosingError);
+    await f.driver.close!();
+    await refused;
+    await expect(f.driver.runContained!(spec(file))).rejects.toBeInstanceOf(HubClosingError);
+    await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await readdir(cgroups.root)).filter((n) => n.startsWith("e-"))).toEqual([]);
+  });
+
+  it("a child killed by anything else is reported as it ended, also when the driver closes right after", async () => {
+    const f = await fixture();
+    const file = await child(f, `process.kill(process.pid,'SIGKILL');`);
+    expect(await f.driver.runContained!(spec(file))).toMatchObject({ signal: "SIGKILL", exitCode: null, timedOut: false, oomKilled: false });
+    const oom = await child(f, `fs.writeFileSync(path.join(cg(),'memory.events'),'low 0\\nhigh 0\\nmax 1\\noom 1\\noom_kill 1\\noom_group_kill 1\\n'); setInterval(()=>{},1000);`);
+    const running = f.driver.runContained!(spec(oom));
+    await eventually(async () => { const dir = (await readdir(cgroups.root)).find((n) => n.startsWith("e-"))!; expect(await readFile(path.join(cgroups.root, dir, "memory.events"), "utf8")).toContain("oom_kill 1"); });
+    await f.driver.close!();
+    expect(await running).toMatchObject({ signal: "SIGKILL", oomKilled: true });
   });
 });

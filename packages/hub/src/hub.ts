@@ -13,7 +13,7 @@ import { HubArchiveIndex, HubPurgeRefusals } from "./archive.js";
 import { newLaunchUnit } from "./unit.js";
 import { assertAdmission, durableWrite, finished, HubStore, RECORD_LIMIT, serializeSnapshot, STATE_BOUNDS, storageUse, syncDirectory, validateConfig } from "./store.js";
 import type { HubSnapshot } from "./store.js";
-import { HUB_SUBJECT_MAX_BYTES, HubSubjectHeldError, validSubject, type HubDriver, type HubSubmitRequest, type OpenHubOptions } from "./types.js";
+import { HUB_SUBJECT_MAX_BYTES, HubClosingError, HubSubjectHeldError, validSubject, type HubDriver, type HubSubmitRequest, type OpenHubOptions } from "./types.js";
 
 export const DEFAULT_HUB_CONFIG: HubConfig = {
   maxConcurrentRuns: 2,
@@ -128,7 +128,7 @@ export class Hub {
     void this.driver.close?.();
   }
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new Error("hub is closed"));
+    if (this.closed) return Promise.reject(new HubClosingError("hub is closed"));
     const result = this.serial.then(fn);
     this.serial = result.catch(() => undefined);
     return result;
@@ -301,7 +301,7 @@ export class Hub {
   async submit(request: HubSubmitRequest): Promise<HubSubmission | HubArchivedSubmission> {
     request = copy(request);
     return this.enqueue(async () => {
-      if (this.closing) throw new Error("hub is shutting down");
+      if (this.closing) throw new HubClosingError("hub is shutting down");
       validateSubmit(request);
       // A rehearsal's key lives in its own scope: a rehearsal and a real submission of one task never meet.
       if (request.key !== undefined && request.input.rehearsal !== undefined) request.key = `${HUB_REHEARSAL_KEY_PREFIX}${request.key}`;

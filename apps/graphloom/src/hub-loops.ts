@@ -9,9 +9,9 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { graphloomHome } from "./auto-update.js";
 import { IntakeError, isToolchainDeclaration, parseTaskYaml, TOOLCHAIN_NAME, toolchainFromFile } from "@graphloom/controller";
-import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, holdReleasable, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, blockedSubjects, retickPlan, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopHoldMode, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
+import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, holdReleasable, interruptedNextTick, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, blockedSubjects, retickPlan, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopHoldMode, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
 import type { HubInput, HubKeyLookup, HubRehearsal, HubSubjectHolder } from "@graphloom/sdk";
-import { HubSubjectHeldError } from "@graphloom/hub";
+import { HubClosingError, HubSubjectHeldError } from "@graphloom/hub";
 import { HubHttpError } from "./hub-client.js";
 import { appendDecisionLog, clip, KEPT_TICK_FILES, MAX_LOG_LINE_BYTES, MAX_LOGGED_DECISIONS, prepareTicksDirectory, readDecisionLog, readTickFile, removeTickFile, TICK_ID, UnsafeLoopDirectoryError, writeTickFile } from "./loop-log.js";
 import { loopManifest } from "./loop-cli.js";
@@ -280,6 +280,11 @@ export interface HubLoopsOptions {
   timer?: { every(poll: () => void, ms: number): () => void };
   /** False while the hub is closing or has a fault: no scheduled tick starts then. Defaults to true. */
   canTick?: () => boolean;
+  /**
+   * Aborted when the host starts to close (docs/design-loop.md section 6.1): a tick in flight then starts nothing more and ends
+   * `interrupted`. Absent: the host never says so.
+   */
+  closing?: AbortSignal;
   /** Test seam: called after each capture file is durable, so a test can stop the capture between files. */
   afterWrite?: (file: CaptureFile, name: string) => void | Promise<void>;
   /**
@@ -323,8 +328,11 @@ export const LOOP_REHEARSAL: HubRehearsal = {};
 export const EVALUATOR_UNWIRED = "the loop evaluator is not wired yet (slice 3)";
 const notWired = async (): Promise<EvaluateOutcome> => { throw new Error(EVALUATOR_UNWIRED); };
 
-/** A tick's result as reported and logged (no decisions: they are reported next to it). */
-export interface TickResultView { kind: TickResult["kind"]; reason?: string; until?: string }
+/**
+ * A tick's result as reported and logged (no decisions: they are reported next to it). `interrupted` is a tick the hub's own stop
+ * cut off: it says nothing about the loop, so it is no `lastTick` and changes no blocked mark.
+ */
+export interface TickResultView { kind: TickResult["kind"] | "interrupted"; reason?: string; until?: string }
 export interface LoggedDecision { subject: string; action: "start" | "skip"; key: string; generation: number; reason?: string }
 export interface TickReport {
   tickId: string;
@@ -946,7 +954,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     try { entries = await readDecisionLog(directory, 20, 1024 * 1024); } catch { return undefined; }
     const today = now().toISOString().slice(0, 10);
     for (const entry of entries) {
-      if (!plain(entry) || entry.dryRun === true || (entry.rehearsal === true) !== rehearsal || typeof entry.tickId !== "string" || typeof entry.at !== "string" || !Array.isArray(entry.decisions)) continue;
+      if (!plain(entry) || entry.dryRun === true || (entry.rehearsal === true) !== rehearsal || typeof entry.tickId !== "string" || typeof entry.at !== "string" || !Array.isArray(entry.decisions) || (plain(entry.result) && entry.result.kind === "interrupted")) continue;
       // The newest live tick decides: a later tick that skipped none (a new day, a raised cap) clears it.
       if (!entry.at.startsWith(today)) return undefined;
       const skipped = typeof entry.cappedSkipped === "number" ? entry.cappedSkipped : 0;
@@ -1057,7 +1065,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         try {
           if (counts) await updateControl(name, (c) => ({ ...c, lastTickStartedAt: startedAt, nextTickAt: nextTickAfter(complete.definition, startedAt, jitter) }));
           const report = await runTick(name, complete, tickId, startedAt, live, rehearsal);
-          if (counts) record = (c) => finished(c, { tickId, at: startedAt, dryRun: !live, result: report.result.kind, ...(report.result.reason !== undefined ? { reason: clip(report.result.reason, 1024) } : {}) }, report.result.until);
+          if (report.result.kind === "interrupted") {
+            // Cut off by the hub's stop: the loop's last result and deferral stay, and the next tick moves up. Not after a tick that
+            // did start something: the next one would then start up to maxStartsPerTick more within the same interval.
+            if (counts && (report.submissions ?? []).length === 0) record = (c) => ({ ...c, nextTickAt: interruptedNextTick(complete.definition, startedAt, c.nextTickAt) });
+          } else if (counts) record = (c) => finished(c, { tickId, at: startedAt, dryRun: !live, result: report.result.kind, ...(report.result.reason !== undefined ? { reason: clip(report.result.reason, 1024) } : {}) }, report.result.until);
           notice = { name, tickId, live, rehearsal, source: complete.record.source, report };
           return report;
         } catch (error) {
@@ -1191,6 +1203,17 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     });
   }
 
+  const closing = (): boolean => options.closing?.aborted === true;
+  /** `work`, or a HubClosingError as soon as the hub starts to close. Only for work that submits nothing: it is left to end by itself. */
+  async function unlessClosing<T>(work: Promise<T>): Promise<T> {
+    const signal = options.closing;
+    if (signal === undefined) return work;
+    let abort = () => {};
+    const cut = new Promise<never>((_resolve, reject) => { abort = () => reject(new HubClosingError()); });
+    if (signal.aborted) abort(); else signal.addEventListener("abort", abort, { once: true });
+    try { return await Promise.race([work, cut]); } finally { signal.removeEventListener("abort", abort); }
+  }
+
   /** Starts turned into skips with `reason`: the tick did not get as far as starting them. */
   const skipStarts = (decisions: Decision[], reason: string): Decision[] => decisions.map((d): Decision => d.action === "start" ? { action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason } : d);
 
@@ -1219,22 +1242,28 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     const starts = decisions.filter((d): d is Extract<Decision, { action: "start" }> => d.action === "start");
     if (starts.length === 0) return { decisions, result: { kind: "decided" }, submissions: [] };
 
+    const interrupted = (): { decisions: Decision[]; result: TickResultView; submissions: LiveSubmission[] } => ({ decisions: skipStarts(decisions, "not started: the hub stopped"), result: { kind: "interrupted", reason: "the hub stopped before anything was started" }, submissions: [] });
+    if (closing()) return interrupted();
     // Preflight, once, against the first start's task, before any intent.
     let firstFile: string;
     try { firstFile = await writeTask(name, definition, bundle, starts[0]!.key, texts.get(starts[0]!.key)!, rehearsal, record.repository); }
     catch (error) { return blocked(`could not write the task: ${error instanceof Error ? error.message : String(error)}`, decisions, "not started: the task could not be written"); }
     let verdict: Awaited<ReturnType<NonNullable<HubLoopsOptions["preflight"]>>>;
-    try { verdict = await options.preflight!(firstFile, rehearsal ? LOOP_REHEARSAL : undefined); }
-    catch (error) { return blocked(`preflight: ${error instanceof Error ? error.message : String(error)}`, decisions, "not started: preflight could not run"); }
+    try { verdict = await unlessClosing(options.preflight!(firstFile, rehearsal ? LOOP_REHEARSAL : undefined)); }
+    catch (error) { return error instanceof HubClosingError ? interrupted() : blocked(`preflight: ${error instanceof Error ? error.message : String(error)}`, decisions, "not started: preflight could not run"); }
     if (!verdict.ok) return blocked(`preflight: ${verdict.failures.join("; ")}`, decisions, "not started: preflight failed");
 
     const created: LiveSubmission[] = [];
     const out: Decision[] = [];
     let failure: string | undefined;
+    /** The hub began to close: no further start is begun, and one between its intent and its submit is left to recovery, as after a crash. */
+    let cut = false;
     const step = async (point: LiveStep, key: string) => { await options.afterStep?.(point, key); };
     for (const d of decisions) {
       if (d.action !== "start") { out.push(d); continue; }
       if (failure !== undefined) { out.push({ action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason: "not attempted: an earlier start failed" }); continue; }
+      cut ||= closing();
+      if (cut) { out.push({ action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason: "not started: the hub stopped" }); continue; }
       // The subject lock again, just before the intent: a submission that took the subject since the decision (a hand submit,
       // another loop) wins, and this candidate is skipped, not failed.
       const holder = options.hub?.lookupSubject?.(d.subject, rehearsal);
@@ -1245,7 +1274,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         await step("intent", d.key);
         const file = await writeTask(name, definition, bundle, d.key, texts.get(d.key)!, rehearsal, record.repository);
         await step("task", d.key);
-        const captured = await options.captureInput!(file, rehearsal ? LOOP_REHEARSAL : undefined);
+        const captured = await unlessClosing(options.captureInput!(file, rehearsal ? LOOP_REHEARSAL : undefined));
         // What the hub captured must be the repository recorded at add, never another one a link or a task edit would reach.
         if (record.repository !== undefined && captured.repoPath !== record.repository.path) throw new Error(`the captured repository ${captured.repoPath} is not the loop's ${record.repository.path}`);
         // The run is pinned to the bundle the tick checked (the task's link names it, resolved), and the submission records the
@@ -1254,6 +1283,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         const sourced: HubInput = { ...captured, pluginLink: record.pluginLink };
         const input: HubInput = rehearsal ? { ...sourced, rehearsal: LOOP_REHEARSAL } : sourced;
         await step("captured", d.key);
+        // The submit itself is always waited for: it may land. A hub that began to close first refuses it.
+        if (closing()) throw new HubClosingError();
         try { submitted = await options.submit!(input, d.key, d.subject); }
         catch (error) {
           if (!(error instanceof HubSubjectHeldError)) throw error;
@@ -1269,14 +1300,16 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         await step("started", d.key);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        failure ??= `${d.key}: ${message}`;
+        if (error instanceof HubClosingError) cut = true; else failure ??= `${d.key}: ${message}`;
         // A submission that landed is reported as submitted even when what came after it failed (recovery settles its ledger entry); otherwise the intent stays for recovery.
         if (submitted !== undefined && !created.some((c) => c.key === d.key)) created.push({ subject: d.subject, key: d.key, submissionId: submitted.id, runId: submitted.runId });
         if (out.some((o) => o.key === d.key)) continue;
         out.push(submitted !== undefined ? d : { action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason: clip(`start failed: ${message}; its intent is kept and recovery decides`) });
       }
     }
-    return { decisions: out, result: failure === undefined ? { kind: "decided" } : { kind: "blocked", reason: clip(`start failed for ${failure}`) }, submissions: created };
+    const result: TickResultView = failure !== undefined ? { kind: "blocked", reason: clip(`start failed for ${failure}`) }
+      : cut ? { kind: "interrupted", reason: created.length === 0 ? "the hub stopped before anything was started" : `the hub stopped after ${created.length} of ${starts.length} starts` } : { kind: "decided" };
+    return { decisions: out, result, submissions: created };
   }
 
   /**
@@ -1415,11 +1448,16 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     else if (recoveryFailed !== undefined) result = { kind: "blocked", reason: recoveryFailed };
     else if (repositoryBlock !== undefined) result = { kind: "blocked", reason: repositoryBlock };
     else if (toolchainBlock !== undefined) result = { kind: "blocked", reason: clip(toolchainBlock) };
+    else if (closing()) result = { kind: "interrupted", reason: "the hub stopped before the evaluation" };
     else {
       let outcome: EvaluateOutcome | undefined;
       try {
         outcome = await evaluator({ name, definition, directory, loopDir: record.loopDir, profileFile: path.join(directory, "profile.json"), bundle }, at);
-      } catch (error) { result = { kind: "blocked", reason: clip(`evaluator failed: ${error instanceof Error ? error.message : String(error)}`) }; }
+      } catch (error) {
+        // Only the hub's own word that it killed (or did not start) the child: a child killed by anything else is a blocked tick.
+        result = error instanceof HubClosingError ? { kind: "interrupted", reason: "the hub stopped during the evaluation" }
+          : { kind: "blocked", reason: clip(`evaluator failed: ${error instanceof Error ? error.message : String(error)}`) };
+      }
       if (outcome !== undefined) {
         // Candidates found under another bundle than the one approved are never decided.
         const again = await pinBundle(record.pluginLink, definition.graph).catch(() => undefined);

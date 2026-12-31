@@ -3,7 +3,7 @@
 
 import { chmod, copyFile, lstat, mkdir, rm, symlink } from "node:fs/promises";
 import path from "node:path";
-import { formatBytes, HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec } from "@graphloom/hub";
+import { formatBytes, HubClosingError, HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec } from "@graphloom/hub";
 import { validInstant, type EvaluateOutcome, type Transcript } from "@graphloom/loop";
 import { MAX_LOOP_SKIP_REASON, type LoopCandidate, type LoopSkipped } from "@graphloom/sdk";
 import { DEFAULT_LOOP_EVALUATOR_MEMORY, DEFAULT_LOOP_EVALUATORS, type HubServiceConfig } from "./hub-config.js";
@@ -19,7 +19,8 @@ import { installRoot } from "./version.js";
  * one-shot child in its own cgroup (`runContained`), holding no run slot. This module prepares what the child is given (an
  * eval directory with a link to the pinned bundle and a copy of the profile), builds its environment, runs it, and turns how
  * it ended into the evaluator's outcome. A tick the evaluator could not complete is an exception (the tick records
- * `blocked: evaluator failed: <reason>`); a hook's refused, blocked or deferred answer is an outcome.
+ * `blocked: evaluator failed: <reason>`), except one the hub's own stop killed (`HubClosingError`: the tick is `interrupted`,
+ * not blocked); a hook's refused, blocked or deferred answer is an outcome.
  */
 
 export const EVALUATOR_TIMEOUT_MS = 6 * 60_000;
@@ -168,7 +169,7 @@ export function createContainedEvaluator(options: ContainedEvaluatorOptions): (r
           args: [...args, "__loop-evaluate", request.definition.graph, "--out", evalDir.directory, "--profile", evalDir.profile, "--now", now, "--bundle", request.bundle.path, "--bundle-digest", request.bundle.manifestDigest, "--loop-name", request.name, "--json"],
         });
       } catch (error) {
-        if (error instanceof HubContainmentUnavailable) throw error;
+        if (error instanceof HubContainmentUnavailable || error instanceof HubClosingError) throw error;
         throw new Error(`the contained child did not complete: ${oneLine(error instanceof Error ? error.message : String(error))}`);
       }
       if (result.timedOut) throw new Error(`timed out after ${Math.round(timeoutMs / 1000)} s (its cgroup was killed)`);

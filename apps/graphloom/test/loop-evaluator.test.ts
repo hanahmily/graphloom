@@ -5,7 +5,7 @@ import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from "
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec } from "@graphloom/hub";
+import { HubClosingError, HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec } from "@graphloom/hub";
 import { parseLoopDefinition } from "@graphloom/loop";
 import type { LoopEvaluationRequest } from "../src/hub-loops.js";
 import { createContainedEvaluator, evaluatorEnvironment, EVALUATOR_MAX_STDOUT, EVALUATOR_TIMEOUT_MS, parseEvaluatorResult, prepareEvalDirectory, Semaphore } from "../src/loop-evaluator.js";
@@ -106,6 +106,7 @@ describe("the contained evaluator", () => {
     ["a timeout", result({ timedOut: true, signal: "SIGKILL", exitCode: null }), /^timed out after 360 s/],
     ["an OOM kill", result({ oomKilled: true, signal: "SIGKILL", exitCode: null }), /^out of memory \(its cgroup's memory\.max is 512 MiB/],
     ["too much output", result({ outputTooLarge: true, signal: "SIGKILL", exitCode: null }), /^its output was more than 8 MiB/],
+    ["somebody's SIGKILL", result({ signal: "SIGKILL", exitCode: null }), /^killed by SIGKILL$/],
     ["a signal", result({ signal: "SIGSEGV", exitCode: null, stderrTail: "boom" }), /^killed by SIGSEGV: boom/],
     ["exit 1 with an error line", result({ exitCode: 1, stdout: `${JSON.stringify({ error: "the bundle's manifest digest abc differs from the pinned def" })}\n` }), /manifest digest abc differs from the pinned def/],
     ["exit 1 and no output", result({ exitCode: 1, stderrTail: "cannot start" }), /^cannot start/],
@@ -131,6 +132,11 @@ describe("the contained evaluator", () => {
     await expect(evaluate(r, "2026-11-30T10:00:00Z")).rejects.toThrow(/^containment unavailable: no cgroup$/);
     const other = evaluator(() => { throw new Error("spawn ENOENT"); });
     await expect(other.evaluate(r, "2026-11-30T10:00:00Z")).rejects.toThrow(/the contained child did not complete: spawn ENOENT/);
+  });
+
+  it("a child the closing hub killed or did not start is told apart by the driver's own error, passed on as it is", async () => {
+    const r = await request();
+    await expect(evaluator(() => { throw new HubClosingError("the hub is closing: it killed the contained child"); }).evaluate(r, "2026-11-30T10:00:00Z")).rejects.toBeInstanceOf(HubClosingError);
   });
 
   it("an unbounded memory setting (null) is passed as no limit", async () => {
