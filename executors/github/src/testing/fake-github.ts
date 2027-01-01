@@ -182,6 +182,10 @@ export interface FakeCommit {
   message: string;
   author?: string;
   committedDate?: string;
+  /** The author's date; the committed date when absent. */
+  authoredDate?: string;
+  /** The account that committed it; the author when absent. */
+  committer?: string;
 }
 
 export interface FakeReviewComment {
@@ -208,7 +212,7 @@ export interface FakeThread {
   isOutdated: boolean;
   path: string;
   line?: number | null;
-  comments: { id: number; author: string; body: string; createdAt?: string }[];
+  comments: { id: number; author: string; body: string; createdAt?: string; /** The review a reply was posted with; one of its own when absent. */ reviewId?: number }[];
   /** The review its first comment was posted with; 1 when absent. */
   reviewId?: number;
 }
@@ -751,11 +755,12 @@ export async function startFakeGitHub(
     const flat = reviewComments.get(p.number) ?? [];
     const threads: FakeThread[] = reviewThreads.get(p.number) ?? flat.filter((c) => c.inReplyTo === undefined).map((root) => ({
       id: `T${root.id}`, isResolved: false, isOutdated: false, path: root.path, reviewId: root.reviewId ?? 1,
-      comments: [root, ...flat.filter((c) => c.inReplyTo === root.id)].map((c) => ({ id: c.id, author: c.user ?? FAKE_VIEWER, body: c.body, ...(c.createdAt !== undefined ? { createdAt: c.createdAt } : {}) })),
+      comments: [root, ...flat.filter((c) => c.inReplyTo === root.id)].map((c) => ({ id: c.id, author: c.user ?? FAKE_VIEWER, body: c.body, ...(c.createdAt !== undefined ? { createdAt: c.createdAt } : {}), ...(c.reviewId !== undefined ? { reviewId: c.reviewId } : {}) })),
     }));
-    const comment = (c: FakeThread["comments"][number]) => ({ databaseId: c.id, createdAt: c.createdAt ?? "2026-09-05T00:00:00Z", author: actorOf(c.author), body: c.body });
-    const replies = threads.flatMap((t) => t.comments.slice(1)).map((c) => ({ databaseId: 9_000_000 + c.id, submittedAt: c.createdAt ?? "2026-09-05T00:00:00Z", authorAssociation: "CONTRIBUTOR", author: actorOf(c.author), commit: { oid: head }, body: "" }));
-    const posted = (reviews.get(p.number) ?? []).map((r) => ({ databaseId: r.id, submittedAt: r.submittedAt ?? "2026-09-04T00:00:00Z", authorAssociation: r.association ?? "CONTRIBUTOR", author: actorOf(r.user ?? FAKE_VIEWER), commit: { oid: r.commitId }, body: r.body }));
+    const replyReview = (c: FakeThread["comments"][number]): number => c.reviewId ?? 9_000_000 + c.id;
+    const comment = (c: FakeThread["comments"][number], reviewId: number) => ({ databaseId: c.id, createdAt: c.createdAt ?? "2026-09-05T00:00:00Z", author: actorOf(c.author), body: c.body, pullRequestReview: { databaseId: reviewId } });
+    const replies = threads.flatMap((t) => t.comments.slice(1)).map((c) => ({ databaseId: replyReview(c), state: "COMMENTED", submittedAt: c.createdAt ?? "2026-09-05T00:00:00Z", authorAssociation: "CONTRIBUTOR", author: actorOf(c.author), commit: { oid: head }, body: "" }));
+    const posted = (reviews.get(p.number) ?? []).map((r) => ({ databaseId: r.id, state: r.state, submittedAt: r.submittedAt ?? "2026-09-04T00:00:00Z", authorAssociation: r.association ?? "CONTRIBUTOR", author: actorOf(r.user ?? FAKE_VIEWER), commit: { oid: r.commitId }, body: r.body }));
     return {
       number: p.number,
       headRefOid: head,
@@ -763,7 +768,8 @@ export async function startFakeGitHub(
       timelineItems: { nodes: (p.labeled ?? []).map((e) => ({ createdAt: e.at, label: { name: e.label } })) },
       reviews: { nodes: [...posted, ...replies].sort((a, b) => Date.parse(a.submittedAt) - Date.parse(b.submittedAt)) },
       comments: { nodes: (comments.get(p.number) ?? []).map((c) => ({ databaseId: c.id, createdAt: c.createdAt ?? "2026-09-03T00:00:00Z", author: actorOf(c.author ?? FAKE_VIEWER), body: c.body })) },
-      reviewThreads: { nodes: threads.map((t) => ({ first: { nodes: t.comments.slice(0, 1).map((c) => ({ databaseId: c.id, pullRequestReview: { databaseId: t.reviewId ?? 1 } })) }, newest: { nodes: t.comments.slice(-20).map(comment) } })) },
+      reviewThreads: { nodes: threads.map((t) => ({ first: { nodes: t.comments.slice(0, 1).map((c) => ({ databaseId: c.id, pullRequestReview: { databaseId: t.reviewId ?? 1 } })) }, newest: { nodes: t.comments.map((c, i) => comment(c, i === 0 ? t.reviewId ?? 1 : replyReview(c))).slice(-20) } })) },
+      commits: { nodes: (pullCommits.get(p.number) ?? []).slice(-15).map((c) => ({ commit: { oid: c.sha, authoredDate: c.authoredDate ?? c.committedDate ?? "2026-09-01T00:00:00Z", committedDate: c.committedDate ?? "2026-09-01T00:00:00Z", author: { user: actorOf(c.author ?? "octo") }, committer: { user: actorOf(c.committer ?? c.author ?? "octo") } } })) },
     };
   }
 
@@ -1633,11 +1639,12 @@ function rawPullFile(f: FakePullFile) {
 function rawCommit(owner: string, repo: string, c: FakeCommit) {
   const date = c.committedDate ?? "2026-09-01T00:00:00Z";
   return {
+    committer: { login: c.committer ?? c.author ?? "octo" },
     sha: c.sha,
     html_url: `https://github.com/${owner}/${repo}/commit/${c.sha}`,
     parents: (c.parents ?? []).map((sha) => ({ sha })),
     author: { login: c.author ?? "octo" },
-    commit: { message: c.message, author: { name: c.author ?? "octo", date }, committer: { name: c.author ?? "octo", date } },
+    commit: { message: c.message, author: { name: c.author ?? "octo", date: c.authoredDate ?? date }, committer: { name: c.committer ?? c.author ?? "octo", date } },
   };
 }
 

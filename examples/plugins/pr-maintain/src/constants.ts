@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.28.1";
+export const GRAPH_VERSION = "0.29.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -26,6 +26,8 @@ export const REREVIEW_STAGE = "rereview";
 export const REAPPROVE_STAGE = "reapprove";
 /** CI triage (§18): reruns the failed jobs of an unrelated failure once, before Route's red path. */
 export const TRIAGE_STAGE = "triage";
+/** Reminding an author who does not answer (§23); a node of the graph only with `reminder.enabled`. */
+export const REMIND_STAGE = "remind";
 export const HOLD_STAGE = "hold";
 
 export const REQUIREMENT_INSPECTED = "inspected";
@@ -40,6 +42,7 @@ export const REQUIREMENT_ROUTED = "routed";
 export const REQUIREMENT_REREVIEWED = "rereviewed";
 export const REQUIREMENT_REAPPROVED = "reapproved";
 export const REQUIREMENT_TRIAGED = "triaged";
+export const REQUIREMENT_REMINDED = "author-reminded";
 export const REQUIREMENT_HELD = "held";
 
 export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", version: "1" };
@@ -56,7 +59,7 @@ export const MERGE_PULL_REQUEST: ExecutorPin = { id: "graphloom.github/merge-pul
 /** The merge queue (§19), for `merge.via: "queue"` only: the write that adds a pull request, and its queue history. */
 export const ENQUEUE_PULL_REQUEST: ExecutorPin = { id: "graphloom.github/enqueue-pull-request", version: "1" };
 export const LIST_QUEUE_HISTORY: ExecutorPin = { id: "graphloom.github/list-queue-history", version: "1" };
-/** When the pull requests' authors last commented, by comment (§16.6), for the loop hook with `route.reReview.onReply` only. */
+/** What the pull requests' authors wrote (§16.6) and who did what on them (§23), for the loop hook with `route.reReview.onReply` or `reminder.enabled` only. */
 export const LIST_PULL_ACTIVITY: ExecutorPin = { id: "graphloom.github/list-pull-activity", version: "1" };
 export const APPROVE_PULL: ExecutorPin = { id: "graphloom.github/approve-pull", version: "1" };
 export const LIST_REVIEW_DISMISSALS: ExecutorPin = { id: "graphloom.github/list-review-dismissals", version: "1" };
@@ -141,6 +144,9 @@ export const OUTCOME = {
   notReapproved: "not-reapproved",
   ciRerun: "ci-rerun",
   ciTriageDryRun: "ci-triage-dry-run",
+  reminded: "reminded",
+  notReminded: "not-reminded",
+  reminderDryRun: "reminder-dry-run",
 } as const;
 
 /**

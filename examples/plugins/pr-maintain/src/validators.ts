@@ -11,6 +11,7 @@ import { approving, type Approving } from "./approve.js";
 import { approvalGate, ciApprovalWritten, describing, holding, updatedPull, updating, type ApprovePath, type HoldReason } from "./contributor.js";
 import { checking, inspection, integration, pushedPull, pushHold, pushing } from "./flow.js";
 import { routing } from "./route.js";
+import { reminding } from "./remind.js";
 import { rereviewing } from "./rereview.js";
 import { reapproving } from "./reapprove.js";
 import { triaging } from "./triage.js";
@@ -172,6 +173,20 @@ export const rereviewedValidator: Validator = {
   },
 };
 
+export const remindedValidator: Validator = {
+  evaluate(input) {
+    const t = task(input);
+    if (!("all" in t)) return t;
+    const c = contributorPull(t);
+    if (!("pull" in c)) return c;
+    if (t.ref.reminder !== true) return failed("the task is not an author reminder check: its request does not end with (author reminder check)");
+    const s = reminding(t.all, c.pull, t.profile);
+    if (s.kind === "done") return passed(s.reason, s.refs);
+    if (s.kind === "failed") return failed(s.reason, s.refs);
+    return inconclusive(`Remind has not finished: it still needs to ${s.kind === "job" ? s.job.summary : s.request.summary}`);
+  },
+};
+
 export const reapprovedValidator: Validator = {
   evaluate(input) {
     const t = task(input);
@@ -321,6 +336,8 @@ export function validatorById(id: string): Validator | undefined {
       return reapprovedValidator;
     case "pr-triaged":
       return triagedValidator;
+    case "pr-reminded":
+      return remindedValidator;
     case "pr-held":
       return heldValidator;
     default:

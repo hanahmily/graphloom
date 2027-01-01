@@ -28,7 +28,7 @@ export function prepareTask(input: PrepareTaskInput): PrepareTaskReply {
   if (flag !== undefined) return { refused: `unknown argument ${JSON.stringify(flag)}; usage: ${USAGE}` };
   const text = input.args.length === 2 && /^\d{1,9}$/.test(input.args[1]!) ? `${input.args[0]}#${input.args[1]}` : input.args.length === 1 ? input.args[0]! : undefined;
   const pull = text === undefined ? undefined : parsePullText(text);
-  if (pull === undefined || pull.head !== undefined) return { refused: `name one pull request; usage: ${USAGE}` };
+  if (pull === undefined || pull.head !== undefined || pull.reminder === true) return { refused: `name one pull request; usage: ${USAGE}` };
   const { owner, repo, number } = pull;
   if (`${owner}/${repo}`.toLowerCase() !== `${profile.owner}/${profile.repo}`.toLowerCase()) {
     return { refused: `${owner}/${repo} is not this profile's project (${profile.owner}/${profile.repo}); name a pull request of ${profile.owner}/${profile.repo}, or another profile` };
