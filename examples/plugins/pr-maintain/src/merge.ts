@@ -3,7 +3,7 @@
 
 /**
  * Merge (docs/design-pr-maintain.md §14): a pull request the maintainer approved on its current head, GitHub calls clean
- * and whose checks all passed, is squash-merged with a commit message an agent rewrote. Every condition is read again
+ * (or `unstable` only for a leftover waiting run, §22.3) and whose checks all passed, is squash-merged with a commit message an agent rewrote. Every condition is read again
  * here, at Merge time, whatever Describe saw. The state machine below reads the run's evidence and says what is next; it
  * has no state of its own, so the graph and its validator replay it alike.
  *
@@ -14,13 +14,13 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { agentRuns } from "./kit/evidence.js";
 import { closingLines, coAuthorLines, composeCommit, parseCommitText, summarizeAssignment, COMMIT_MESSAGE_CONTRACT, type CommitText } from "./commitmsg.js";
-import { ADD_LABELS, CODING_AGENT, DESCRIBE_STAGE, ENQUEUE_PULL_REQUEST, GET_COMMIT, GET_PULL, LIST_CHECK_SUITES, LIST_LABELS, LIST_PULL_COMMITS, LIST_PULL_FILES, LIST_PULL_REVIEWS, LIST_WORKFLOW_RUNS, MERGE_PULL_REQUEST, MERGE_STAGE, REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS, TRANSITION_STAGE_LABEL } from "./constants.js";
+import { ADD_LABELS, CODING_AGENT, DESCRIBE_STAGE, ENQUEUE_PULL_REQUEST, GET_PULL, LIST_CHECK_SUITES, LIST_LABELS, LIST_PULL_COMMITS, LIST_PULL_FILES, LIST_PULL_REVIEWS, MERGE_PULL_REQUEST, MERGE_STAGE, REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS, TRANSITION_STAGE_LABEL } from "./constants.js";
 import { headApproved, maintainerApproves, type NextJob, type Stale } from "./contributor.js";
 import { answers, jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
+import { statusesPass, withoutLeftovers } from "./leftovers.js";
 import type { Profile } from "./profile.js";
 import { checksFailed, entryText, fullText, queuedBy, queueEntryOf, queueMode, queueRead, queueReadJob, removalText, removedText, standing } from "./queue.js";
-import { awaitsApproval, countedSuites, ignoredText, passes, type Suite } from "./suites.js";
-import { baseWorkflow, commitOf, leftover, WORKFLOWS_DIRECTORY } from "./versions.js";
+import { countedSuites, ignoredText, passes, type Suite } from "./suites.js";
 
 const never: Stale = () => false;
 const lower = (s: string): string => s.toLowerCase();
@@ -101,7 +101,9 @@ function judging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: 
   const labels = Array.isArray(now.labels) ? now.labels.filter((l): l is string => typeof l === "string") : p.labels;
   const blocking = config.blockLabels.find((b) => labels.some((l) => lower(l) === lower(b)));
   if (blocking !== undefined) return waiting(`not merged: it carries ${blocking}, which stops a merge`);
-  if (now.mergeableState !== "clean") return waiting(`not merged: GitHub's merge state is ${String(now.mergeableState ?? "unknown")}, not clean (a required check or review is missing, or the branch is behind)`);
+  // `unstable` (mergeable, with a check that did not pass) stands for clean when leftover waiting runs are all that causes it, judged at (3).
+  const unstable = now.mergeableState === "unstable";
+  if (now.mergeableState !== "clean" && !unstable) return waiting(`not merged: GitHub's merge state is ${String(now.mergeableState ?? "unknown")}, not clean (a required check or review is missing, or the branch is behind)`);
 
   // (2) The maintainer's approval, given on this head.
   const reviewsRead = latest(evidence, LIST_PULL_REVIEWS.id, MERGE_STAGE, stale, since);
@@ -121,32 +123,30 @@ function judging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: 
   if (listed === undefined) return waiting(`not merged: the check suites could not be read (${clipped(suitesRead.failure ?? "no items")})`);
   const { counted, ignored } = countedSuites(listed);
   left.suites = ignored;
-  let suites = counted;
   // The last thing in the way may be a run that waits for an approval nobody will give (§22.3): what it runs and the base's files tell.
-  const waitingSuites = suites.filter(awaitsApproval);
-  if (waitingSuites.length > 0 && suites.every((s) => passes(s) || awaitsApproval(s))) {
-    const runsRead = latest(evidence, LIST_WORKFLOW_RUNS.id, MERGE_STAGE, stale, since);
-    if (runsRead === undefined) return read(LIST_WORKFLOW_RUNS.id, { headSha: p.headSha, perPage: 100, maxPages: 10 }, `read the workflow runs of ${head12}: which workflows are the ${waitingSuites.length} suite(s) that await approval of?`);
-    const baseRead = latest(evidence, GET_COMMIT.id, MERGE_STAGE, stale, since);
-    if (baseRead === undefined) return read(GET_COMMIT.id, { branch: p.baseRef, directory: WORKFLOWS_DIRECTORY }, `read the workflow files of ${p.baseRef}: do those workflows still run for pull requests?`);
-    refs.push(runsRead.record.ref, baseRead.record.ref);
-    const runs = runsRead.failure === undefined && answers(runsRead, { owner, repo, headSha: p.headSha }) && Array.isArray(runsRead.github?.items) && (runsRead.github.page as { complete?: unknown } | undefined)?.complete === true ? (runsRead.github.items as Array<{ checkSuiteId?: unknown; event?: unknown; path?: unknown }>) : [];
-    const files = baseRead.failure === undefined && answers(baseRead, { owner, repo, branch: p.baseRef, directory: WORKFLOWS_DIRECTORY }) ? commitOf(baseRead.github)?.files : undefined;
-    const leftovers = waitingSuites.filter((s) => {
-      const of = runs.filter((r) => typeof s.id === "number" && r.checkSuiteId === s.id);
-      return of.length > 0 && of.every((r) => leftover(r, (path) => baseWorkflow(files, path)));
-    });
-    suites = suites.filter((s) => !leftovers.includes(s));
-    if (leftovers.length > 0) left.runs = `${leftovers.length} waiting run(s) ignored, whose workflow ${p.baseRef} no longer runs for pull requests`;
-  }
+  const rest = withoutLeftovers(counted, p, profile, (id) => latest(evidence, id, MERGE_STAGE, stale, since));
+  if ("ask" in rest) return read(rest.ask.executorId, rest.ask.input, rest.ask.summary);
+  const { suites } = rest;
+  refs.push(...rest.refs);
+  if (rest.leftovers > 0) left.runs = `${rest.leftovers} waiting run(s) ignored, whose workflow ${p.baseRef} no longer runs for pull requests`;
   if (suites.length === 0) return waiting(`not merged: ${head12} has no check suite${listed.length > 0 ? " that counts" : ""} yet`);
   const open = suites.filter((s) => s.status !== "completed");
   if (open.length > 0) return waiting(`not merged: ${open.length} check suite(s) of ${head12} have not completed`);
   const failed = suites.filter((s) => !passes(s));
   if (failed.length > 0) return waiting(`not merged: ${failed.length} check suite(s) of ${head12} did not pass (${[...new Set(failed.map((s) => String(s.conclusion ?? "none")))].join(", ")})`);
+  if (unstable) {
+    const why = (reason: string): Merging => waiting(`not merged: GitHub's merge state is unstable, not clean, and ${reason}`);
+    if (rest.leftovers === 0) return why("no leftover waiting run explains it");
+    if (!(suitesRead.github?.page as { complete?: unknown } | undefined)?.complete || !answers(suitesRead, { owner, repo, sha: p.headSha })) return why("the check suites were not all read");
+    const statuses = statusesPass(p, profile, (id) => latest(evidence, id, MERGE_STAGE, stale, since));
+    if ("ask" in statuses) return read(statuses.ask.executorId, statuses.ask.input, statuses.ask.summary);
+    refs.push(...statuses.refs);
+    if (statuses.problem !== undefined) return why(statuses.problem);
+  }
+  const state = unstable ? "unstable only for a leftover run" : "clean";
 
   // Merge-ready. Without the switch it ends here, said plainly.
-  if (!config.enabled && !config.dryRun) return { kind: "done", outcome: "merge-ready", refs, reason: `pull request #${p.number} at ${head12} is ready to merge (approved by ${maintainer}, clean, every check passed); merging is not enabled (merge.enabled is false)` };
+  if (!config.enabled && !config.dryRun) return { kind: "done", outcome: "merge-ready", refs, reason: `pull request #${p.number} at ${head12} is ready to merge (approved by ${maintainer}, ${state}, every check passed); merging is not enabled (merge.enabled is false)` };
 
   // (4) The review-passed label, when the repository has it and the pull request lacks it: the stage label says the review is done.
   const labelsRead = latest(evidence, LIST_LABELS.id, DESCRIBE_STAGE, never);
@@ -192,7 +192,7 @@ function judging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: 
 
     // (Q3) The reviews once more, as the last read before the write; step (2) above judges them.
     if (reviewsRead.index < history.index) return read(LIST_PULL_REVIEWS.id, reviewsInput, `read the reviews of pull request #${p.number} again right before queueing it: is ${head12} still approved?`);
-    if (config.dryRun) return { kind: "done", outcome: "queue-dry-run", refs, reason: `would queue pull request #${p.number}${second ? " again" : ""} at ${head12} in ${p.baseRef}'s merge queue (approved by ${maintainer}, clean, every check passed; ${mine.length} of ${queue.maxQueued} queued); merge.dryRun is on, nothing was written` };
+    if (config.dryRun) return { kind: "done", outcome: "queue-dry-run", refs, reason: `would queue pull request #${p.number}${second ? " again" : ""} at ${head12} in ${p.baseRef}'s merge queue (approved by ${maintainer}, ${state}, every check passed; ${mine.length} of ${queue.maxQueued} queued); merge.dryRun is on, nothing was written` };
 
     // (Q4) The write, bound to the head and to the history judged. The run does not wait for the queue.
     if (enqueue === undefined) {
@@ -262,7 +262,7 @@ function judging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: 
   const trailers = [...closingLines(p.closes, owner, repo), ...coAuthorLines(commitItems.map((c) => ({ login: typeof c.author === "string" ? c.author : null, name: typeof c.authorName === "string" ? c.authorName : null })), p.author, maintainer)];
   const message = composeCommit(text, source, p.number, trailers);
 
-  if (config.dryRun) return { kind: "done", outcome: "merge-dry-run", refs, reason: `would squash-merge pull request #${p.number} at ${head12} (approved by ${maintainer}, clean, every check passed) as "${message.title}"; ${note}; merge.dryRun is on, nothing was written` };
+  if (config.dryRun) return { kind: "done", outcome: "merge-dry-run", refs, reason: `would squash-merge pull request #${p.number} at ${head12} (approved by ${maintainer}, ${state}, every check passed) as "${message.title}"; ${note}; merge.dryRun is on, nothing was written` };
 
   // (6) The merge itself, bound to the head.
   const tried = jobResults(evidence, MERGE_PULL_REQUEST.id, MERGE_STAGE);

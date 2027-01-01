@@ -95,8 +95,10 @@ describe("the workflow version a waiting run uses (docs/design-pr-maintain.md §
     });
     const left = await run("prc-version-leftover", scene("push"));
     ok(left, "merge-dry-run");
-    const waits = await run("prc-version-not-leftover", scene("[push, pull_request]"));
-    ok(waits, "merge-waiting");
-    for (const { github } of [left, waits]) expect(paths(github)).toEqual([]);
+    expect(paths(left.github)).toEqual([]);
+    // One that still has its trigger is no leftover: the head is unstable, so it goes to Approve, whose trust policy judges the run.
+    const held = await run("prc-version-not-leftover", scene("[push, pull_request]"));
+    ok(held, "held");
+    expect(held.github.merges).toEqual([]);
   }, 240_000);
 });

@@ -43,6 +43,7 @@ import { agentRuns } from "./kit/evidence.js";
 import { classifyAssignment, CLASSIFY_CONTRACT, diffText, parseClassification, type DiffFile } from "./classify.js";
 import { jobResults, short, withoutRetried, type JobResult, type PullSnapshot } from "./evidence.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
+import { unstableExplained } from "./leftovers.js";
 import { approvesCiOnApproval, kindLabels, pendingReviewLabel, titleLabels, type MaintainSection, type Profile } from "./profile.js";
 import { heldText, queueMode, queueRead, queueReadJob } from "./queue.js";
 import { parseTitlePrefix, titleTypeTarget } from "./titlekind.js";
@@ -406,7 +407,16 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   let approvedByMaintainer = false;
   const maintainer = m.loop?.author;
   // The same read serves Merge (§14): a clean pull request, with merging configured, is merge-ready only if approved.
-  const mergeCandidate = m.merge !== undefined && !early.conflict && p.mergeableState === "clean";
+  // One that GitHub calls unstable only for a leftover waiting run (§22.3) is one too; any other unstable one goes on as before.
+  let leftovers = 0;
+  if (m.merge !== undefined && !early.conflict && p.mergeableState === "unstable") {
+    const explained = unstableExplained(p, profile, (id) => latest(evidence, id, DESCRIBE_STAGE, stale));
+    if ("ask" in explained) return read(explained.ask.executorId, explained.ask.input, explained.ask.summary);
+    refs.push(...explained.refs);
+    leftovers = explained.leftovers;
+    if (leftovers > 0) choices.push(`GitHub calls it unstable only for ${leftovers} waiting run(s) whose workflow ${p.baseRef} no longer runs for pull requests`);
+  }
+  const mergeCandidate = m.merge !== undefined && !early.conflict && (p.mergeableState === "clean" || leftovers > 0);
   // A conflict that may be the changelog's alone (§13.5): the profile names a changelog, the pull request changes it (its whole
   // file list read), and GraphLoom may push to its head (a branch of this repository, or a fork that allows maintainers' edits).
   const changelogPath = profile.fix.changelog?.path;
@@ -490,7 +500,7 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   const pending = pendingReviewLabel(m, p.labels);
   const paused = pending !== undefined && (route === "update" || route === "integrate");
   if (paused) route = "approve";
-  const where = paused ? `not updated: a review is pending (${pending}); updated after it posts` : route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "integrate" ? `it conflicts with its base and changes the changelog ${profile.fix.changelog!.path}: on to Integrate, which merges a changelog-only conflict` : route === "merge" ? `clean and approved by ${maintainer}: on to Merge` : route === "update" ? `behind ${p.baseRef}${scopeAll && !approvedByMaintainer && !has(p.labels, REVIEW_PASSED_LABEL) ? " (update.scope: all keeps every pull request current)" : ` and about to merge (${approvedByMaintainer ? `approved by ${maintainer}` : REVIEW_PASSED_LABEL})`}: update its branch` : "no branch work due: on to Approve";
+  const where = paused ? `not updated: a review is pending (${pending}); updated after it posts` : route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "integrate" ? `it conflicts with its base and changes the changelog ${profile.fix.changelog!.path}: on to Integrate, which merges a changelog-only conflict` : route === "merge" ? `${leftovers > 0 ? "mergeable" : "clean"} and approved by ${maintainer}: on to Merge` : route === "update" ? `behind ${p.baseRef}${scopeAll && !approvedByMaintainer && !has(p.labels, REVIEW_PASSED_LABEL) ? " (update.scope: all keeps every pull request current)" : ` and about to merge (${approvedByMaintainer ? `approved by ${maintainer}` : REVIEW_PASSED_LABEL})`}: update its branch` : "no branch work due: on to Approve";
   return {
     kind: "done",
     documentsOnly,
