@@ -37,6 +37,7 @@ import { COMMIT_MESSAGE_CONTRACT, COMMIT_MESSAGE_SCHEMA } from "./commitmsg.js";
 import { merging, type SummarizeRequest } from "./merge.js";
 import { routing } from "./route.js";
 import { REREVIEW_CONTRACT, REREVIEW_SCHEMA, rereviewing } from "./rereview.js";
+import { REMINDER_CONTRACT, REMINDER_SCHEMA, reminding } from "./remind.js";
 import { reapproving, type ReapproveOutcome } from "./reapprove.js";
 import { removalToJudge, removalTriaging } from "./removal.js";
 import { triaging } from "./triage.js";
@@ -69,6 +70,7 @@ import {
   ROUTE_STAGE,
   REAPPROVE_STAGE,
   RERUN_FAILED_JOBS,
+  REMIND_STAGE,
   REREVIEW_STAGE,
   TRIAGE_STAGE,
   REQUIREMENT_APPROVED,
@@ -80,6 +82,7 @@ import {
   REQUIREMENT_MERGED,
   REQUIREMENT_PUSHED,
   REQUIREMENT_REAPPROVED,
+  REQUIREMENT_REMINDED,
   REQUIREMENT_REREVIEWED,
   REQUIREMENT_ROUTED,
   REQUIREMENT_TRIAGED,
@@ -110,6 +113,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
   const contributor = profile.maintain.holds === "label";
   // §21, in the statements only when the profile says so: every other profile's definition stays as it was.
   const noCi = ignoresCi(profile.maintain);
+  // §23, a node only when the profile asks for it: every other profile's definition, and the runs pinned to it, stay as they were.
+  const reminder = contributor && profile.maintain.reminder?.enabled === true ? profile.maintain.reminder : undefined;
   const requirements: Requirement[] = [
     {
       id: REQUIREMENT_INSPECTED,
@@ -190,6 +195,13 @@ export function definitionFor(profile: Profile): GraphDefinition {
       statement: "The pull request carries one comment for this head naming why the graph cannot go on (no label is applied; the next head or base starts a new subject).",
       evidenceSchema: "github-write-v1",
     },
+    ...(reminder !== undefined
+      ? [{
+          id: REQUIREMENT_REMINDED,
+          statement: `Author reminder (docs/design-pr-maintain.md §23), for a run the loop started as an author reminder check: read again at Remind time, and again after the judge, the pull request is open, not a draft, not the maintainer's, on no hold label, with no review pending; its author has written and committed nothing since the latest review with open items or maintainer's question (a merge of the base or a rebase by us is no answer), the intake review's necessity question N1 is not open, that wait is at least ${reminder.remindDays} days old, and no reminder was posted in it; a maintainer's plain words count only when the judge, a read-only agent, says they ask the author for something. Then one comment, the profile's text with a link to what waits and a marker naming it, was posted; nothing was closed and no label set. Otherwise nothing was written and the run ends with the reason; with reminder.dryRun what would be posted is recorded instead.`,
+          evidenceSchema: "github-write-v1",
+        }]
+      : []),
   ];
   const fix = profile.fix;
   return {
@@ -202,6 +214,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: CLASSIFY_CONTRACT, schema: JSON.parse(CLASSIFY_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
       { name: COMMIT_MESSAGE_CONTRACT, schema: JSON.parse(COMMIT_MESSAGE_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
       { name: REREVIEW_CONTRACT, schema: JSON.parse(REREVIEW_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
+      ...(reminder !== undefined ? [{ name: REMINDER_CONTRACT, schema: JSON.parse(REMINDER_SCHEMA) as Record<string, unknown>, evidenceKind: "other" as const }] : []),
     ],
     // The whole cut of docs/design-pr-maintain.md §13.2, the same for both loops and every later slice, so a run is
     // never stranded by a topology change.
@@ -219,6 +232,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { id: REAPPROVE_STAGE, name: "Re-approval", requirementIds: [REQUIREMENT_REAPPROVED] },
       { id: TRIAGE_STAGE, name: "Triage", requirementIds: [REQUIREMENT_TRIAGED] },
       { id: HOLD_STAGE, name: "Hold", requirementIds: [REQUIREMENT_HELD] },
+      ...(reminder !== undefined ? [{ id: REMIND_STAGE, name: "Remind", requirementIds: [REQUIREMENT_REMINDED] }] : []),
     ],
     edges: [
       { from: INSPECT_STAGE, to: DESCRIBE_STAGE },
@@ -250,11 +264,13 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { from: UPDATE_STAGE, to: HOLD_STAGE },
       { from: PUSH_STAGE, to: APPROVE_STAGE },
       { from: APPROVE_STAGE, to: HOLD_STAGE },
+      // A reminder check does nothing else for the pull request, so it goes past Describe, which sets labels.
+      ...(reminder !== undefined ? [{ from: INSPECT_STAGE, to: REMIND_STAGE }] : []),
     ],
     start: INSPECT_STAGE,
     // Inspect ends a run with nothing to do; Describe a documents-only one; Push, Update and Approve one whose work is done
     // (Update when no new head is known or the pull request moved on; otherwise it goes on to Approve); Hold one held for the maintainer.
-    terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, MERGE_STAGE, ROUTE_STAGE, REREVIEW_STAGE, REAPPROVE_STAGE, TRIAGE_STAGE, HOLD_STAGE],
+    terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, MERGE_STAGE, ROUTE_STAGE, REREVIEW_STAGE, REAPPROVE_STAGE, TRIAGE_STAGE, HOLD_STAGE, ...(reminder !== undefined ? [REMIND_STAGE] : [])],
     requirements,
     defaultValidators: [
       { requirementId: REQUIREMENT_INSPECTED, validatorId: "pr-inspected", version: "1" },
@@ -270,6 +286,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { requirementId: REQUIREMENT_REAPPROVED, validatorId: "pr-reapproved", version: "1" },
       { requirementId: REQUIREMENT_TRIAGED, validatorId: "pr-triaged", version: "1" },
       { requirementId: REQUIREMENT_HELD, validatorId: "pr-held", version: "1" },
+      ...(reminder !== undefined ? [{ requirementId: REQUIREMENT_REMINDED, validatorId: "pr-reminded", version: "1" }] : []),
     ],
     // The author loop: the issue-fix profile's environment (its checks and preparation), as every checkout of the rebased
     // change prepares it, without its `ocr` check (issue-fix's code reviewer's tool, found beside issue-fix's own plugin,
@@ -284,6 +301,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       ...(contributor && profile.maintain.classify !== undefined ? [{ role: "classifier", harness: profile.maintain.classify.harness, access: "read" as const, setting: 'graphs["pr-maintain"].classify.harness' }] : []),
       ...(contributor && profile.maintain.merge?.summarizer !== undefined ? [{ role: "summarizer", harness: profile.maintain.merge.summarizer.harness, access: "read" as const, setting: 'graphs["pr-maintain"].merge.summarizer.harness' }] : []),
       ...(contributor && profile.maintain.route?.reReview?.enabled === true ? [{ role: "judge", harness: profile.maintain.route.reReview.judge.harness ?? fix.roles.reviewer, access: "read" as const, setting: profile.maintain.route.reReview.judge.harness !== undefined ? 'graphs["pr-maintain"].route.reReview.judge.harness' : "harnesses.reviewer" }] : []),
+      ...(reminder !== undefined ? [{ role: "reminder judge", harness: reminder.judge.harness ?? fix.roles.reviewer, access: "read" as const, setting: reminder.judge.harness !== undefined ? 'graphs["pr-maintain"].reminder.judge.harness' : "harnesses.reviewer" }] : []),
     ],
     supervisor: structuredClone(fix.supervisorPreference),
   };
@@ -325,6 +343,7 @@ export function advanceMaintain(view: RunView): GraphDecision {
   if (inspected.kind !== "done") return supervise({ reason: "Inspect is accepted, but its evidence no longer says what the pull request needs" }, "escalate an Inspect that does not read back");
   if (inspected.verdict !== "needs-rebase" && inspected.verdict !== "describe") return complete(inspected.verdict, inspected.reason, inspected.refs);
   const pull = inspected.pull;
+  if (ref.reminder === true) return remind(ctx, pull, stale);
   if (ctx.profile.maintain.holds === "label") return contributor(ctx, pull);
   // The author loop sets no labels: Describe passes the pull request on, with no job.
   if (!accepted(view, DESCRIBE_STAGE)) return validate({ stageId: DESCRIBE_STAGE }, "validate Describe: the author loop sets no labels or milestone (holds: stop)");
@@ -955,4 +974,19 @@ function refreshInstant(view: RunView): string | undefined {
     if (p?.schema === "run-base-refresh-v1" && p.stageId === INTEGRATE_STAGE && typeof p.fetchedAt === "string") return p.fetchedAt;
   }
   return undefined;
+}
+
+/** Remind (§23): one comment for an author who left a review or a question without an answer, or why none. The run does nothing else. */
+function remind(ctx: Context, pull: PullSnapshot, stale: (record: EvidenceRecord) => boolean): GraphDecision {
+  const { view, profile } = ctx;
+  if (profile.maintain.reminder?.enabled !== true) return stop({ needs: "environment", reason: "incompatible task", blocker: "the request is an author reminder check, and the profile does not set reminder.enabled", retryable: false }, "reject a reminder check the profile does not ask for");
+  const state = reminding(view.evidence, pull, profile, stale);
+  if (!accepted(view, REMIND_STAGE)) {
+    if (state.kind === "job") return sendJob(view, state.job);
+    if (state.kind === "judge") return classifyJob(view, state.request, REMINDER_CONTRACT, "Judge whether the maintainer's message asks the author for something");
+    if (state.kind === "failed") return stop({ needs: "environment", reason: "author reminder cannot be settled", blocker: `${state.reason}. A resume reads the pull request again first, so a reminder that went through is not posted twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: the author reminder could not be settled");
+    return validate({ stageId: REMIND_STAGE }, `validate Remind: ${state.reason}`);
+  }
+  if (state.kind === "done") return complete(state.outcome, state.reason, state.refs);
+  return supervise({ reason: "Remind is accepted, but its evidence no longer reads back" }, "escalate a Remind that does not read back");
 }

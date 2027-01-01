@@ -349,7 +349,7 @@ const INSTRUCTIONS = [
 ];
 const FENCE = /=== *(BEGIN|END) PULL REQUEST *===/gi;
 /** Data never carries the fence lines: a filename, a reply or a patch that spells one is defanged, so the data cannot end early. */
-const unfenced = (s: string): string => s.replace(FENCE, "=== ($1 of the pull request's text, not the fence) ===");
+export const unfenced = (s: string): string => s.replace(FENCE, "=== ($1 of the pull request's text, not the fence) ===");
 /** A path as one line: a file name may hold a newline. */
 const onePath = (s: string): string => s.replace(/[\r\n\t]/g, " ");
 

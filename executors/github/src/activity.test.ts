@@ -69,6 +69,52 @@ describe("graphloom.github/list-pull-activity", () => {
     expect(server.requests.filter((r) => r.path === "/graphql")).toHaveLength(1);
   });
 
+  it("lists who did what with events: markers and a review's first line, never a text, each commit with who committed it", async () => {
+    const server = await fake(pull());
+    const review = { user: "maintainer", state: "COMMENTED" as const, commitId: HEAD, comments: [] };
+    server.reviews.set(7, [
+      { ...review, id: 1, body: `Changes requested: 2 open\n<!-- graphloom-review: ${HEAD} op -->\nsecret text\n<!-- graphloom-finding: F1 -->`, submittedAt: "2026-12-02T00:00:00Z" },
+      { ...review, id: 2, body: "", submittedAt: "2026-12-03T00:00:00Z" },
+      { ...review, id: 3, body: "", state: "APPROVED", submittedAt: "2026-12-04T00:00:00Z" },
+    ]);
+    server.comments.set(7, [{ id: 11, author: "alice", body: "secret <!-- not ours -->", createdAt: "2026-12-05T00:00:00Z" }, { id: 12, author: "bot", body: "x\n<!-- graphloom-pr-maintain-hold: 111111111111 conflict -->", createdAt: "2026-12-04T00:00:00Z" }]);
+    server.reviewThreads.set(7, [{ id: "T1", isResolved: false, isOutdated: false, path: "a.go", reviewId: 1, comments: [{ id: 21, author: "maintainer", body: "secret <!-- graphloom-finding: F2 -->", createdAt: "2026-12-02T00:00:00Z" }, { id: 22, author: "alice", body: "secret", createdAt: "2026-12-06T00:00:00Z" }] }]);
+    server.pullCommits.set(7, [{ sha: OLD, message: "secret", author: "alice", committedDate: "2026-12-01T00:00:00Z" }, { sha: HEAD, message: "merge", author: "maintainer", committer: "web-flow", authoredDate: "2026-12-06T00:00:00Z", committedDate: "2026-12-07T00:00:00Z" }]);
+    const { items } = github(await run(server, "list-pull-activity", { numbers: [7], events: true }));
+    expect(items).toEqual([{ number: 7, headSha: HEAD, author: "alice", events: {
+      reviews: [
+        { id: 1, by: "maintainer", at: "2026-12-02T00:00:00Z", state: "COMMENTED", commit: HEAD, firstLine: "Changes requested: 2 open", markers: [`graphloom-review: ${HEAD} op`, "graphloom-finding: F1"] },
+        { id: 3, by: "maintainer", at: "2026-12-04T00:00:00Z", state: "APPROVED", commit: HEAD, firstLine: "", markers: [] },
+      ],
+      comments: [{ id: 12, by: "bot", at: "2026-12-04T00:00:00Z", markers: ["graphloom-pr-maintain-hold: 111111111111 conflict"] }, { id: 11, by: "alice", at: "2026-12-05T00:00:00Z", markers: [] }],
+      threads: [{ id: 21, by: "maintainer", at: "2026-12-02T00:00:00Z", reviewId: 1, markers: ["graphloom-finding: F2"] }, { id: 22, by: "alice", at: "2026-12-06T00:00:00Z", reviewId: 9_000_022, markers: [] }],
+      commits: [
+        { sha: OLD, author: "alice", committer: "alice", authoredDate: "2026-12-01T00:00:00Z", committedDate: "2026-12-01T00:00:00Z" },
+        { sha: HEAD, author: "maintainer", committer: "web-flow", authoredDate: "2026-12-06T00:00:00Z", committedDate: "2026-12-07T00:00:00Z" },
+      ],
+    } }]);
+  });
+
+  it("keeps the newest events of a busy pull request, so twenty of them fit one result", async () => {
+    const login = "a".repeat(39);
+    const at = (i: number): string => new Date(Date.UTC(2026, 11, 1) + i * 60_000).toISOString().replace(".000Z", "Z");
+    const server = await fake(...Array.from({ length: 20 }, (_, i) => pull({ number: i + 1, author: login })));
+    for (let n = 1; n <= 20; n++) {
+      server.comments.set(n, Array.from({ length: 60 }, (_, i) => ({ id: 1_000_000_000 + i, author: login, body: `x\n<!-- graphloom-pr-maintain-hold: ${HEAD.slice(0, 12)} conflict -->`, createdAt: at(i) })));
+      server.reviews.set(n, Array.from({ length: 30 }, (_, i) => ({ id: 2_000_000_000 + i, user: login, state: "COMMENTED", commitId: HEAD, comments: [], body: `Changes requested: 9 open\n<!-- graphloom-review: ${HEAD} op-1-abcdef -->\n${Array.from({ length: 9 }, (_, k) => `<!-- graphloom-finding: F${k} -->`).join("\n")}`, submittedAt: at(i) })));
+      server.reviewComments.set(n, Array.from({ length: 60 }, (_, i) => ({ id: 3_000_000_000 + i, path: "a.go", body: "x <!-- graphloom-finding: F1 -->", user: login, reviewId: 2_000_000_001, createdAt: at(i) })));
+      server.pullCommits.set(n, Array.from({ length: 60 }, (_, i) => ({ sha: String(i).padStart(40, "0"), message: "m", author: login, committedDate: at(i) })));
+    }
+    const result = await run(server, "list-pull-activity", { numbers: Array.from({ length: 20 }, (_, i) => i + 1), events: true });
+    const { items } = github(result);
+    const { events } = items[0];
+    expect([events.reviews.length, events.comments.length, events.threads.length, events.commits.length]).toEqual([8, 15, 10, 15]);
+    expect(events.comments.at(-1).id).toBe(1_000_000_059);
+    expect(events.commits.at(-1).sha).toBe("59".padStart(40, "0"));
+    // The loop's evaluator takes 256 KiB a read (packages/loop, DEFAULT_EVALUATE_LIMITS).
+    expect(JSON.stringify(result.evidence![0]!.payload).length).toBeLessThan(256 * 1024);
+  });
+
   it("refuses an input that asks for nothing or for too much, and fails for a pull request that is not there", async () => {
     const server = await fake(pull());
     expect((await run(server, "list-pull-activity", { numbers: [7] })).summary).toMatch(/schema/);

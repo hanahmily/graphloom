@@ -1514,6 +1514,7 @@ interface RawCommit {
   html_url?: string;
   parents?: { sha: string }[];
   author?: { login?: string } | null;
+  committer?: { login?: string } | null;
   commit?: {
     message?: string;
     author?: { name?: string; date?: string } | null;
@@ -1632,6 +1633,8 @@ export const listPullCommits = defineExecutor<PullPageInput, JobOutput>({
           author: c.author?.login ?? null,
           authorName: c.commit?.author?.name ?? null,
           authoredDate: c.commit?.author?.date ?? null,
+          // The account that committed it: who rebased or pushed the commit, or web-flow for one GitHub made.
+          committer: c.committer?.login ?? null,
           committedDate: c.commit?.committer?.date ?? null,
           url: c.html_url ?? null,
         };
@@ -3461,13 +3464,16 @@ interface PullActivityInput extends RepoInput {
   numbers: number[];
   label?: string;
   authorComments?: boolean;
+  events?: boolean;
 }
 
 /**
  * What happened on up to {@link MAX_ACTIVITY_PULLS} pull requests, in one GraphQL query (docs/design-executors.md). With `label`: when that
  * label was last set on each (`labeledAt`), and the reviews posted on its current head, each with the opening of its body. With
  * `authorComments`: the newest comments the pull request's own author wrote, in the conversation or in a review thread, by id and time,
- * without their text; an empty one, and one GraphLoom wrote, is left out. At least one of the two is asked for.
+ * without their text; an empty one, and one GraphLoom wrote, is left out. With `events`: the newest reviews, comments, thread comments and
+ * commits of anyone, by id, account and time, with the GraphLoom markers each text carries, and no text but a review's first line. At least
+ * one of the three is asked for.
  */
 export const listPullActivity = defineExecutor<PullActivityInput, JobOutput>({
   id: "graphloom.github/list-pull-activity",
@@ -3480,6 +3486,7 @@ export const listPullActivity = defineExecutor<PullActivityInput, JobOutput>({
       numbers: { type: "array", minItems: 1, maxItems: MAX_ACTIVITY_PULLS, uniqueItems: true, items: NUMBER },
       label: { type: "string", minLength: 1, maxLength: 100, description: "Also say when this label was last set (labeledAt), and list the reviews posted on the current head (headReviews)." },
       authorComments: { type: "boolean", description: "Also list the newest comments of the pull request's author, without their text." },
+      events: { type: "boolean", description: "Also list the newest reviews, comments, thread comments and commits of anyone: who, when and the GraphLoom markers, without the text." },
     },
     { numbers: [1, 2], label: "bug" },
   ),
@@ -3489,12 +3496,14 @@ export const listPullActivity = defineExecutor<PullActivityInput, JobOutput>({
     if (label !== undefined && (typeof label !== "string" || label === "" || label.length > 100)) return false;
     const comments = field(v, "authorComments");
     if (comments !== undefined && typeof comments !== "boolean") return false;
-    if (label === undefined && comments !== true) return false;
+    const events = field(v, "events");
+    if (events !== undefined && typeof events !== "boolean") return false;
+    if (label === undefined && comments !== true && events !== true) return false;
     const numbers = field(v, "numbers");
     return Array.isArray(numbers) && numbers.length > 0 && numbers.length <= MAX_ACTIVITY_PULLS && numbers.every(isPositiveInt) && new Set(numbers).size === numbers.length;
   },
   async execute(input, ctx) {
-    const query = { owner: input.owner, repo: input.repo, numbers: [...input.numbers], ...(input.label !== undefined ? { label: input.label } : {}), ...(input.authorComments === true ? { authorComments: true } : {}) };
+    const query = { owner: input.owner, repo: input.repo, numbers: [...input.numbers], ...(input.label !== undefined ? { label: input.label } : {}), ...(input.authorComments === true ? { authorComments: true } : {}), ...(input.events === true ? { events: true } : {}) };
     return runRead(ctx, "list-pull-activity", query, async (client) => {
       const { items, rateLimit } = await readPullActivity(client, query);
       return { summary: `read the activity of ${items.length} pull request(s)`, github: { items, page: { pagesFetched: 1, complete: true }, rateLimit } };

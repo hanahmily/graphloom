@@ -40,6 +40,8 @@ export interface MaintainSection {
   when: MaintainWhen;
   holds: Holds;
   loop?: MaintainLoop;
+  /** Reminding a contributor who does not answer (§23, 0.29.0), contributor loop only: off unless `enabled`. */
+  reminder?: ReminderConfig;
   /**
    * Kind labels by kind (`feature`, `fix`): a closing issue's labels in these lists are the pull request's kind labels.
    * `titleTypes` maps a conventional-commit type of the title to `"feature"`, `"fix"` (then the first label of that routing
@@ -136,6 +138,30 @@ export interface ReReviewConfig {
   judge: { harness?: string; model?: string; effort?: string; timeoutMs?: number; maxPatchBytes: number };
 }
 
+/**
+ * Reminding an author who does not answer (docs/design-pr-maintain.md §23, 0.29.0), contributor loop only, off unless `enabled`.
+ * `dryRun` decides and records the comment it would post, and writes nothing. `remindDays`, `reportDays` and `readyToCloseDays`: the
+ * waiting period's ages in days (defaults 7, 14 and 30) at which the author gets the one reminder, and the loop says that the pull
+ * request is the maintainer's to decide, and that it is ready to close. `holdLabels`: labels that put a pull request on hold, beside
+ * `gl:needs-maintainer` and `merge.blockLabels`. `text`: the reminder, with `{author}`, `{what}` (review or comment) and `{link}`.
+ * `judge`: the read-only agent that says whether a maintainer's plain comment asks the author for something (harness default the
+ * issue-fix profile's `harnesses.reviewer`).
+ */
+export interface ReminderConfig {
+  enabled: boolean;
+  dryRun: boolean;
+  remindDays: number;
+  reportDays: number;
+  readyToCloseDays: number;
+  holdLabels: string[];
+  text: string;
+  judge: { harness?: string; model?: string; effort?: string; timeoutMs?: number };
+}
+
+/** The reminder's default text: public, for a contributor who knows nothing of GraphLoom; it names no deadline and no closing. */
+export const REMINDER_TEXT =
+  "Hi @{author}, thank you for your work on this pull request! [This {what}]({link}) is still waiting for an answer from you. Do you plan to continue with it, or would some help be useful? A short reply is enough.";
+
 export interface Profile {
   /** The issue-fix profile, as issue-fix reads it. */
   fix: FixProfile;
@@ -173,13 +199,14 @@ function section(config: Record<string, unknown>): MaintainSection {
   if (raw === undefined) return { when: "behind", holds: "stop" };
   need(isObject(raw), 'graphs["pr-maintain"] must be an object such as { "when": "behind", "loop": { "author": "<login>" } }');
   const s = raw as Record<string, unknown>;
-  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update", "ci", "classify", "merge", "route"]);
+  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update", "ci", "classify", "merge", "route", "reminder"]);
   need(s.when === undefined || s.when === "behind" || s.when === "conflicting", 'graphs["pr-maintain"].when must be "behind" (strict status checks) or "conflicting" (a merge queue)');
   need(s.holds === undefined || s.holds === "stop" || s.holds === "label", 'graphs["pr-maintain"].holds must be "stop" (the author loop: loop.author\'s pull requests, a stop for the operator) or "label" (the contributor loop: every other author\'s pull requests, held with one comment, no label)');
   const out: MaintainSection = { when: (s.when as MaintainWhen | undefined) ?? "behind", holds: (s.holds as Holds | undefined) ?? "stop" };
   describing(s, out);
   if (s.merge !== undefined) merging(s, out);
   if (s.route !== undefined) routing(s, out);
+  if (s.reminder !== undefined) out.reminder = reminding(s.reminder, out);
   need(out.ci?.triage?.enabled !== true || out.route?.enabled === true, `graphs["pr-maintain"].ci.triage needs graphs["pr-maintain"].route enabled: a rerun happens in place of Route's red-CI path, and an unrelated failure is judged where Route would label it`);
   reviewWithoutCi(out);
   if (s.loop === undefined) {
@@ -439,6 +466,49 @@ function reReviewing(raw: unknown, out: MaintainSection): ReReviewConfig {
     };
   }
   return { enabled: r.enabled === true, dryRun: r.dryRun === true, quietMinutes, maxCodeReviews, maxIntakeReviews, allowOpen, ...(r.onReply === true ? { onReply: true as const } : {}), ...(r.reviewer !== undefined ? { reviewer: r.reviewer as string } : {}), judge };
+}
+
+/** `reminder` (§23), checked. */
+function reminding(raw: unknown, out: MaintainSection): ReminderConfig {
+  const w = (f: string): string => where(`reminder${f === "" ? "" : `.${f}`}`);
+  need(isObject(raw), `${w("")} must be { "enabled": true, "dryRun": true } (and optionally remindDays, reportDays, readyToCloseDays, holdLabels, text, judge)`);
+  const r = raw as Record<string, unknown>;
+  onlyKeys(r, w(""), ["enabled", "dryRun", "remindDays", "reportDays", "readyToCloseDays", "holdLabels", "text", "judge"]);
+  need(r.enabled === undefined || typeof r.enabled === "boolean", `${w("enabled")} must be true or false (false, the default: no author is ever reminded)`);
+  need(r.dryRun === undefined || typeof r.dryRun === "boolean", `${w("dryRun")} must be true or false (true: decide and record the comment it would post, write nothing)`);
+  need(out.holds === "label", `${w("")} needs holds "label": only the contributor loop reminds an author`);
+  const days = (key: string, fallback: number, what: string): number => {
+    const v = r[key];
+    need(v === undefined || (Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= 365), `${w(key)} must be 1 to 365 whole days (default ${fallback}): ${what}`);
+    return (v as number | undefined) ?? fallback;
+  };
+  const remindDays = days("remindDays", 7, "the age of an unanswered review or question at which its author is reminded");
+  const reportDays = days("reportDays", 14, "the age at which the pull request is the maintainer's to decide");
+  const readyToCloseDays = days("readyToCloseDays", 30, "the age at which the pull request is ready to close");
+  need(remindDays < reportDays && reportDays < readyToCloseDays, `${w("")} needs remindDays (${remindDays}) below reportDays (${reportDays}) below readyToCloseDays (${readyToCloseDays})`);
+  const holds = r.holdLabels ?? [];
+  need(Array.isArray(holds) && holds.length <= 20 && holds.every(isLabel), `${w("holdLabels")} must list at most 20 label names`);
+  const text = r.text ?? REMINDER_TEXT;
+  need(typeof text === "string" && text.trim() !== "" && text.length <= 2_000 && !text.includes("<!--") && !text.includes("\0"), `${w("text")} must be 1 to 2000 characters without an HTML comment`);
+  need((text as string).includes("{link}"), `${w("text")} must hold {link}, the review or comment that waits for an answer`);
+  const unknown = [...(text as string).matchAll(/\{([A-Za-z]+)\}/g)].map((m) => m[1]!).find((k) => !["author", "what", "link"].includes(k));
+  need(unknown === undefined, `${w("text")} holds {${unknown}}; the placeholders are {author}, {what} ("review" or "comment") and {link}`);
+  let judge: ReminderConfig["judge"] = {};
+  if (r.judge !== undefined) {
+    need(isObject(r.judge), `${w("judge")} must be { "harness": "claude-code", "model": "haiku" }`);
+    const j = r.judge as Record<string, unknown>;
+    onlyKeys(j, w("judge"), ["harness", "model", "effort", "timeoutMs"]);
+    need(j.harness === undefined || (typeof j.harness === "string" && CLASSIFY_HARNESSES.includes(j.harness)), `${w("judge.harness")} must be one of ${CLASSIFY_HARNESSES.join(", ")} (default the issue-fix profile's harnesses.reviewer)`);
+    for (const key of ["model", "effort"] as const) need(j[key] === undefined || (typeof j[key] === "string" && /^[A-Za-z0-9._:\/-]{1,100}$/.test(j[key] as string)), `${w(`judge.${key}`)} must be a model or effort name`);
+    need(j.timeoutMs === undefined || (Number.isSafeInteger(j.timeoutMs) && (j.timeoutMs as number) >= 30_000 && (j.timeoutMs as number) <= 1_800_000), `${w("judge.timeoutMs")} must be 30000 to 1800000 milliseconds`);
+    judge = {
+      ...(j.harness !== undefined ? { harness: j.harness as string } : {}),
+      ...(j.model !== undefined ? { model: j.model as string } : {}),
+      ...(j.effort !== undefined ? { effort: j.effort as string } : {}),
+      ...(j.timeoutMs !== undefined ? { timeoutMs: j.timeoutMs as number } : {}),
+    };
+  }
+  return { enabled: r.enabled === true, dryRun: r.dryRun === true, remindDays, reportDays, readyToCloseDays, holdLabels: [...(holds as string[])], text: text as string, judge };
 }
 
 /**

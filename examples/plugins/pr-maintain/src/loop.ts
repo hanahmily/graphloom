@@ -25,7 +25,8 @@ import { checksFailed, entryText, fullText, queuedBy, queueEntryOf, queueItemOf,
 import { authorResponse, graphloomReviews, listedReplies, NECESSITY_ITEM, pullCommits, repliedText, reviewerOf, type AuthorReply } from "./rereview.js";
 import { awaitsApproval, countedSuites, passes, type Suite } from "./suites.js";
 import { leftover, type BaseWorkflow } from "./versions.js";
-import { REAPPROVAL_SUFFIX, REREVIEW_SUFFIX } from "./request.js";
+import { REAPPROVAL_SUFFIX, REMINDER_SUFFIX, REREVIEW_SUFFIX } from "./request.js";
+import { excludedByLabel, listedActivity, olderThan, plusDays, turnOf, uncovered } from "./waiting.js";
 
 const PER_PAGE = 100;
 /** Pages one read lists; more open pull requests than this are refused, never cut (the oldest would be dropped). */
@@ -76,6 +77,8 @@ interface PullState {
   /** Whether the base branch has a merge queue, and the pull request's entry in it (§19). */
   mergeQueueEnabled: boolean;
   queueEntry: QueueEntry | null;
+  /** When it was opened; null when the listing did not say. */
+  createdAt: string | null;
   /** When the pull request's author last commented, in the conversation or in a review (§16.6); null when the listing did not say. */
   authorCommentedAt: number | null;
 }
@@ -108,11 +111,17 @@ const LISTING_AGAIN_ID = "pulls-again";
 const QUEUE_HISTORY_ID = "queue-history";
 /** The comments of the pull requests' authors (§16.6), read with `route.reReview.onReply` beside the listing's re-read. */
 const REPLIES_ID = "rr-replies";
+/** Who did what on the pull requests that could wait for their author (§23), read with `reminder.enabled` beside the listing's re-read. */
+const REMINDERS_ID = "reminder-activity";
+/** Pull requests one such read takes (the executor's own limit); of more, each tick reads others. */
+const MAX_REMINDER_PULLS = 20;
 /** Pull requests one history read takes (the executor's own limit); of more, each tick reads others. */
 const MAX_QUEUE_HISTORY = 50;
 
 /** The exclusivity group of real merges: at most one starts per tick. */
 const MERGE_GROUP = "merge-live";
+/** The exclusivity group of reminders: at most one starts per tick, the longest waiting first. */
+const REMINDER_GROUP = "author-reminder";
 /** The exclusivity group of pull requests to add to the merge queue: at most one starts per tick. */
 const QUEUE_GROUP = "merge-queue";
 const clean = (text: string): string => text.replace(/[\r\n\0]+/g, " ").slice(0, 300);
@@ -139,21 +148,24 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
   const contributors = profile.maintain.holds === "label";
   const reviewing = contributors && (profile.maintain.route?.reReview?.enabled === true || profile.maintain.route?.advance?.enabled === true);
   const queueing = contributors && queueMode(profile.maintain);
-  if (!reviewing && !queueing) return select(profile, listed.items);
+  const reminding = contributors && profile.maintain.reminder?.enabled === true;
+  if (!reviewing && !queueing && !reminding) return select(profile, listed.items);
   // Re-review (docs/design-pr-maintain.md §16): a round sees only the previous round's results, so the round that reads the
   // reviews and commits of the plausible pull requests reads the listing again beside them, and the next round decides. The merge
   // queue's history (§19.4) is read in that same round.
   const again = input.results.some((r) => r.id === LISTING_AGAIN_ID);
   const reads = reReviewReads(input.results) ?? (again ? new Map() : undefined);
+  const mayWait = reminding ? remindable(profile, listed.items, input.now) : [];
   const first = selectContributors(profile, listed.items, reviewing ? { now: input.now, reads, replies: authorComments(input.results) } : undefined, queueing ? queueHistory(input.results) : undefined);
-  if (reads === undefined && (first.plausible.length > 0 || first.queue.length > 0)) {
+  if (reads === undefined && (first.plausible.length > 0 || first.queue.length > 0 || mayWait.length > 0)) {
     const withReplies = onReply && first.plausible.length > 0;
-    const chosen = rotate(first.plausible, input.now, Math.min(MAX_REREVIEW_PULLS, Math.floor((MAX_READS - 1 - (first.queue.length > 0 ? 1 : 0) - (withReplies ? 1 : 0)) / 2)));
+    const chosen = rotate(first.plausible, input.now, Math.min(MAX_REREVIEW_PULLS, Math.floor((MAX_READS - 1 - (first.queue.length > 0 ? 1 : 0) - (withReplies ? 1 : 0) - (mayWait.length > 0 ? 1 : 0)) / 2)));
     return {
       reads: [
         { id: LISTING_AGAIN_ID, executor: LIST_PULL_STATES, input: { owner: profile.owner, repo: profile.repo, perPage: PER_PAGE, maxPages: MAX_PAGES, ...(loop.base !== undefined ? { base: loop.base } : {}), ...waitingToo } },
         ...(first.queue.length > 0 ? [{ id: QUEUE_HISTORY_ID, executor: LIST_QUEUE_HISTORY.id, input: { owner: profile.owner, repo: profile.repo, numbers: rotate(first.queue, input.now, MAX_QUEUE_HISTORY), maxPages: QUEUE_HISTORY_PAGES } }] : []),
         ...(withReplies ? [{ id: REPLIES_ID, executor: LIST_PULL_ACTIVITY.id, input: { owner: profile.owner, repo: profile.repo, numbers: chosen, authorComments: true } }] : []),
+        ...(mayWait.length > 0 ? [{ id: REMINDERS_ID, executor: LIST_PULL_ACTIVITY.id, input: { owner: profile.owner, repo: profile.repo, numbers: rotate(mayWait.map((p) => p.number), input.now, MAX_REMINDER_PULLS), events: true } }] : []),
         ...chosen.flatMap((n) => [
           { id: `rr-reviews-${n}`, executor: LIST_PULL_REVIEWS.id, input: { owner: profile.owner, repo: profile.repo, number: n, perPage: 100, maxPages: 3 } },
           { id: `rr-commits-${n}`, executor: LIST_PULL_COMMITS.id, input: { owner: profile.owner, repo: profile.repo, number: n, perPage: 100, maxPages: 3 } },
@@ -161,7 +173,70 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
       ],
     };
   }
-  return first.reply;
+  return reminding ? withReminders(profile, first.reply, mayWait, input.results.find((r) => r.id === REMINDERS_ID), input.now) : first.reply;
+}
+
+/**
+ * The pull requests that could wait for their author (§23), from the listing alone: a contributor's, old enough, no draft, not in the
+ * merge queue, on no hold and with no review pending, in the loop's own label selection.
+ */
+function remindable(profile: Profile, items: PullState[], now: string): PullState[] {
+  const m = profile.maintain;
+  const any = (m.loop?.labels?.any ?? []).map((l) => l.toLowerCase());
+  const none = (m.loop?.labels?.none ?? []).map((l) => l.toLowerCase());
+  return items.filter((p, i) => {
+    const labels = p.labels.map((l) => l.toLowerCase());
+    return items.findIndex((x) => x.number === p.number) === i && !p.draft && p.queueEntry === null && p.author !== null && p.author.toLowerCase() !== m.loop!.author.toLowerCase() &&
+      (any.length === 0 || labels.some((l) => any.includes(l))) && !labels.some((l) => none.includes(l)) && excludedByLabel(p.labels, m) === undefined &&
+      p.createdAt !== null && olderThan({ at: p.createdAt }, m.reminder!.remindDays, now);
+  });
+}
+
+/**
+ * The reply with what waits for its author (§23): a subject for each pull request whose reminder is due, the longest waiting first and one
+ * per tick, and for the others a reason not to start one: when the reminder is due, or that the wait is the maintainer's to decide. The
+ * subject names the newest message not answered and the one that is due, so each pair is looked at once, and no head: our merge of the base
+ * leaves the wait as it is. Whether a message asks for anything is the run's to say, which reads its words.
+ */
+function withReminders(profile: Profile, reply: LoopCandidatesReply, pulls: PullState[], result: LoopReadResult | undefined, now: string): LoopCandidatesReply {
+  if (pulls.length === 0 || !("candidates" in reply)) return reply;
+  const m = profile.maintain;
+  const config = m.reminder!;
+  const repo = `github:${profile.owner}/${profile.repo}`;
+  const candidates = [...(reply.candidates ?? [])];
+  const skipped = [...(reply.skipped ?? [])];
+  const skip = (key: string, reason: string): void => { if (skipped.length < MAX_CANDIDATES) skipped.push({ key, reason: reason.slice(0, REASON_CHARS) }); };
+  const read = readItems(result);
+  if ("problem" in read) {
+    skip(`${repo}@author-reminders`, `author reminders: what happened on the pull requests could not be read (${clean(read.problem)}); looked at again next tick`);
+    return { ...reply, candidates, skipped };
+  }
+  const due: Array<{ at: string; number: number; candidate: LoopCandidate }> = [];
+  for (const raw of read.items) {
+    const p = pulls.find((x) => x.number === (raw as { number?: unknown } | null)?.number);
+    const activity = listedActivity(raw);
+    if (p === undefined || activity === undefined) continue;
+    const turn = turnOf(activity, { author: p.author!, maintainer: m.loop!.author, reviewer: reviewerOf(m) ?? m.loop!.author, head: p.headSha, conflicts: p.mergeable === "conflicting" || p.mergeState === "dirty", ciRed: p.ciState === "failure" || p.ciState === "error" });
+    const subject = `${repo}#${p.number}@waiting`;
+    if (turn.kind === "ours") { skip(subject, `no reminder: ${turn.reason}`); continue; }
+    if (turn.kind === "none") continue;
+    const open = uncovered(turn.asks, turn.reminders);
+    const old = open.find((x) => olderThan(x, config.remindDays, now));
+    if (old !== undefined) {
+      due.push({ at: old.at, number: p.number, candidate: { key: `${subject}-${open[0]!.id}-${old.id}-remind${config.dryRun ? "" : "-live"}`, taskArgs: [`${profile.owner}/${profile.repo}#${p.number} ${REMINDER_SUFFIX}`], exclusive: REMINDER_GROUP } });
+      continue;
+    }
+    if (open.length > 0) { skip(`${subject}-${open[0]!.id}`, `${open[0]!.label} of ${open[0]!.at} has no answer yet; a reminder is due from ${plusDays(open[0]!.at, config.remindDays)}`); continue; }
+    // Reminded in this waiting period. The steps after it come no sooner than they would after a reminder on time.
+    const last = turn.reminders.at(-1)!;
+    const start = turn.asks.find((x) => x.id === last.of) ?? turn.asks[0]!;
+    const settled = olderThan(last, config.reportDays - config.remindDays, now);
+    const wait = `its author has not answered ${start.label} of ${start.at}, and was reminded on ${last.at}`;
+    skip(`${subject}-${start.id}`, settled && olderThan(start, config.readyToCloseDays, now) ? `ready to close, the maintainer's to decide: ${wait}` : settled && olderThan(start, config.reportDays, now) ? `the maintainer's to decide, finish the change or announce that it will be closed: ${wait}` : wait);
+  }
+  due.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.number - b.number);
+  for (const d of due) if (candidates.length < MAX_CANDIDATES) candidates.push(d.candidate);
+  return { ...reply, candidates, ...(skipped.length > 0 ? { skipped } : {}) };
 }
 
 /** Reads one round makes at most (docs/design-loop.md §14.1). */
@@ -282,7 +357,7 @@ function suiteStampOf(suites: unknown): string | null {
 function listing(results: LoopReadResult[]): { items: PullState[]; complete: boolean } {
   // The listing of the newest round: the re-read of round 1 when there is one, else round 0's.
   const result = results.find((r) => r.id === LISTING_AGAIN_ID) ?? results.find((r) => r.id === LISTING_ID);
-  const others = results.filter((r) => r.id !== LISTING_ID && r.id !== LISTING_AGAIN_ID && r.id !== QUEUE_HISTORY_ID && r.id !== REPLIES_ID && !/^rr-(reviews|commits)-\d+$/.test(r.id));
+  const others = results.filter((r) => r.id !== LISTING_ID && r.id !== LISTING_AGAIN_ID && r.id !== QUEUE_HISTORY_ID && r.id !== REPLIES_ID && r.id !== REMINDERS_ID && !/^rr-(reviews|commits)-\d+$/.test(r.id));
   if (result === undefined || others.length > 0) throw new Error(`expected the one pull request listing, got ${results.length} result(s)`);
   if (!result.ok) throw new Error(`listing pull requests failed: ${(result.error ?? "no reason given").slice(0, 300)}`);
   const payload = result.output as { github?: unknown } | undefined;
@@ -320,6 +395,7 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       suiteStamp: suiteStampOf(raw.checkSuites),
       mergeQueueEnabled: raw.mergeQueueEnabled === true,
       queueEntry: queueEntryOf(raw.queueEntry),
+      createdAt: typeof raw.createdAt === "string" && !Number.isNaN(Date.parse(raw.createdAt)) ? raw.createdAt : null,
       authorCommentedAt: typeof raw.authorCommentedAt === "string" && !Number.isNaN(Date.parse(raw.authorCommentedAt)) ? Date.parse(raw.authorCommentedAt) : null,
       leftovers,
       baseGithub: base?.github ?? null,

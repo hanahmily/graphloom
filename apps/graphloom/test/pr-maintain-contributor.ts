@@ -100,6 +100,8 @@ export interface Case {
   /** A re-approval check's request (`… (re-approval check)`, §14.6), whether the runner is granted the approve token, and a hook that seeds the fake GitHub. */
   reApprovalCheck?: boolean;
   approveToken?: boolean;
+  /** An author reminder check's request (`… (author reminder check)`, §23), which names no head. */
+  reminderCheck?: boolean;
   setup?: (github: FakeGitHub) => void;
   commits?: FakeCommit[];
   reviewComments?: FakeReviewComment[];
@@ -116,7 +118,7 @@ export interface Case {
 export async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub; runner: Runner; agentJobs: JobSpec[] }> {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
-    request: `Keep acme/widget#7 at ${HEAD}${c.reReviewCheck === true ? " (re-review check)" : c.reApprovalCheck === true ? " (re-approval check)" : ""} current.`,
+    request: c.reminderCheck === true ? "Keep acme/widget#7 (author reminder check) current." : `Keep acme/widget#7 at ${HEAD}${c.reReviewCheck === true ? " (re-review check)" : c.reApprovalCheck === true ? " (re-approval check)" : ""} current.`,
     config: { name: "profile.json", value: profile(c.ci, c.classify, c.merge, c.route, c.maintain) },
     files: { "go.mod": "module example.com/widget\n" },
     budgets: { jobs: c.jobs ?? 32, agentInvocations: 4 },

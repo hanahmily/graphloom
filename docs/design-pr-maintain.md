@@ -5,7 +5,7 @@ pr-maintain 0.2.0, which also prepares other authors' pull requests, is designed
 in §13; its first slice (§13.8, row 0.2.0) is built in 0.2.0, the changelog slice
 (§13.5) in 0.3.0, and the later slices are designed. §20 (local verification of
 small pull requests in place of green checks, decided 2026-12-30) is designed and not built.
-§21 (CI only after the approval) is built in 0.26.0.
+§21 (CI only after the approval) is built in 0.26.0, §23 (reminding an author who does not answer) in 0.29.0.
 
 ## 1. Problem and scope
 
@@ -99,7 +99,8 @@ The request is `Keep <owner>/<repo>#<N> current.` or, with the head commit the
 task was written for, `Keep <owner>/<repo>#<N> at <40-hex> current.` The URL of the
 pull request may stand in for `owner/repo#N`. With a head commit, a pull request
 that has since moved is not this task's work: the run ends `superseded` without
-touching anything.
+touching anything. The loop also writes the suffixes of its checks: `(re-review check)` (§16) and `(re-approval check)` (§14.6) after the
+head, `(author reminder check)` (§23) after the pull request.
 
 `graphloom task new pr-maintain <owner/repo> <N> --profile <profile>` (also
 `<owner/repo#N>`, or the URL) runs the plugin's `prepareTask` plan:
@@ -356,7 +357,7 @@ sees any token.
 
 Every success is `complete` with an outcome label and `nothingToDeliver: true`:
 `pushed`, `superseded`, `up-to-date`, `mergeable` or `closed`; in the contributor loop
-(§13) also `not-listed`, `documents-only`, `updated`, `approved`, `nothing-to-approve` and `held`, Route's `routed`, `route-waiting`, `route-dry-run` and `route-moved` (§15), Re-review's `re-review-requested`, `re-review-dry-run` and `re-review-waiting` (§16), Advance's `advanced` and `advance-dry-run` and the round cap's `round-cap` (§17) (and `pushed` after a changelog merge, §13.5; `update.scope: "all"`, §13.4, ends `updated`, `pushed` or `nothing-to-approve` with "CI not approved: no maintainer approval" when the maintainer's approval is not in force). The hub shows
+(§13) also `not-listed`, `documents-only`, `updated`, `approved`, `nothing-to-approve` and `held`, Route's `routed`, `route-waiting`, `route-dry-run` and `route-moved` (§15), Remind's `reminded`, `not-reminded` and `reminder-dry-run` (§23), Re-review's `re-review-requested`, `re-review-dry-run` and `re-review-waiting` (§16), Advance's `advanced` and `advance-dry-run` and the round cap's `round-cap` (§17) (and `pushed` after a changelog merge, §13.5; `update.scope: "all"`, §13.4, ends `updated`, `pushed` or `nothing-to-approve` with "CI not approved: no maintainer approval" when the maintainer's approval is not in force). The hub shows
 `succeeded (<label>)` with the result as an info event, "nothing to deliver",
 without a `git log` of the run's branch. The stops are `rebase needs the
 maintainer` (with the question `integration-conflict`), `checks fail on the rebased
@@ -1097,6 +1098,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
+| 0.29.0 (built) | Reminding an author who does not answer (§23): `reminder` (default off, needs `holds: "label"`), the `remind` node, present only when it is on, the loop's `(author reminder check)` subject, outcomes `reminded`, `not-reminded` and `reminder-dry-run`. The steps at 14 and 30 days are reasons in the loop's decisions. executor-github 0.24.0: `events` of `list-pull-activity`, `committer` of `list-pull-commits` |
 | 0.28.1 (built) | Fix: a pull request GitHub calls `UNSTABLE` only for a leftover waiting run is merge-ready (§22.3). 0.27.0 ignored the run's suite, but the loop, Describe and Merge still asked GitHub for `CLEAN` |
 | 0.28.0 (built) | Re-review when the author answers without a commit (§16.6): `route.reReview.onReply` (default off). Their replies since GraphLoom's latest review, in an open item's thread or in the conversation, count as a response; every other gate stays. executor-github 0.23.0: `list-pull-activity`, `authorActivity` of `list-pull-states`. Carries the review kit change of pr-review 1.10.0 and pr-intake-review 0.21.0 |
 | 0.27.0 (built) | The workflow version a waiting run uses (§22). Every version it may use is checked, by the merge commit it names or by when each landed on the base, in place of holding on any change to `.github/`; that also closes a gap with merge queues. `ci.freshRun` with `merge.reapproveBaseMerge` (both default off): a run held only for an older version gets a fresh one through a merge of the base. A leftover waiting run, whose workflow the base no longer runs for pull requests, blocks nothing. The subject of Approve work names the base's `.github/` version and the policy, so a hold is looked at again when they change. executor-github 0.22.0: `get-commit`, `list-branch-versions` and a few fields (§22.5). No new node, edge or outcome |
@@ -2951,3 +2953,99 @@ time), `referencedCommits` and `checkSuiteId` on `list-workflow-runs`, `mergeCom
 `test/versions.test.ts` (versions, fresh run, leftovers in Approve) and `test/leftover.test.ts` (the trigger, the loop's subjects, Describe and Merge, the unstable head) in the plugin;
 `executors/github/src/versions.test.ts` for the reads; through the controller, `pr-maintain-contributor.versions.test.ts`: a change that landed after the run with an older commit
 date, a fresh run with its approval restored, the grant missing, a diff that would change, a push on top of the merge, and a leftover run beside a green head; `pr-maintain-contributor.queue.test.ts`: an unstable head with a leftover run, from the listing to the queue, and those refused.
+
+## 23. Reminding an author who does not answer (decided 2027-01-01, built in 0.29.0)
+
+A contributor sometimes does not come back after a review. With `reminder` on, the contributor loop posts one friendly comment after 7 days. After 14 days the pull request is the
+maintainer's to decide (finish the change on the same pull request, or announce that it will be closed), and after 30 days it is ready to close. GraphLoom never closes a pull request for this and
+never announces that one will be closed. In 0.29.0 the 14 and 30 day steps are reasons in `graphloom loop decisions` only; showing them in the hub inbox comes with a following change.
+
+```json
+"reminder": {
+  "enabled": true, "dryRun": true,
+  "remindDays": 7, "reportDays": 14, "readyToCloseDays": 30,
+  "holdLabels": ["on-hold"],
+  "judge": { "harness": "claude-code", "model": "haiku" },
+  "text": "Hi @{author}, ... [This {what}]({link}) ..."
+}
+```
+
+It is off by default and needs `holds: "label"`. Everything but `enabled` is optional; the ages are whole days, each larger than the one before; the judge's harness is the issue-fix profile's
+`harnesses.reviewer` when not given (a small model is enough). Off, the loop's reads, its subjects and the graph's definition are what they were. The comment is posted with `github.writeTokenEnv`.
+
+### 23.1 The waiting period
+
+**The period starts at the latest review or maintainer's question that the author has not answered.** Any commit, comment, review or thread reply of the author since is an answer. This is read from what
+happened on the pull request (`waiting.ts`, shared by the loop and the run), never from `gl:awaiting-author`: most waiting pull requests carry no stage label, and one that carries it may have been answered.
+
+| On the pull request | Asks the author for something |
+|---|---|
+| GraphLoom's latest review, "Changes requested: n open" | yes; an earlier one no longer counts |
+| A clean GraphLoom review, or the maintainer's approval or dismissed decision | no, and it ends what was asked before it |
+| The maintainer's request for changes | yes |
+| The maintainer's comment, comment review or thread comment without a GraphLoom marker | the judge says (§23.3); the comments of one review count as one |
+| GraphLoom's comment that the branch conflicts (holds `conflict`, `update-conflict`, `maintainer-edits`) | yes, while it still conflicts |
+| Route's comment that CI is red | yes, while that head's CI is red |
+| The merge queue's return to the author (§19.5) | yes, at that head |
+| Any other marked comment: holds that wait for the maintainer (`approval-diff`, a missing grant, `changelog`), a CI rerun, a re-approval, the round cap, the reminder itself | no |
+| Other reviewers, and bots | no: the rule is about GraphLoom's reviews and the maintainer |
+
+The same hold said again for a head that our merge made does not start the period again.
+
+A **commit** is the author's when they committed it, or when they wrote it and GitHub committed it (its web editor). One of an account GitHub does not know may be theirs and counts as theirs. Our merge of the base names us; our rebase keeps the author's old date. Neither is an
+answer, and the author's own merge of the base is one. A commit that comes after the reviewed one in the branch's history is an answer whatever its date. For a plain comment there is no reviewed commit: a
+commit made before the comment and pushed after it is not seen as an answer.
+
+### 23.2 What is left out
+
+- the maintainer's own pull requests, always, and those of a deleted account;
+- drafts: whoever keeps a pull request a draft does not ask for it to go on;
+- on hold: `gl:needs-maintainer`, `merge.blockLabels` and `reminder.holdLabels`. An author who asks for a hold in a comment has answered. No date is read out of a comment;
+- where the next step is ours: a review that is pending (`gl:intake-review`, `gl:code-review`, `update.skipWhileLabels`), a place in the merge queue (as the loop lists it), a clean review or an approval with nothing asked since;
+- while the intake review's question N1 (is the change needed?) is open in GraphLoom's latest review, whatever else is open and whatever the author replied: the maintainer decides first.
+
+Workflow runs that wait for approval leave nothing out: they are our turn only when no review or question is unanswered.
+
+### 23.3 The Remind node
+
+A reminder check is a run of its own: `Keep <owner>/<repo>#<N> (author reminder check) current.`, Inspect, then **Remind**, a terminal node that exists only with `reminder.enabled`. It is not part of an existing
+node because every other path goes through Describe, which sets labels: a reminder check must do nothing else, and its dry run must write nothing. The request names no head, so a merge of the base does
+not end it `superseded`.
+
+1. Read the pull request, its reviews, comments, threads and commits, and decide whose turn it is. Nothing old enough, or already reminded: done.
+2. Where the newest unanswered messages are the maintainer's plain words, one read-only agent says for each whether it asks the author for something: yes, no or unsure. The newest yes starts the period; after
+   a no the message before it counts; **unsure means no reminder**, and the run's result says so; an answer that cannot be used counts as unsure.
+3. Read everything again after the judge, after a comment that failed, and when a resume left the reads more than five minutes apart. If the author has answered, or the maintainer wrote something new or edited what was judged, nothing is posted.
+4. Post one comment that links the review or comment the period started at, and ends with `<!-- graphloom-author-reminder: <id> -->`.
+
+Outcomes: `reminded`, `not-reminded` (with the reason) and `reminder-dry-run` (with the comment it would post). A read that fails three times, a judge that fails twice, or a comment GitHub refuses, stops the run for the operator; a resume goes on from there.
+
+**Once per period.** The marker names what waits for an answer, and it is looked for on GitHub, in anyone's comment. A reminder that names the newest ask, or was posted after it, has used up the period,
+so a second run, a resume or a new installation posts nothing. The comment is GraphLoom's, so it neither answers nor asks. A question the maintainer asks later starts a new period with its own reminder.
+
+The default text, for a review:
+
+> Hi @contributor, thank you for your work on this pull request! [This review](https://github.com/acme/widget/pull/7) is still waiting for an answer from you. Do you plan to continue with it, or would some help be useful? A short reply is enough.
+
+`{what}` is `review` or `comment`. A profile's text must hold `{link}` and may not hold an HTML comment.
+
+### 23.4 The loop
+
+Beside the listing's re-read, one `list-pull-activity` read with `events: true` covers the pull requests that could wait for their author (§23.2, and opened at least `remindDays` ago), 20 a tick; of more, each
+tick reads others. The round stays within its eight reads: when the queue's history and the replies of §16.6 are read too, one tick reads two pull requests for a re-review in place of three.
+
+- **A reminder is due:** `github:<owner>/<repo>#<N>@waiting-<newest>-<due>-remind-live` (without `-live` in a dry run), where both parts name a message, such as `r123` or `c456`. So each pair is looked at once, and the
+  judge is not asked every tick. One subject starts per tick (an exclusivity group), the longest waiting first.
+- **Otherwise a reason:** when the reminder is due, that the author was reminded, that the pull request is the maintainer's to decide (`reportDays`), or ready to close (`readyToCloseDays`). Both later steps come no sooner than
+  `reportDays` minus `remindDays` after the reminder.
+
+**First run.** A pull request that is already past 14 or 30 days and was never reminded gets the reminder first. Its later step follows 7 days after that at the earliest, so nothing is posted and reported in one tick.
+
+Limits: when nobody can tell whether a message asks for something, the pull request is looked at again only after the next message. The loop sees only the newest events of a pull request; what a run decides rests on
+reads of its own, and a list it cannot read whole means no reminder. A bot's pull request is reminded like anyone's; `loop.labels.none` leaves it out.
+
+### 23.5 Verification
+
+`test/reminder.test.ts` drives the hook and the node over one model of a pull request: every age and its boundary, each kind of answer and each that is none, each exclusion, N1, the holds, the judge, one reminder per
+period over a second run and a resume, an answer that comes while the run works, old pull requests, dry run and off. `executors/github/src/activity.test.ts` covers the read and its size; `pr-maintain-contributor.reminder.test.ts`
+goes from the real tick to the comment through the controller.
