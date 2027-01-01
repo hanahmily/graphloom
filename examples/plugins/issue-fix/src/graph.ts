@@ -97,6 +97,7 @@ import {
   issueComments,
   issueSnapshot,
   latestCheckoutRun,
+  ranArgv,
   latestFile,
   latestRevertFailure,
   revertFailureOf,
@@ -161,7 +162,7 @@ import {
   type IssueTable,
   type Rejection,
 } from "./issues.js";
-import { CODE_REVIEW_CONTRACT, CODE_REVIEW_SCHEMA, clip, codeReviewInstruction, describeComment, describeCoverage, isBlocking, reviewBackground, type PassAspect } from "./ocr.js";
+import { CODE_REVIEW_CONTRACT, CODE_REVIEW_SCHEMA, clip, codeReviewInstruction, describeComment, describeCoverage, isBlocking, type PassAspect } from "./ocr.js";
 import { ASPECTS, type Aspect, type RuleGroup } from "./kit/aspects.js";
 import { fitJob } from "./kit/bounds.js";
 import { REVIEW_DIR } from "./kit/constants.js";
@@ -231,6 +232,7 @@ import {
   deliveredCommit,
   deliveryCheckCommands,
   deliveryOptions,
+  inconclusive,
   MAX_ACCEPTANCE_ATTEMPTS,
   parseAcceptance,
   releaseNoteResult,
@@ -241,6 +243,8 @@ import type { ReleaseNote } from "./release-note.js";
 import { finalSections } from "./final.js";
 import { freshNote, freshSessionPolicy, implementerSessionChoice, type FreshSessionPolicy, type SessionChain, type SessionChoice } from "./fresh-session.js";
 import { handoffLines, type Handoff } from "./handoff.js";
+import { CHANGE_DIFF, changeDiffCommand, writtenDiff, type ChangeDiff } from "./change-diff.js";
+import { reviewBackground } from "./run-context.js";
 import { arbitration, judgeArbiterRun, type Arbitration } from "./arbitration.js";
 import { VERIFICATION_CONTRACT } from "./review-common.js";
 import {
@@ -274,7 +278,7 @@ import {
   type FindingTest,
 } from "./test-first.js";
 import { describeReuse, inputsComputed, inputsJob } from "./final-reuse.js";
-import { answeredAsImplementer, cleanRun, codeReview, finalRun, hasContractBoundWork, implementerRecord, latestImplementerRecord, plannerRecord, reportText, resolvedFinalRun, validatorById, verifiedChecks } from "./validators.js";
+import { answeredAsImplementer, cleanRun, codeReview, finalRun, hasContractBoundWork, implementerRecord, latestImplementerRecord, observedChecks, plannerRecord, reportText, resolvedFinalRun, validatorById, verifiedChecks } from "./validators.js";
 import { roleInput } from "./roles.js";
 import { MAX_FAILED_REVERT_READS, REVERT_PATCH_FILE, revertPatchReadJob, revertPatchState, type RevertPatchState } from "./revert-patch.js";
 import { loopCandidates } from "./loop.js";
@@ -300,7 +304,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.45.0";
+export const GRAPH_VERSION = "0.46.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -1221,12 +1225,16 @@ function testFirstStep(ctx: Context, view: RunView, state: FixPrivateState, rest
       JSON.stringify(state),
     );
   }
+  if (restore !== undefined) return restore;
+  const written = changeDiff(view, FIX_STAGE, state);
+  if ("decision" in written) return written.decision;
   const changed = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", digest)?.checkout?.paths ?? [];
   const session = implementerSessionChoice(view, sessionPolicy(profile));
   const record = session.fresh !== undefined ? latestImplementerRecord(view.evidence) : undefined;
   const assignment = reproductionInstruction(profile, {
     findings: here.map((f) => ({ id: issueIdOf(f.id), text: describeFinding(f, digest) })),
     changed,
+    diff: written.diff,
     ...(runs.length > 0 ? { problems: reproductionProblems(runs.at(-1)!, here) } : {}),
     // A fresh session is handed the run's state whole, with what binds it (the context documents, the operator's answers
     // and the design rulings, which the continued session had from the implementer's passes); the assignment is fitted
@@ -1234,7 +1242,7 @@ function testFirstStep(ctx: Context, view: RunView, state: FixPrivateState, rest
     ...(session.fresh !== undefined
       ? {
           handoff: [
-            ...handoffLines(handoffFor(ctx, view, session.fresh)).lines,
+            ...handoffLines({ ...handoffFor(ctx, view, session.fresh), diff: written.diff.path }).lines,
             ...bindingSections({ context: contextDocuments(view.evidence, profile), answers: operatorAnswers(view.evidence), rulings: heldRulings(ledgerOf(view, profile)) }),
             "",
           ],
@@ -1242,7 +1250,7 @@ function testFirstStep(ctx: Context, view: RunView, state: FixPrivateState, rest
       : {}),
     ...(record !== undefined ? { record: JSON.stringify(record, null, 2) } : {}),
   });
-  return restore ?? dispatchAgent(view, { job: reproductionJob(ctx, assignment, session), spills: [], ...freshOf(session) }, `ask the implementer for tests of ${ids(here)} that fail on the reviewed change, before it fixes them (read-only)`, state);
+  return dispatchAgent(view, { job: reproductionJob(ctx, assignment, session), spills: [], ...freshOf(session) }, `ask the implementer for tests of ${ids(here)} that fail on the reviewed change, before it fixes them (read-only)`, state);
 }
 
 /** Why the last reproduction left findings without an answer. */
@@ -1370,7 +1378,14 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
   if (record === undefined) {
     return supervise({ reason: "no work run recorded a valid decision record to review against; one is needed before code review" }, "ask for the implementer's decision record", JSON.stringify(state));
   }
-  const background = reviewBackground(profile, issueSnapshot(view.evidence, issue)!.issue, record);
+  const background = reviewBackground({
+    ref: issueRef(profile, issue),
+    title: issueSnapshot(view.evidence, issue)!.issue.title,
+    snapshot: pinnedIssueText(view, profile, issue),
+    answers: standingAnswers(view),
+    checks: observedChecks(view.evidence, profile, digest, record.test),
+    record,
+  });
   const green = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", digest);
   const reviewer = harnessName(profile.roles.reviewer);
 
@@ -1414,7 +1429,7 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
     const assignment = codeReviewInstruction(profile, {
       ocr,
       base,
-      background,
+      background: background.lines.join("\n"),
       context: contextDocuments(view.evidence, profile),
       known: knownFindings(ledger, aspect),
       sweep,
@@ -1434,7 +1449,7 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
       : sweep
       ? `review the change again${of} for issues the ${passes.filter((p) => p.aspect === aspect).length} earlier pass(es) missed (read-only)`
       : `review the change${of} with ${reviewer} in open-code-review's delegation mode (read-only)${given.length > 0 ? `, with ${given.length} lead(s) to judge` : ""}`;
-    return dispatchAgent(view, codeReviewJob(profile, assignment), summary, state);
+    return dispatchAgent(view, { job: codeReviewJob(profile, assignment), spills: background.spills }, summary, state);
   };
   // Review was reentered (the supervisor left Arbitrate to it, or retries an aspect): the pass the order gives next runs again on
   // this change, and gets the ruling: one pass of every aspect once each aspect's sweep is done, else that aspect's, which is
@@ -1446,22 +1461,24 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
     if (paths.length > 0) return withPrivate(observe({ paths }, "observe the lines a refutation quotes on the current change"), state);
     const pending = toVerify(ledger, digest);
     if (pending.length === 0) return undefined;
+    const written = changeDiff(view, REVIEW_STAGE, state);
+    if ("decision" in written) return written.decision;
     // Split by finding order alone, never by timing or the runner's capacity: the same pending findings always give the same jobs.
     const groups = splitInOrder(pending, verificationConcurrency(view.config));
     const decisions = groups.map((group) => {
       const assignment = verificationInstruction(profile, {
         findings: group,
-        background,
+        background: background.lines.join("\n"),
+        diff: written.diff,
         changed: green?.checkout?.paths ?? [],
         context: contextDocuments(view.evidence, profile),
         rulings: holdingRulings(ledger),
-        // The criteria a finding may cite (A1, A2, …) and the pinned issue they come from, as the arbiter gets them.
+        // The criteria a finding may cite (A1, A2, …); the pinned issue they come from is in the background.
         acceptance: acceptanceItems(plannerRecord(view.evidence)),
-        issueText: pinnedIssueText(view, profile, issue),
       });
       return dispatchAgent(
         view,
-        verificationJob(profile, assignment, group.map((f) => f.id)),
+        { job: verificationJob(profile, assignment, group.map((f) => f.id)), spills: background.spills },
         `verify ${group.map((f) => f.id).join(", ")} with a fresh read-only ${harnessName(profile.roles.verifier)} session`,
         state,
       );
@@ -1469,7 +1486,7 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
     // One job is today's single dispatch. A job that cannot be sent (its input does not fit, a spill to write) is answered first, whole.
     const first = decisions[0]!;
     if (decisions.length === 1) return first;
-    const blocked = decisions.find((d) => d.action.type !== "dispatch");
+    const blocked = decisions.find((d) => d.action.type !== "dispatch" || d.action.job.kind !== "agent");
     if (blocked !== undefined) return blocked;
     const jobs = decisions.map((d) => (d.action as { type: "dispatch"; job: JobSpec }).job);
     const verified = groups.map((g) => g.map((f) => f.id).join(", ")).join("; ");
@@ -2341,8 +2358,10 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
     const runs = agentRuns(view.evidence, INTEGRATE_STAGE, "diagnostic").filter((r) => r.producer.tag === tag);
     const last = runs.at(-1);
     const judged = last !== undefined && last.status === "completed" ? parseAcceptance(last.output) : undefined;
-    if (judged !== undefined && "items" in judged) {
-      const missing = unmet(judged.items);
+    const missing = judged !== undefined && "items" in judged ? unmet(judged.items) : [];
+    // An item whose evidence could not be read leaves the read unusable; what it did find missing goes back first.
+    const unread = judged !== undefined && "items" in judged ? inconclusive(judged.items) : [];
+    if (judged !== undefined && "items" in judged && (missing.length > 0 || unread.length === 0)) {
       // The change is whole and only the body's words fall short: the implementer rewrites its record, with no code change.
       // It is no reentry and no correction (neither cap, nor the corrections budget, is spent): a body-only miss is never
       // the reason a run escalates; its own bound is MAX_BODY_CORRECTIONS.
@@ -2369,7 +2388,7 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
       const outside = judged.items.filter((i) => i.verdict === "out-of-scope").length;
       summary = `acceptance: ${judged.items.length - outside} met${outside > 0 ? `, ${outside} out of scope by the issue's own words` : ""}`;
     } else if (runs.length >= MAX_ACCEPTANCE_ATTEMPTS) {
-      const why = last === undefined ? "none" : judged !== undefined ? judged.problem : `the reader did not finish (${last.status})`;
+      const why = last === undefined ? "none" : judged !== undefined ? ("problem" in judged ? judged.problem : `inconclusive, the evidence could not be read: ${unread.slice(0, 3).map((i) => `${clip(i.requirement, 120)} (${clip(i.evidence, 200)})`).join("; ")}`) : `the reader did not finish (${last.status})`;
       return supervise({ reason: `the acceptance reader returned no usable judgement of ${branch} in ${runs.length} tries (${why}); judge the delivered change against the issue yourself, or send Fix back`, evidenceRefs: runs.map((r) => r.record.ref).slice(-3) }, "hand an unusable acceptance judgement to the supervisor", JSON.stringify(state));
     } else {
       const snapshot = issueSnapshot(view.evidence, issue);
@@ -2380,6 +2399,8 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
       const text = snapshotText(profile, snapshot.issue, comments.comments, comments.complete);
       if ("problem" in text) return partialSnapshot(text.problem, [snapshot.record.ref, comments.record.ref]);
       const base = integrationBase(view) ?? "HEAD";
+      const written = changeDiff(view, INTEGRATE_STAGE, state, { base, commit });
+      if ("decision" in written) return written.decision;
       const job: JobSpec = {
         stageId: INTEGRATE_STAGE,
         kind: "agent",
@@ -2398,6 +2419,7 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
             branch,
             commit,
             base,
+            diff: written.diff,
             answers: standingAnswers(view),
             // The report keeps only the body's end; a longer body is built again, whole, from the record the deliver command used.
             ...(delivered.command.report !== undefined
@@ -3630,6 +3652,24 @@ function unfitBlocker(summary: string, executorId: string, problem: string, assi
   const parts = sections.filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
   const size = assignment !== undefined ? ` The assignment as built is ${assignment.length} characters${parts.length > 0 ? `: ${parts.map(([name, n]) => `${name} ${n}`).join(", ")}, and the instructions the rest` : ""}; past ${ASSIGNMENT_BUDGET_CHARS} the graph moves its bulk to files the agent reads.` : "";
   return `the input to ${summary} does not fit what ${executorId} declares: ${problem}.${size} A resume of this run builds the same input: install an issue-fix version or an executor whose bounds agree (then \`graphloom resume <run> --update-plugin\` or \`--update-executors\`), or start a new run.`;
+}
+
+/**
+ * The exact change as a file for a read-only reader (change-diff.ts): the worktree's change, or the `delivered` commit.
+ * Written once for each since the last implementer run in this generation, like the files of an assignment. Without it no
+ * reader runs: a judgement that never saw the change is inconclusive, and the supervisor gets why.
+ */
+function changeDiff(view: RunView, stageId: string, state: FixPrivateState, delivered?: { base: string; commit: string }): { diff: ChangeDiff } | { decision: GraphDecision } {
+  const what = delivered !== undefined ? `the delivered commit ${delivered.commit.slice(0, 12)}` : "the change under review";
+  const command = changeDiffCommand({ id: delivered?.commit ?? view.candidateDigest ?? "candidate", base: delivered?.base ?? "HEAD", ...(delivered !== undefined ? { commit: delivered.commit } : {}) });
+  const run = commandRuns(view.evidence, CHANGE_DIFF).filter((r) => ranArgv(r, command.argv) && indexOf(view, r.record) > lastWork(view) && (r.record.generation ?? 0) === view.generation).at(-1);
+  if (run === undefined) {
+    const job: JobSpec = { stageId, kind: "command", purpose: "diagnostic", readOnly: true, instruction: "Write the exact change for the read-only readers", input: { commands: [command] } };
+    return { decision: withPrivate(dispatch(job, `write the diff of ${what} for the read-only reader, which has no shell`), state) };
+  }
+  const written = writtenDiff(run);
+  if ("diff" in written) return written;
+  return { decision: supervise({ reason: `inconclusive: the diff of ${what} could not be produced, so nothing was judged on it: ${written.problem}`, evidenceRefs: [run.record.ref] }, "hand a missing diff to the supervisor", JSON.stringify(state)) };
 }
 
 /** The id of the command that writes a spill file. */

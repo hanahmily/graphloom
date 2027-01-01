@@ -6,7 +6,7 @@
 // step is one model response:
 //   { text } | { tool, args } | { parallel: [{ tool, args } | { bash }] } | { bash }
 //   | { structured } | { think: ms } | { hang: true } | { error } | { limit } | { crash }
-//   | { agent: Step[], background?: true } | { spawnChild: { pidFile, ignoreTerm } }
+//   | { cite: { file, line, result } } | { agent: Step[], background?: true } | { spawnChild: { pidFile, ignoreTerm } }
 // A `spawnChild` step starts a descendant in the CLI's process group with its
 // stdio redirected, which writes its pid once ready and then runs forever.
 // An `agent` step is an Agent tool call whose subagent makes the given responses,
@@ -326,6 +326,13 @@ async function respond(step, parent) {
     if (decision.behavior === "allow" && step.write !== undefined) {
       writeFileSync(path.resolve(cwd, toolInput.file_path ?? toolInput.notebook_path), step.write);
     }
+  } else if (step.cite !== undefined) {
+    // Like a reader: opens the file the prompt names, when it may, and answers with the line it found there.
+    const file = new RegExp(step.cite.file).exec(prompt)?.[0] ?? "(no file named)";
+    const decision = await permission("Read", { file_path: path.resolve(cwd, file) });
+    const text = decision.behavior === "allow" ? readFileSync(path.resolve(cwd, file), "utf8") : "";
+    const line = text.split("\n").find((l) => l.includes(step.cite.line)) ?? "(not found)";
+    await respond({ structured: JSON.parse(JSON.stringify(step.cite.result).replaceAll('"<line>"', JSON.stringify(line))) }, parent);
   } else if (step.think !== undefined) {
     for (let waited = 0; waited < step.think; waited += 100) {
       emit({ type: "system", subtype: "thinking_tokens", session_id: sessionId });

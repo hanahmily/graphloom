@@ -2,20 +2,16 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { coverageBlock } from "./acceptance.js";
-import type { AcceptanceItem, CoverageEntry, DecisionRecord } from "./decision-record.js";
+import type { AcceptanceItem, CoverageEntry } from "./decision-record.js";
 import { MAX_DISCOVERY_ROUNDS } from "./constants.js";
 import { contextPrompt, type ContextDocument } from "./context.js";
-import type { Issue } from "./evidence.js";
 import { ISSUES_DIR } from "./issues.js";
-import { issueRef, type Profile } from "./profile.js";
+import type { Profile } from "./profile.js";
 import { clip, PRIOR_STATUSES, type PriorStatus } from "./review-common.js";
 import { ASPECT_TEXT, ASPECTS, isAspect, type Aspect, type RuleGroup } from "./kit/aspects.js";
 import { fixedP0Lead, leadLine, LEADS_SCHEMA, MAX_LEADS, type Lead, type LeadKind } from "./kit/leads.js";
 
 export { clip, PRIOR_STATUSES, type PriorStatus } from "./review-common.js";
-
-/** open-code-review warns above this many characters of background; the reviewer gets the same bound. */
-const MAX_BACKGROUND_CHARS = 2_000;
 
 const CATEGORIES = ["bug", "security", "performance", "maintainability", "test", "style", "documentation", "other"];
 const SEVERITIES = ["critical", "high", "medium", "low"];
@@ -123,27 +119,6 @@ export const WHOLE_CHANGE_CHECK =
  */
 export const DEDUPE_RULE =
   "Report each problem once. The cross-file check adds only problems that none of your per-file comments of this pass and none of the issues listed below (this round's earlier passes included) already describes. When it finds one of those again, either add no comment, or report it with `finding` set to that issue's id (a duplicate of I<n>) and the cross-file evidence. Comments on one file with overlapping lines are merged into one issue by the graph; when two of them are different problems, set `distinct` to true on each. Set the result's `contract` to \"" + DEDUPE_CONTRACT + "\"." ;
-
-/** What the reviewer is told about the change: the issue and the plan, bounded. */
-export function reviewBackground(profile: Profile, issue: Issue, record: DecisionRecord): string {
-  const head = [
-    `Fix for ${issueRef(profile, issue.number)}: ${issue.title}`,
-    record.summary.trim(),
-    ...(record.test !== undefined ? [`Regression test: ${record.test.name} in ${record.test.package}; expected value from ${record.test.expectedValueSource}.`] : []),
-    ...(record.decisions.length > 0 ? ["Decisions:", ...record.decisions.map((d) => `- ${d.point}: ${d.chosen?.trim() || "left unchanged"}`)] : []),
-    ...(record.openQuestions.length > 0 ? ["Left unchanged for maintainers:", ...record.openQuestions.map((q) => `- ${q}`)] : []),
-    "",
-    "Issue:",
-  ].join("\n");
-  const room = MAX_BACKGROUND_CHARS - head.length - 2;
-  const body = issue.body.trim();
-  if (room <= 0) return head.slice(0, MAX_BACKGROUND_CHARS);
-  if (body.length <= room) return `${head}\n${body}`;
-  // Background only: the acceptance items, the planner's reading of the whole issue, are what the change is checked against.
-  const note = (left: number) => `\n… (the issue continues for ${left} more characters; the plan's acceptance items are its reading of the whole issue)`;
-  const keep = Math.max(0, room - note(body.length).length);
-  return `${head}\n${body.slice(0, keep)}${note(body.length - keep)}`;
-}
 
 /** How many file names a rule group lists in the assignment; the reviewer's own list has them all. */
 const MAX_GROUP_FILES = 40;

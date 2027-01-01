@@ -14,6 +14,7 @@
  * code review validator.
  */
 import { checkoutWriteDigest, checkoutWritePathProblem, MAX_CHECKOUT_WRITE_BYTES, type EvidenceRecord, type JobSpec } from "@graphloom/sdk";
+import { diffLines, READ_ONLY_TOOLS, type ChangeDiff } from "./change-diff.js";
 import { COMMAND, FIX_STAGE } from "./constants.js";
 import { agentRuns, commandRuns, latestFile, producer, ranArgv, type AgentRun, type CommandRun } from "./evidence.js";
 import { formatOutcome } from "./format.js";
@@ -269,6 +270,8 @@ export function reproductionInstruction(
     findings: Array<{ id: string; text: string }>;
     changed: readonly string[];
     problems?: string[];
+    /** The exact change, as a file. */
+    diff?: ChangeDiff;
     /** A fresh session's hand-off (handoff.ts) and the decision record the change follows, which a continued session already holds. */
     handoff?: string[];
     record?: string;
@@ -281,13 +284,14 @@ export function reproductionInstruction(
     ...(args.problems !== undefined && args.problems.length > 0 ? ["Your last reproduction could not be used:", ...args.problems.map((p) => `- ${p}`), ""] : []),
     "Code review confirmed the findings below in the change in this worktree, each with an independent verifier's witness, and judged them behavioral: about what the code does at run time. They are fixed test-first. Before any code changes, write for each finding a test that fails on the change as it is now, the change the code reviewer reviewed, and will pass once the finding is fixed.",
     "",
-    "Do not modify any file in the worktree; this job is read-only. Return each test's whole file in your result. You may try it in the run's scratch directory (copy what you need there). Only the controller's run counts: it adds your file, byte for byte, to a clean checkout of the reviewed change and runs the test with the regression runner, and the test must fail by assertion, not by a build error, a panic or a timeout. A test that passes there does not reproduce the finding. Your fix then adds the same file unchanged, and the test must pass on it.",
+    `Do not modify any file in the worktree; this job is read-only. Return each test's whole file in your result. ${READ_ONLY_TOOLS} The controller runs the test: it adds your file, byte for byte, to a clean checkout of the reviewed change and runs the test with the regression runner, and the test must fail by assertion, not by a build error, a panic or a timeout. A test that passes there does not reproduce the finding. Your fix then adds the same file unchanged, and the test must pass on it.`,
     "The expected value must come from the issue, its discussion or the code's documented contract, never from the current code's output.",
     "",
     "Findings:",
     ...args.findings.map((f) => `- ${f.text}`),
     "",
     ...(args.changed.length > 0 ? ["The files the change touches (a regression test goes to a new file, not one of these):", ...args.changed.map((p) => `- ${p}`), ""] : []),
+    ...(args.diff !== undefined ? [...diffLines(args.diff, "report `cannot-reproduce` and name in `observed` what could not be read"), ""] : []),
     `Test files in this repository end in ${profile.testPaths.suffixes.join(", ")}${dirs.length > 0 ? ` or live under ${dirs.join(", ")}` : ""}. The controller runs your test by its file (a Go test by the file's directory, its package) and its name.`,
     ...runnerGuidance(profile),
     "",
@@ -297,7 +301,7 @@ export function reproductionInstruction(
     "- `outcome`: `reproduced`, or `cannot-reproduce` when you could not write a test that fails on the current code.",
     "- `test`: `{path, name, content}`: a new test file at a test path that does not exist yet, the test's name as the regression runner selects it, and the whole file. For `cannot-reproduce`, the test you tried (empty strings when you wrote none).",
     "- `attempt`: for `reproduced`, what the test shows in a sentence; for `cannot-reproduce`, what you tried.",
-    "- `observed`: what the test reported when you ran it; for `cannot-reproduce`, why it could not fail (its output, or what you found in the code).",
+    "- `observed`: the assertion you expect to fail and the value the current code gives there, read from the code (you did not run it); for `cannot-reproduce`, why it could not fail, from what you found in the code.",
     "",
     "Report `cannot-reproduce` honestly rather than a test that does not fail: the finding then goes to an independent arbiter, which may run its own proof tests, and you change no code for it unless the ruling goes against the change.",
   ].join("\n");

@@ -66,6 +66,12 @@ export function standingAnswers(view: Pick<RunView, "operatorAnswers" | "evidenc
   return operatorAnswers(view.evidence).map((a) => ({ questionId: a.questionId, question: a.question, answer: a.text, operator: a.operator }));
 }
 
+/** The operator's answers for a reader that judges the change: each question and its answer, standing instructions. */
+export const answersLines = (answers: readonly StandingAnswer[]): string[] => [
+  "The operator's standing instructions. The operator answered these questions the run asked; each answer is binding for this run and is judged like the issue's own words (a later answer over an earlier text):",
+  ...answers.flatMap((a, i) => [`${i + 1}. Question (${a.questionId}): ${a.question.trim()}`, `   Answer (${a.operator}): ${a.answer.trim()}`]),
+];
+
 /** What an assignment says about the operator's answers: each question and its answer verbatim, binding. Nothing when there are none. */
 export function answersSection(answers: readonly OperatorAnswer[]): string[] {
   if (answers.length === 0) return [];

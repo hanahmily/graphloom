@@ -379,6 +379,8 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
       "design-ruling-v1": [{ output: arbiter }],
     },
     supervisor,
+    // Two rounds, a ruling and, in one of them, a third: past the 64 jobs a rehearsal runs by default.
+    budgets: { jobs: 80 },
     expect,
   });
   const fixerCode = [{ path: "pkg/timestamp/scheduler_test.go", line: 14, quote: '{"under limit", generatedLimit - 1, false, "ok"},' }];
