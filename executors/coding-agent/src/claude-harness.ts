@@ -41,6 +41,7 @@ import {
   type CodingRunResult,
   type CodingSessionOptions,
 } from "./harness.js";
+import { claudeIsolationSettings, claudeTools } from "./claude-isolation.js";
 import { evaluateClaudePermission } from "./claude-permissions.js";
 import { startToolBridge, type ToolBridge } from "./mcp-bridge.js";
 
@@ -108,6 +109,8 @@ export const CLAUDE_CODE_ADAPTER_FLAGS: readonly string[] = [
   "--permission-mode",
   "--permission-prompt-tool",
   "--settings",
+  "--setting-sources",
+  "--disable-slash-commands",
   "--tools",
   "--strict-mcp-config",
   "--append-system-prompt",
@@ -121,7 +124,7 @@ export const CLAUDE_CODE_ADAPTER_FLAGS: readonly string[] = [
 
 /**
  * A `CodingHarness` that runs the user's Claude Code CLI headless in the
- * worktree with its full toolset. Graph tools are served to it over a local
+ * worktree with the tools its role may use. Graph tools are served to it over a local
  * MCP endpoint whose calls go to the controller as child operations. Claude
  * Code keeps its own login and transcripts; the harness copies each transcript
  * into the controller's session directory and restores it before a resume.
@@ -178,6 +181,7 @@ export function createClaudeCodeHarness(harnessOptions: ClaudeCodeHarnessOptions
                 startupTimeoutMs,
                 responseTimeoutMs,
                 env: childEnv(passEnv, configDir, apiKey),
+                configDir,
                 request,
                 options,
                 saved,
@@ -222,6 +226,7 @@ interface RunArgs {
   startupTimeoutMs: number;
   responseTimeoutMs: number;
   env: NodeJS.ProcessEnv;
+  configDir: string;
   request: CodingRunRequest;
   options: CodingSessionOptions;
   saved: ClaudeSession;
@@ -243,8 +248,14 @@ async function runClaude(args: RunArgs): Promise<CodingRunResult> {
   try {
     // The driver adds the stream-json protocol flags before these and the session flag after them.
     const cli = [
-      "--settings", JSON.stringify({ permissions: { ask: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "mcp__graphloom__*"] } }),
-      "--tools", "default",
+      "--settings", JSON.stringify({
+        ...(await claudeIsolationSettings(options.cwd, args.configDir)),
+        permissions: { ask: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "mcp__graphloom__*"] },
+      }),
+      // Not `local`: a worktree reads that file from its main checkout, not from the job's revision.
+      "--setting-sources", "user,project",
+      "--disable-slash-commands",
+      "--tools", claudeTools(options).join(","),
       "--strict-mcp-config",
       "--append-system-prompt", args.systemPrompt,
     ];

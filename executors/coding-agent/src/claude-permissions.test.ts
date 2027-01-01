@@ -21,14 +21,13 @@ async function denied(tool: unknown, input: unknown, config = options) {
 }
 
 describe("Claude tool permissions", () => {
-  it.each(["Agent", "Task"])("allows %s delegation while keeping each delegated tool within the job permissions", async (tool) => {
+  it.each(["Agent", "Task"])("allows %s delegation to a writer only", async (tool) => {
     const input = { prompt: "Review the current implementation", run_in_background: true };
-    const reviewer = { ...options, readOnly: true };
-    expect(await evaluateClaudePermission(tool, input, reviewer)).toEqual({ behavior: "allow", updatedInput: input });
+    expect(await evaluateClaudePermission(tool, input, options)).toEqual({ behavior: "allow", updatedInput: input });
     await denied(tool, {});
     await denied(tool, { prompt: "" });
-    await denied("Write", { file_path: "src/file.ts" }, reviewer);
-    await denied("Bash", { command: "touch src/file.ts" }, reviewer);
+    await denied(tool, input, { ...options, readOnly: true });
+    await denied(tool, input, { ...options, readOnly: true, readOnlySandboxed: true });
   });
 
   it.each(["Write", "Edit", "MultiEdit", "NotebookEdit"])("allows %s only inside an admitted prefix", async (tool) => {

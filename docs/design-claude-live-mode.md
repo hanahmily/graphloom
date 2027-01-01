@@ -37,12 +37,16 @@ deny rules may still reject a request before it reaches the harness; see
 | Request | Decision |
 |---|---|
 | `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | Require a writer job and a target in its admitted `writeScope` |
-| Read-only job's file mutation or `Bash` | Deny |
+| Read-only job's file mutation or `Bash` | Deny; `Bash` is allowed under the runner's read-only sandbox |
 | `Read`, `Grep`, `Glob`, `StructuredOutput` | Allow |
-| `Agent`, `Task` | Require a nonempty subagent prompt; delegated tool calls retain the job's permissions |
+| `Agent`, `Task` | Require a writer job and a nonempty subagent prompt; delegated tool calls retain the job's permissions |
 | `mcp__graphloom__<name>` | Require an admitted job tool; a read-only job may call only read tools |
 | Writer job's `Bash` | Allow under the operator's unrestricted-package grant |
 | Unknown tool or malformed input | Deny |
+
+Claude Code is started with only the built-in tools this table can admit for the
+job's role (`--tools`, [harness](design-executors.md)); the policy still judges
+every request.
 
 File scopes use the controller's exact-path or directory-prefix semantics,
 not glob matching. Paths must remain inside the worktree and cannot enter `.git`.
@@ -79,6 +83,6 @@ When resume settles an interrupted writer from observed file effects, it also
 retains that writer operation ID for independent-review admission.
 
 Tests cover allowed and denied file requests, traversal and link rejection,
-read-only shell denial, unknown requests, MCP calls after the first user message,
+read-only shell and delegation denial, unknown requests, MCP calls after the first user message,
 interrupt-before-signal ordering, forced-stop fallback, and restoring the saved
 interrupted session. These tests exercise a fake CLI and make no real model calls.
