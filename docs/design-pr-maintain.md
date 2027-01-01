@@ -864,10 +864,10 @@ is read from `reviews` alone, as before 0.26.1. The run reads every review (`lis
 submission ended, archived included (loop design §7), so a key per head is a
 "once per head" rule with no marker on GitHub:
 
-- **Describe or Approve work only**: `github:<o>/<r>#<N>@<head12>`. A pull request
-  that only lacks a milestone that none fits, or only awaits an approval the trust
-  policy refuses (it then holds, and the label stops further listing), is looked at
-  once per head.
+- **Describe work only**: `github:<o>/<r>#<N>@<head12>`. A pull request
+  that only lacks a milestone that none fits is looked at once per head.
+- **Approve work**: `…@<head12>-ci-approval-<version12>-<policy8>` (§22.4), once per head,
+  version of the base's `.github/` and trust policy.
 - **Branch work due** (conflicting, or behind and due): `…@<head12>-<base12>`, so a
   moved base lists it again. Such a run repeats Describe; its deterministic sources
   keep what is set.
@@ -897,14 +897,13 @@ first condition that failed and the run or workflow it failed on:
 3. **Trusted workflows, provably on GitHub-hosted runners.** Every pending run's
    workflow path is in the profile's `ci.trustedWorkflows`; a run of any other
    workflow is not approved. Each such workflow file is read from the **base** branch
-   (`get-file` at the pull request's base ref) and every job either runs on a literal
+   and from every other version of it the run may use (§22.1, 0.27.0), and in each every job either runs on a literal
    GitHub-hosted label (or a matrix or inputs expression that provably resolves to one,
    below), or calls a reusable workflow of this repository
-   (`uses: ./.github/workflows/<file>`), which is read from the base branch and judged
+   (`uses: ./.github/workflows/<file>`), which is read from the same commit and judged
    the same way, recursively, at most 4 levels deep on every call chain and 32 files in
-  all. Since a waiting run runs the workflow as its event found it, not as the base has
-  it now, nothing under the base's `.github/` may have changed since the oldest pending
-  run was created. No
+   all. A waiting run runs the workflow as its event found it, not as the base has it now:
+   §22.1 says which versions that may be. No
    `self-hosted` label and no runner group; any other expression in `runs-on` (a matrix
    that is not fully literal included) is not provable and holds; a job that calls a reusable workflow of
    another repository (or one named by an expression) fails. For a `pull_request` run
@@ -1004,11 +1003,11 @@ into run A:
   elsewhere), tags, complex keys, directives, several documents, tabs in indentation,
   duplicate keys. A refused file is not provable and holds. A double-quoted scalar's
   escaped line break joins its lines with nothing between, as YAML does.
-- **The workflows as the runs found them (condition 3).** After the files are read,
-  Approve lists the base branch's commits touching `.github/` since the oldest pending
-  run's `created_at` (`list-commits`); any such commit holds, since the workflow a run
-  will execute may not be the one read. The check rests on GitHub's committer dates on
-  the base branch, which only the base's maintainers write. A workflow with no `jobs`
+- **The workflows as the runs found them (condition 3).** Every version of the files a run
+  may use is checked (§22.1). Before 0.27.0 any commit to the base's `.github/` since the
+  oldest pending run was created held the pull request, found by committer date
+  (`list-commits`), which misses a commit that a merge queue made before the run and landed
+  after it. A workflow with no `jobs`
   mapping, a job with neither `runs-on` nor `uses`, and a job with both hold too.
 - **Scripts the workflows read (condition 4).** Mechanically: a changed path (a rename by
   both paths) that a trusted workflow's `run:` script names verbatim, with or without a
@@ -1036,7 +1035,7 @@ into run A:
   `nothing-to-approve`, `superseded`; all `nothingToDeliver`. The next tick sees no
   `action_required` suite for an approved head, so the loop does not list it again.
 - **Hold ids** (the comment marker's): `approval` (condition 1), `approval-event` (2),
-  `approval-workflow` and `approval-runner` (3), `approval-diff` (4), `approval-unread`,
+  `approval-workflow`, `approval-runner` and `approval-version` (3), `approval-diff` (4), `approval-unread`,
   `approval-refused`, `approval-not-enabled`.
 
 **Profile.** `graphs["pr-maintain"].ci`:
@@ -1066,7 +1065,7 @@ self-hosted runner, a runner group, an unresolvable expression `runs-on`, a matr
 `runs-on` in every form (include-added combinations, exclude, `||` fallback, nested keys,
 `fromJSON` and other non-literal matrices held), an inputs `runs-on` and its callers, a
 remote reusable workflow, a too-deep local one, a `.github/` or protected change, a scripted file, a moved
-head, a base whose `.github/` changed since the run was created, a run list GitHub
+head, a run list GitHub
 capped, a root or escaping local action, a script path split by an escaped line break)
 and all holding, and the approvals' outcomes (superseded, refused, unknown twice, no
 grant); `test/yaml.test.ts` covers the reader and the label set;
@@ -1077,9 +1076,9 @@ a `pull_request_target` run held, through the real controller.
 
 **Executors** (`executors/github`, the main package; design-executors.md):
 `graphloom.github/list-workflow-runs` (read) and `graphloom.github/approve-workflow-run`
-(write, on the write token, which needs `actions: write`), `graphloom.github/list-commits`
-(read), with the existing `get-file`,
-`list-pull-files` and `get-pull`.
+(write, on the write token, which needs `actions: write`), `graphloom.github/get-commit` and
+`graphloom.github/list-branch-versions` (reads, 0.27.0, §22.5), with the existing
+`compare-commits`, `list-pull-files` and `get-pull`.
 
 ### 13.8 Slices
 
@@ -1098,6 +1097,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
+| 0.27.0 (built) | The workflow version a waiting run uses (§22). Every version it may use is checked, by the merge commit it names or by when each landed on the base, in place of holding on any change to `.github/`; that also closes a gap with merge queues. `ci.freshRun` with `merge.reapproveBaseMerge` (both default off): a run held only for an older version gets a fresh one through a merge of the base. A leftover waiting run, whose workflow the base no longer runs for pull requests, blocks nothing. The subject of Approve work names the base's `.github/` version and the policy, so a hold is looked at again when they change. executor-github 0.22.0: `get-commit`, `list-branch-versions` and a few fields (§22.5). No new node, edge or outcome |
 | 0.26.2 (built) | Fix: an installed app that never reports leaves an empty check suite queued on the head for ever, and an approved, green pull request was then never merged or queued (and with `route.ci: "wait"` never routed). Such a suite no longer counts (§14.1); a merge run's reason says how many were left out. `list-check-suites` and `list-pull-states` give each suite's `app` and `checkRuns` (executor-github 0.21.2) |
 | 0.26.1 (built) | Fix: a comment review after an approval hid the approval from the contributor loop, so its CI was not approved, its branch not updated and it was not merged or queued. GraphLoom's own reviews are comments, posted from the maintainer's account where that is the write token's. The loop now reads each person's latest decision (`opinionatedReviews` of `list-pull-states`, executor-github 0.21.1; §13.6). The run always did |
 | 0.26.0 (built) | CI only after the approval (§21): `route.ci: "ignore"` (default `"wait"`) takes CI out of Route, Re-review and Advance, and `ci.approveWhen: "approved"` (default `"policy"`) approves waiting workflow runs, on every path, only while the maintainer's approval is in force. No new node, edge or outcome; a profile without them has the same definition, reads, keys and behaviour as before |
@@ -1309,7 +1309,8 @@ All of these hold on the head the run reads, each recorded in the evidence:
    it is not completed, it has zero check runs, and its app is known and is not `github-actions`.
    An empty suite of GitHub Actions is waited for (its jobs may not have appeared yet), a suite
    with check runs counts whatever its app, and one whose app or count is not known counts, as
-   does every suite an older executor lists. At least one suite that counts must be there. The
+   does every suite an older executor lists. At least one suite that counts must be there. Nor does the
+   suite of a waiting run count whose workflow the base no longer runs for pull requests (§22.3). The
    loop's listing, Merge and §15.3 share the rule (`suites.ts`), and the reason of a merge run
    says how many suites it left out.
    The profile's `merge.requiredChecks` (default: whatever GitHub's branch protection
@@ -1324,7 +1325,8 @@ approval is the maintainer's, and that is the whole policy for them.
 If the repository dismisses approvals on a push, a head GraphLoom moved is no longer
 approved to GitHub, and its protection refuses the merge; the run records "approval
 dismissed: waiting for the maintainer" and does nothing. GraphLoom does not re-approve,
-unless `merge.reapproveAfterUpdate` is on and the dismissal qualifies (§14.6).
+unless `merge.reapproveAfterUpdate` is on and the dismissal qualifies (§14.6), or
+`merge.reapproveBaseMerge` is and the push was a fresh run's (§22.2).
 
 ### 14.2 The node and the order
 
@@ -1487,6 +1489,7 @@ only.
   content comparison (equal, differing code, differing changelog entry, unreadable
   anchor), the anchor chain, setting off, grant missing, refusal, an unknown outcome, the
   executor (approve, idempotent, stale, refusal), and a rehearsal scenario.
+- **Not the fresh run's.** `merge.reapproveBaseMerge` (§22.2) is another, narrower setting. Neither turns the other on.
 
 ## 15. Route: the stage label of a prepared pull request (decided 2026-12-18, built in 0.8.0)
 
@@ -2739,7 +2742,7 @@ The run's reason says that CI was not read, never that it is green. Documents-on
   carry `-any` for the same reason. A dry run's success never stands for the live one.
 - Runs that await approval do not hold back routing, Re-review or Advance. On an unapproved pull request that nothing else is due on they start
   no run and no comment: `loop decisions` says `runs await approval, and are approved once <author> approved the pull request`.
-- With the approval in force, waiting runs are listed under `…@<head12>-ci-approval`, before the head's review stage. The subject is its own, so
+- With the approval in force, waiting runs are listed under `…@<head12>-ci-approval-…` (§22.4), before the head's review stage. The subject is its own, so
   a run made at the same head before the approval does not stand for it.
 - Merge, the merge queue (§14, §19) and CI triage (§18.7) are unchanged: every check must have passed.
 
@@ -2767,3 +2770,108 @@ Verification: `test/ci-after-approval.test.ts` for the profile and its refusals,
 the approval gate; through the controller, `pr-maintain-contributor.approval.test.ts` walks one pull request with red CI and a waiting run from
 open through both reviews to the approval, its runs' approval and the merge queue's dry run, and covers red CI after the approval, runs the trust
 policy refuses, a red-CI hold routed on and a review's open items left alone.
+
+## 22. The workflow version a waiting run uses (decided 2027-01-01, built in 0.27.0)
+
+A waiting run runs the workflow files of the test merge GitHub made when its event came, not the files the base has now; starting it again later
+does not move it to newer ones. Until 0.26.2 Approve held whenever `.github/` on the base had changed since the oldest waiting run was created.
+That was wrong in two ways:
+
+- **It held too much.** One harmless change to `.github/` held every approved pull request with a waiting run, and the loop took the held run
+  for done, so none was looked at again.
+- **It missed a change.** It compared commit dates. A merge queue makes the commit first and moves the branch to it later: a commit dated two hours
+  before it landed was not seen by a check for changes since a run created in between, though that run uses the files from before it.
+
+The safety rule stays: a run is never approved unless the workflow files it may use were checked.
+
+### 22.1 Every version a run may use
+
+Approve checks condition 3 of §13.7, and the scripts and local actions of condition 4, on **all** of these. One that fails holds
+(`approval-version`), and the reason names the commit and the workflow:
+
+| Version | When |
+| --- | --- |
+| The base's current one | Always, first, as before (`approval-runner` when it fails) |
+| The merge commit the run names | The run uses a reusable workflow of this repository: GitHub then lists it in `referenced_workflows` with the ref `refs/pull/<N>/merge`. Its parents must be a commit of the base branch and this head; the files are read at that commit |
+| Every version the base had since the run was created | The run names none. From the version in force 5 minutes before its creation on, by **landing time** (GitHub's repository activity, `list-branch-versions`), every one with another `.github/` than the current |
+
+- **The head bounds it.** A head that already holds a commit of the base gives the head's own files when merged with that commit or an older one. So
+  the versions before the head's merge base are left out, when that merge base is itself one of the listed versions. When it is not, it must be an ancestor of the
+  version in force when the oldest run was created; a head that holds base commits not shown to have landed by then is held.
+- **Uncertain means hold.** An activity list that is cut, has a gap or a forced push, a run that names two merge commits or has no creation time,
+  a file that cannot be read whole, or more than 6 versions to check.
+- The workflow files are read as a directory, one read per version, not one per file.
+- A read counts only for the question it asked: a supervisor's read of another pull request, commit or branch in the same node answers none of Approve's.
+
+### 22.2 A fresh run instead of a hold
+
+When only an older version fails and the current one passes, the run is of no use and a new one would be fine. With both settings on, Approve gets one.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `ci.freshRun` | `false`: hold, as above | `true`: merge the base into the pull request's branch, then judge the new head's run as after any update |
+| `merge.reapproveBaseMerge` | `false` | `true`: restore the maintainer's approval which that merge dismisses. Without it `ci.freshRun` makes no merge and holds, saying so |
+
+It happens **inside Approve**: the graph has no edge from Approve back to Update, and needs none. In order, each failure holding with its reason:
+
+1. **Before the merge**, all that can be known: both settings; the author allows edits from maintainers; no pending review the new head would supersede
+   (`update.skipWhileLabels`); the pull request is open, no draft, at this head, and GitHub says the base merges; the latest decision of `loop.author` is an approval of
+   **this very head**, and nobody's is a request for changes; the pull request's own diff is exactly the same in GitHub's test merge; it is not in the
+   merge queue; the runner config grants both writes.
+2. **The merge**: `update-pull-branch`, always `merge` whatever `update.method` says, bound to the head.
+3. **After it**: GitHub accepted this run's own request (an update that was there before, or one whose answer was lost, may be another person's); the new head has exactly two parents, the previous head and a commit of the base; the diff is exactly the same, read again. Otherwise the
+   new head is held with neither the approval restored nor its CI approved.
+4. **The approval**: once the new head's first run shows, which GitHub starts after it dismissed the approval, the reviews are read again. With
+   no run after two waits of 120 s they are read all the same. An
+   approval that still stands is left. One is restored only when it is the same review, and GitHub's event says this new head dismissed it. The review's text says why and links the approval it restores.
+5. **The runs** of the new head, under the whole policy. A new head is never merged into a second time in one run.
+
+**Exactly the same** is stricter than §14.6: the same files with the same status and file modes, and the same patch, context lines and whitespace included; only line numbers
+may move. The changelog is compared like any other file.
+
+**The grants.** The merge needs `github.pushTokenEnv` and the approval `github.approveTokenEnv`. The run sees beforehand which executors the runner config grants,
+and holds before the merge when one is missing. A token GitHub refuses is found out only on use: a refused merge changed nothing; a refused approval leaves
+the new head held, and its comment says that the approval is gone. The merge brings the base's workflow files into the branch, which GitHub may refuse a token without the permission to
+change workflows.
+
+**What it does not do.** It never restores another person's approval (also not one under `merge.selfApproval`), one of an older head, one dismissed by hand, or one on a head with any commit but
+this merge. A conflict is not resolved here.
+
+### 22.3 Leftover waiting runs
+
+When a workflow on the base stops running for pull requests, the runs it had started wait on for an approval that nobody will give. GitHub shows each as a
+completed `github-actions` check suite, `action_required`, with no check run; it kept an approved, green pull request listed for a CI approval and
+Merge waiting.
+
+Such a run, and its suite, is ignored only when the base's current files prove it: the run's event is `pull_request` or `pull_request_target`, and its workflow
+file is gone from the base or has neither trigger in its `on:` (a string, a list or a mapping). A file that cannot be read or parsed, a
+suite GitHub names no workflow for, one with check runs, and a run of another event still count.
+
+- **The loop** neither lists the pull request for it nor lets it keep a green one from merging.
+- **Merge** reads the runs and the base's files only when waiting suites are all that is in the way; its reason says how many it ignored.
+- **Approve** neither approves it nor holds for it, and says so. It reads the check suites to see that the run has no check run.
+
+Route, Re-review and Advance read CI as before.
+
+### 22.4 The subject, and when a hold is looked at again
+
+`…@<head12>-ci-approval-<version12>-<policy8>`: the object of the base's `.github/`, and a digest of what the policy reads from the profile
+(`ci.autoApprove`, `ci.trustedWorkflows`, the protected paths). With `ci.freshRun` the digest also covers `merge.reapproveBaseMerge` and what §22.2 asks of the listing: whether this head
+is approved, a request for changes, whether maintainers may edit, and a pending review.
+
+So a pull request held before 0.27.0 is looked at once more, and after that again only when one of these changes, not on every tick. The
+name is the same with `ci.approveWhen` `"policy"` and `"approved"`. When the listing cannot say the version, the subject is the one from before 0.27.0.
+
+Not in the subject: a read that failed for a moment (only the next change of any part looks again) and the runner config's grants.
+
+### 22.5 Reads (executor-github 0.22.0)
+
+All read-only and bounded ([executors](design-executors.md)): `get-commit` (a commit's parents and one directory's files), `list-branch-versions` (what a branch pointed to since a time, by landing
+time), `referencedCommits` and `checkSuiteId` on `list-workflow-runs`, `mergeCommitSha` on `get-pull`, `exactPatchId`, line counts and, when asked, file modes on
+`compare-commits`, and `waitingWorkflows` on `list-pull-states`, which names each waiting suite's workflow and returns those files and the `.github/` version of each base.
+
+### 22.6 Verification
+
+`test/versions.test.ts` (versions, fresh run, leftovers in Approve) and `test/leftover.test.ts` (the trigger, the loop's subjects, Merge) in the plugin;
+`executors/github/src/versions.test.ts` for the reads; through the controller, `pr-maintain-contributor.versions.test.ts`: a change that landed after the run with an older commit
+date, a fresh run with its approval restored, the grant missing, a diff that would change, a push on top of the merge, and a leftover run beside a green head.

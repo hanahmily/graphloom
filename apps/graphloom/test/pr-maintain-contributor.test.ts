@@ -168,7 +168,7 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     }, 120_000);
 
     it("holds when the profile does not enable approving: the new head's waiting runs are the maintainer's", async () => {
-      const { report, github } = await run("prc-update-autoapprove-off", { pull: { ...due, updateRuns: [ci(601)] } });
+      const { report, github } = await run("prc-update-autoapprove-off", { baseFiles: [{ path: CI_WORKFLOW, content: "on: pull_request\n" }], pull: { ...due, updateRuns: [ci(601)] } });
       expect(report.outcome?.label).toBe("held");
       expect(comments(github)[0]!.body).toContain("ci.autoApprove is off");
       expect(approvalsOf(github)).toEqual([]);
@@ -201,7 +201,7 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
   }, 180_000);
 
   it("holds a pull request whose runs await approval while ci.autoApprove is off, for the maintainer to approve in GitHub", async () => {
-    const { report, github } = await run("prc-approval", { pull: { checkSuites: [{ status: "completed", conclusion: "action_required" }] }, workflowRuns: [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }] });
+    const { report, github } = await run("prc-approval", { baseFiles: [{ path: CI_WORKFLOW, content: "on: pull_request\n" }], pull: { checkSuites: [{ status: "completed", conclusion: "action_required" }] }, workflowRuns: [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }] });
     expect(report.outcome?.label).toBe("held");
     expect(comments(github)[0]!.body).toContain("wait for a maintainer's approval");
     expect(comments(github)[0]!.body).toContain("ci.autoApprove is off");

@@ -525,7 +525,7 @@ describe("the contributor loop's selection (holds: label)", () => {
       expect(validateLoopReply(reply, { maxReadsPerRound: 8, maxCandidates: 500 })).toBeTruthy();
       expect(reply).toEqual({
         reads: [
-          { id: "pulls-again", executor: "graphloom.github/list-pull-states", input: { owner: "acme", repo: "widget", perPage: 100, maxPages: 3 } },
+          { id: "pulls-again", executor: "graphloom.github/list-pull-states", input: { owner: "acme", repo: "widget", perPage: 100, maxPages: 3, waitingWorkflows: true } },
           { id: "rr-reviews-1", executor: "graphloom.github/list-pull-reviews", input: { owner: "acme", repo: "widget", number: 1, perPage: 100, maxPages: 3 } },
           { id: "rr-commits-1", executor: "graphloom.github/list-pull-commits", input: { owner: "acme", repo: "widget", number: 1, perPage: 100, maxPages: 3 } },
           { id: "rr-reviews-5", executor: "graphloom.github/list-pull-reviews", input: { owner: "acme", repo: "widget", number: 5, perPage: 100, maxPages: 3 } },

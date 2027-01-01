@@ -109,6 +109,8 @@ export interface Case {
   githubWrites?: boolean;
   /** The GitHub executors' default job timeout (ms): a wait for the updated head's runs lasts three quarters of it. */
   githubTimeoutMs?: number;
+  /** The run's job budget; 32 when absent, half the graph's default. */
+  jobs?: number;
 }
 
 export async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub; runner: Runner; agentJobs: JobSpec[] }> {
@@ -117,7 +119,7 @@ export async function run(id: string, c: Case = {}, existing?: FakeGitHub): Prom
     request: `Keep acme/widget#7 at ${HEAD}${c.reReviewCheck === true ? " (re-review check)" : c.reApprovalCheck === true ? " (re-approval check)" : ""} current.`,
     config: { name: "profile.json", value: profile(c.ci, c.classify, c.merge, c.route, c.maintain) },
     files: { "go.mod": "module example.com/widget\n" },
-    budgets: { jobs: 32, agentInvocations: 4 },
+    budgets: { jobs: c.jobs ?? 32, agentInvocations: 4 },
   });
   const home = await scope.tempDir("pr-maintain-contributor-home-");
   const saved = process.env.HOME;
@@ -127,7 +129,7 @@ export async function run(id: string, c: Case = {}, existing?: FakeGitHub): Prom
     labels: c.labels ?? ["bug", "enhancement", "documentation", "area/server"],
     milestones: [{ number: 1, title: "0.8.0", state: "open" }, { number: 2, title: "0.9.0", state: "open" }],
     issues: c.issues ?? [{ number: 3, title: "It breaks", state: "open", labels: ["bug"], milestone: 1 }],
-    workflowRuns: c.workflowRuns ?? [],
+    workflowRuns: structuredClone(c.workflowRuns ?? []),
     files: c.baseFiles ?? [],
     pulls: [{ number: 7, title: "Fix the widget", state: "open", head: "contributor:fix", base: "main", body: "Fixes #3.", author: "contributor", headRepository: "contributor/widget", headSha: HEAD, mergeable: "MERGEABLE", mergeState: "BLOCKED", maintainerCanModify: true, behindBy: 2, ...c.pull }],
   });
@@ -135,7 +137,8 @@ export async function run(id: string, c: Case = {}, existing?: FakeGitHub): Prom
     scope.defer(() => github.close());
     github.pullFiles.set(7, (c.files ?? ["server/widget.go"]).map((filename) => ({ filename, additions: 1, deletions: 0 })));
     for (const [method, path, status] of c.refuse ?? []) github.refuseNext(method, path, status);
-    if (c.reviews !== undefined) github.reviews.set(7, c.reviews);
+    // A copy: a branch update dismisses approvals in place, and cases share their reviews.
+    if (c.reviews !== undefined) github.reviews.set(7, structuredClone(c.reviews));
     if (c.commits !== undefined) github.pullCommits.set(7, c.commits);
     if (c.reviewComments !== undefined) github.reviewComments.set(7, c.reviewComments);
     c.setup?.(github);

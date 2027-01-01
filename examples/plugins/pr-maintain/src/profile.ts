@@ -69,7 +69,7 @@ export interface MaintainSection {
    * optional) replaces the fix profile's `protectedPaths` for condition 4 (the diff check) only; unset, that list is
    * used. `.github/` and what the trusted workflows run hold the pull request whatever it says.
    */
-  ci?: { autoApprove: boolean; trustedWorkflows: string[]; protectedPaths?: string[]; /** 0.17.0 (§17.3): approve a waiting pull request's runs under the trust policy without the maintainer's approval of the head, so CI runs before any review. */ approveBeforeReview?: boolean; /** 0.26.0 (§21): `"approved"`: runs are approved, on every path, only while the pull request's approval is in force; absent for `"policy"`, the default. */ approveWhen?: "approved"; /** 0.19.0 (§18): rerun the failed jobs of a failed check that is unrelated to the pull request, once per head and failure fingerprint. */ triage?: TriageConfig };
+  ci?: { autoApprove: boolean; trustedWorkflows: string[]; protectedPaths?: string[]; /** 0.17.0 (§17.3): approve a waiting pull request's runs under the trust policy without the maintainer's approval of the head, so CI runs before any review. */ approveBeforeReview?: boolean; /** 0.26.0 (§21): `"approved"`: runs are approved, on every path, only while the pull request's approval is in force; absent for `"policy"`, the default. */ approveWhen?: "approved"; /** 0.27.0 (§22.2): a run held only because it uses an older version of the workflow files gets a fresh one, by merging the base into the branch. */ freshRun?: boolean; /** 0.19.0 (§18): rerun the failed jobs of a failed check that is unrelated to the pull request, once per head and failure fingerprint. */ triage?: TriageConfig };
   /**
    * Describe's classifier (§13.3): a read-only agent job that picks the kind label a pull request lacks, among the labels
    * `routing` names, from its title, description and a bounded diff. Off unless this section is present.
@@ -81,7 +81,7 @@ export interface MaintainSection {
    * "would merge" without writing; `blockLabels` are labels that stop a merge; `summarizer` is the agent that rewrites the
    * squash commit's message (without it the pull request's own title is used).
    */
-  merge?: { enabled: boolean; dryRun: boolean; blockLabels: string[]; /** `"committer"`: a pull request the maintainer wrote counts as approved when another committer approved its head (0.9.0). */ selfApproval?: "committer"; /** 0.18.0 (§14.6): approve again, as the maintainer, a pull request whose approval a push dismissed and whose change is unchanged. */ reapproveAfterUpdate?: boolean; /** 0.24.0 (§19): `"queue"` adds a merge-ready pull request to GitHub's merge queue instead of squash-merging it; absent for `"direct"`, the default. */ via?: "queue"; /** With `via: "queue"` only. `maxQueued`: entries this loop keeps in a base's queue at a time; `firstLabel`: pull requests with it are added first. */ queue?: { maxQueued: number; firstLabel?: string }; summarizer?: { harness: string; model?: string; effort?: string; timeoutMs?: number } };
+  merge?: { enabled: boolean; dryRun: boolean; blockLabels: string[]; /** `"committer"`: a pull request the maintainer wrote counts as approved when another committer approved its head (0.9.0). */ selfApproval?: "committer"; /** 0.18.0 (§14.6): approve again, as the maintainer, a pull request whose approval a push dismissed and whose change is unchanged. */ reapproveAfterUpdate?: boolean; /** 0.27.0 (§22.2): restore the maintainer's approval of the exact previous head that a fresh run's own merge of the base dismissed, the diff being exactly the same; nothing else. */ reapproveBaseMerge?: boolean; /** 0.24.0 (§19): `"queue"` adds a merge-ready pull request to GitHub's merge queue instead of squash-merging it; absent for `"direct"`, the default. */ via?: "queue"; /** With `via: "queue"` only. `maxQueued`: entries this loop keeps in a base's queue at a time; `firstLabel`: pull requests with it are added first. */ queue?: { maxQueued: number; firstLabel?: string }; summarizer?: { harness: string; model?: string; effort?: string; timeoutMs?: number } };
   /**
    * Routing a prepared pull request to the stage that acts next (docs/design-pr-maintain.md §15; it folds in pr-triage),
    * contributor loop only: absent or `enabled` false, the graph never routes. `dryRun` reads and decides and records
@@ -281,16 +281,17 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
   if (s.ci !== undefined) {
     need(isObject(s.ci), `${where("ci")} must be { "autoApprove": true, "trustedWorkflows": [".github/workflows/<file>.yml", ...] }`);
     const c = s.ci as Record<string, unknown>;
-    onlyKeys(c, where("ci"), ["autoApprove", "trustedWorkflows", "protectedPaths", "approveBeforeReview", "approveWhen", "triage"]);
+    onlyKeys(c, where("ci"), ["autoApprove", "trustedWorkflows", "protectedPaths", "approveBeforeReview", "approveWhen", "freshRun", "triage"]);
     need(c.approveBeforeReview === undefined || typeof c.approveBeforeReview === "boolean", `${where("ci.approveBeforeReview")} must be true or false (false, the default: with update.scope "all" the maintainer's approval of the head comes before CI is approved)`);
     need(c.approveWhen === undefined || c.approveWhen === "policy" || c.approveWhen === "approved", `${where("ci.approveWhen")} must be "policy" (the default: waiting workflow runs are approved as update.scope and approveBeforeReview say) or "approved" (only once the pull request is approved, under the same trust policy)`);
+    need(c.freshRun === undefined || typeof c.freshRun === "boolean", `${where("ci.freshRun")} must be true or false (true: a pull request whose waiting run uses an older version of the workflow files, which fails the trust policy while the current one passes, has the base merged into its branch for a fresh run; needs merge.reapproveBaseMerge; false, the default: it is held)`);
     need(c.autoApprove === undefined || typeof c.autoApprove === "boolean", `${where("ci.autoApprove")} must be true or false (false, the default: the maintainer approves contributors' workflow runs)`);
     const list = c.trustedWorkflows ?? [];
     need(
       Array.isArray(list) && list.length <= 64 && list.every((w) => typeof w === "string" && WORKFLOW_PATH.test(w)),
       `${where("ci.trustedWorkflows")} must list at most 64 workflow files as .github/workflows/<file>.yml (or .yaml)`,
     );
-    out.ci = { autoApprove: c.autoApprove === true, trustedWorkflows: [...new Set(list as string[])], ...(c.approveBeforeReview === true ? { approveBeforeReview: true } : {}), ...(c.approveWhen === "approved" ? { approveWhen: "approved" } : {}) };
+    out.ci = { autoApprove: c.autoApprove === true, trustedWorkflows: [...new Set(list as string[])], ...(c.approveBeforeReview === true ? { approveBeforeReview: true } : {}), ...(c.approveWhen === "approved" ? { approveWhen: "approved" } : {}), ...(c.freshRun === true ? { freshRun: true } : {}) };
     if (c.triage !== undefined) {
       need(isObject(c.triage), `${where("ci.triage")} must be { "enabled": true, "dryRun": true, "maxRerunsPerDay": 5 }`);
       const t = c.triage as Record<string, unknown>;
@@ -334,14 +335,15 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
 function merging(s: Record<string, unknown>, out: MaintainSection): void {
   need(isObject(s.merge), `${where("merge")} must be { "enabled": true, "summarizer": { "harness": "claude-code", "model": "haiku" } }`);
   const m = s.merge as Record<string, unknown>;
-  onlyKeys(m, where("merge"), ["enabled", "dryRun", "blockLabels", "selfApproval", "reapproveAfterUpdate", "via", "queue", "summarizer"]);
+  onlyKeys(m, where("merge"), ["enabled", "dryRun", "blockLabels", "selfApproval", "reapproveAfterUpdate", "reapproveBaseMerge", "via", "queue", "summarizer"]);
   need(m.enabled === undefined || typeof m.enabled === "boolean", `${where("merge.enabled")} must be true or false (false, the default: a merge-ready pull request is recorded, not merged)`);
   need(m.dryRun === undefined || typeof m.dryRun === "boolean", `${where("merge.dryRun")} must be true or false (true: compose the message and record "would merge", write nothing)`);
   const block = m.blockLabels ?? [];
   need(Array.isArray(block) && block.length <= 20 && block.every(isLabel), `${where("merge.blockLabels")} must list at most 20 label names`);
   need(m.selfApproval === undefined || m.selfApproval === "committer" || m.selfApproval === "none", `${where("merge.selfApproval")} must be "committer" (a pull request the maintainer wrote counts as approved when another committer approved its head) or "none" (the default: only the maintainer's approval counts)`);
   need(m.reapproveAfterUpdate === undefined || typeof m.reapproveAfterUpdate === "boolean", `${where("merge.reapproveAfterUpdate")} must be true or false (true: approve again, as the maintainer, a pull request whose approval a push dismissed when its code and changelog entry are unchanged; false, the default: GraphLoom never submits an approving review)`);
-  const merge: NonNullable<MaintainSection["merge"]> = { enabled: m.enabled === true, dryRun: m.dryRun === true, blockLabels: [...(block as string[])], ...(m.selfApproval === "committer" ? { selfApproval: "committer" as const } : {}), ...(m.reapproveAfterUpdate === true ? { reapproveAfterUpdate: true } : {}) };
+  need(m.reapproveBaseMerge === undefined || typeof m.reapproveBaseMerge === "boolean", `${where("merge.reapproveBaseMerge")} must be true or false (true: give the maintainer's approval again when a fresh run's own merge of the base, and nothing else, dismissed it and the diff is exactly the same; needs the runner config's github.approveTokenEnv; false, the default)`);
+  const merge: NonNullable<MaintainSection["merge"]> = { enabled: m.enabled === true, dryRun: m.dryRun === true, blockLabels: [...(block as string[])], ...(m.selfApproval === "committer" ? { selfApproval: "committer" as const } : {}), ...(m.reapproveAfterUpdate === true ? { reapproveAfterUpdate: true } : {}), ...(m.reapproveBaseMerge === true ? { reapproveBaseMerge: true } : {}) };
   need(m.via === undefined || m.via === "direct" || m.via === "queue", `${where("merge.via")} must be "direct" (GraphLoom squash-merges, the default) or "queue" (a merge-ready pull request is added to GitHub's merge queue)`);
   let queue: { maxQueued: number; firstLabel?: string } = { maxQueued: 3 };
   if (m.queue !== undefined) {

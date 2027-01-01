@@ -5,7 +5,8 @@ export {
   APPROVE_STAGE, CHECK_STAGE, COMMAND, DESCRIBE_STAGE, GRAPH_ID, GRAPH_VERSION, HOLD_LABEL, HOLD_STAGE, INSPECT_STAGE, INTEGRATE_STAGE, MERGE_STAGE, OUTCOME, PUSH_STAGE, REAPPROVE_STAGE, REREVIEW_STAGE, ROUTE_STAGE, TRIAGE_STAGE, STAGE_AWAITING_AUTHOR, STAGE_INTAKE_REVIEW, STAGE_LABELS, STAGE_CODE_REVIEW, REVIEW_PASSED_LABEL, UPDATE_STAGE,
   REQUIREMENT_APPROVED, REQUIREMENT_CHECKED, REQUIREMENT_DESCRIBED, REQUIREMENT_HELD, REQUIREMENT_INSPECTED, REQUIREMENT_INTEGRATED, REQUIREMENT_MERGED, REQUIREMENT_PUSHED, REQUIREMENT_REAPPROVED, REQUIREMENT_REREVIEWED, REQUIREMENT_TRIAGED, REQUIREMENT_UPDATED,
 } from "./constants.js";
-export { approvalGate, approving, branchState, closingIssue, describing, holdComment, holding, holdMarker, updatedPull, updating, type Approving, type NextJob } from "./contributor.js";
+export { approving, type Approving } from "./approve.js";
+export { approvalGate, branchState, closingIssue, describing, holdComment, holding, holdMarker, updatedPull, updating, type NextJob } from "./contributor.js";
 export { ciState, routing, routeHoldComment, routeHoldMarker, type Routing, type RouteOutcome } from "./route.js";
 export { authorResponse, graphloomReviews, judgeAssignment, judgmentText, NECESSITY_ITEM, openItemsOf, parseJudgment, pullCommits, REREVIEW_CONTRACT, reReviewFrom, rereviewing, reviewerOf, type ItemJudgment, type OpenItem, type PostedReview, type ReReviewing, type ReReviewOutcome } from "./rereview.js";
 export { dismissalsOf, filesOf, reapproving, REAPPROVAL_MARKER_PREFIX, reviewsOf, sameChange, standingApproval, type ChangedFile, type Dismissal, type Reapproving, type ReapproveOutcome, type Review, type Sameness, type Standing } from "./reapprove.js";
@@ -15,7 +16,8 @@ export { merging, type Merging, type MergeOutcome, type SummarizeRequest } from 
 export { queueMarker, removalToJudge, removalTriaging, type RemovalOutcome, type RemovalTriage } from "./removal.js";
 export { queueItemOf, queuedBy, queueMode, removedText, standing, type QueueItem, type Standing as QueueStanding } from "./queue.js";
 export { closingLines, coAuthorLines, COMMIT_MESSAGE_CONTRACT, composeCommit, parseCommitText, summarizeAssignment } from "./commitmsg.js";
-export { diffProblem, HOSTED_LABEL, judgeWorkflow, matrixValues, MAX_MATRIX_COMBINATIONS, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, readWorkflow, runnerProblem, runsOnProblem, underPath, type ParsedWorkflow, type WorkflowCall, type WorkflowReading } from "./trust.js";
+export { diffProblem, HOSTED_LABEL, judgeWorkflow, matrixValues, MAX_MATRIX_COMBINATIONS, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, pullRequestTrigger, readWorkflow, runnerProblem, runsOnProblem, underPath, type ParsedWorkflow, type WorkflowCall, type WorkflowReading } from "./trust.js";
+export { candidates, exactlySame, inForceAt, judgeVersion, leftover, versionsOf, VERSION_MARGIN_MS, type BranchVersion } from "./versions.js";
 export { parseYaml, YamlError, type YamlMap, type YamlValue } from "./yaml.js";
 export { advanceMaintain, createGraph, definitionFor, INSPECT_CONTRACT } from "./graph.js";
 export { loopCandidates } from "./loop.js";

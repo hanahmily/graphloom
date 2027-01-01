@@ -27,6 +27,8 @@ export interface GitHubResponse<T> {
   rateLimit: RateLimitSnapshot;
   /** Page number of the `rel="next"` link; undefined when this is the last page. */
   nextPage?: number;
+  /** The `after` cursor of the next page, for an endpoint paged by cursor (the repository activity). */
+  nextAfter?: string;
 }
 
 /** Rate limited: surfaced to the caller with retry timing, never retried here. */
@@ -131,11 +133,13 @@ export async function githubRequest<T>(
   }
 
   const nextPage = parseNextPage(res.headers.get("link"));
+  const nextAfter = parseNextAfter(res.headers.get("link"));
   return {
     status: res.status,
     data: (text === "" ? undefined : JSON.parse(text)) as T,
     rateLimit,
     ...(nextPage !== undefined ? { nextPage } : {}),
+    ...(nextAfter !== undefined ? { nextAfter } : {}),
   };
 }
 
@@ -316,17 +320,24 @@ function describeRetry(rateLimit: RateLimitSnapshot): string {
   return parts.length > 0 ? `; ${parts.join(", ")}` : "";
 }
 
-/** Page number from the `rel="next"` entry of a GitHub Link header. */
-export function parseNextPage(link: string | null): number | undefined {
+/** A query parameter of the `rel="next"` entry of a GitHub Link header. */
+function nextLinkParameter(link: string | null, name: string): string | undefined {
   if (!link) return undefined;
   for (const part of link.split(",")) {
     const match = /<([^>]+)>\s*;\s*rel="next"/.exec(part.trim());
-    if (!match?.[1]) continue;
-    const page = Number.parseInt(new URL(match[1]).searchParams.get("page") ?? "", 10);
-    return Number.isFinite(page) ? page : undefined;
+    if (match?.[1]) return new URL(match[1]).searchParams.get(name) ?? undefined;
   }
   return undefined;
 }
+
+/** Page number from the `rel="next"` entry of a GitHub Link header. */
+export function parseNextPage(link: string | null): number | undefined {
+  const page = Number.parseInt(nextLinkParameter(link, "page") ?? "", 10);
+  return Number.isFinite(page) ? page : undefined;
+}
+
+/** The `after` cursor from the `rel="next"` entry of a GitHub Link header. */
+const parseNextAfter = (link: string | null): string | undefined => nextLinkParameter(link, "after");
 
 function apiMessage(text: string): string {
   let message = text;

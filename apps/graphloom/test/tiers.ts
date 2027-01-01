@@ -70,7 +70,7 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
   },
   "pr-maintain": {
     // The contributor loop's suites are several files (shared harness: `pr-maintain-contributor.ts`), so the shards split them.
-    files: ["test/pr-maintain-e2e.test.ts", "test/pr-maintain-contributor.test.ts", ...["approval", "changelog", "queue", "shapes", "triage"].map((part) => `test/pr-maintain-contributor.${part}.test.ts`)],
+    files: ["test/pr-maintain-e2e.test.ts", "test/pr-maintain-contributor.test.ts", ...["approval", "changelog", "queue", "shapes", "triage", "versions"].map((part) => `test/pr-maintain-contributor.${part}.test.ts`)],
     // pr-maintain vendors the review kit (the issue-fix profile's parser, its runners, the resolver), pushes with the push
     // executor, and in the contributor loop has GitHub update a branch (the push package's update-pull-branch) and
     // puts a pull request in the merge queue (enqueue-pull-request, list-queue-history).

@@ -88,7 +88,8 @@ import {
   UPDATE_PULL_BRANCH,
   UPDATE_STAGE,
 } from "./constants.js";
-import { approvalGate, approving, describing, holding, updatedPull, updating, type ApprovalState, type ApprovePath, type ClassifyRequest, type HoldReason, type NextJob } from "./contributor.js";
+import { approving } from "./approve.js";
+import { approvalGate, describing, holding, updatedPull, updating, type ApprovalState, type ApprovePath, type ClassifyRequest, type HoldReason, type NextJob } from "./contributor.js";
 import { clip, describedBody, observedFile, short, type PullSnapshot } from "./evidence.js";
 import { checking, headFetch, headName, inspection, integration, pushHold, pushing, pushedPull, type Carry, type CheckJob } from "./flow.js";
 import { loopCandidates } from "./loop.js";
@@ -149,7 +150,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_APPROVED,
-      statement: "The head's workflow runs (after an update, the new head the update made, waiting up to 120 s for its first run to appear: none within the wait ends the run as the update did) were read at Approve time, but after an update under update.scope \"all\", or a push, only where the reviews, read again first, show the approval still in force: gone, unread or not all read, no run is approved and the run ends as the update or push did. With none of this head awaiting approval there is nothing to approve. Runs awaiting approval were approved, each bound to the inspected head, only when every condition of the trust policy held: the profile's ci.autoApprove; every waiting run a pull_request run; every waiting run's workflow listed in ci.trustedWorkflows and, read from the base branch with the reusable workflows of this repository it calls, running every job on a literal GitHub-hosted runner label; no changed file under .github/, a protected path, a local action those workflows use or a file their scripts name; and the pull request still open at the inspected head (else superseded). Otherwise the first condition that failed, or a refused approval, goes to Hold, named." +
+      statement: "The head's workflow runs (after an update, the new head the update made, waiting up to 120 s for its first run to appear: none within the wait ends the run as the update did) were read at Approve time, but after an update under update.scope \"all\", or a push, only where the reviews, read again first, show the approval still in force: gone, unread or not all read, no run is approved and the run ends as the update or push did. With none of this head awaiting approval there is nothing to approve. Runs awaiting approval were approved, each bound to the inspected head, only when every condition of the trust policy held: the profile's ci.autoApprove; every waiting run a pull_request run; every waiting run's workflow listed in ci.trustedWorkflows and, in every version of the workflow files it may use (docs/design-pr-maintain.md §22: the test merge it names, or each one the base has had since it was created, and always the base's current one), with the reusable workflows of this repository it calls, running every job on a literal GitHub-hosted runner label; no changed file under .github/, a protected path, a local action those workflows use or a file their scripts name, in any of those versions; and the pull request still open at the inspected head (else superseded). Otherwise the first condition that failed, or a refused approval, goes to Hold, named. A waiting run whose workflow file on the base has no pull_request or pull_request_target trigger any more, or is gone, is neither approved nor a reason to hold." +
+        (profile.maintain.ci?.freshRun === true ? " With ci.freshRun (§22.2), when only an older version failed, GitHub may have merged the base into the branch: then the maintainer's approval was restored, and a run of the new head approved, only when that head is this merge and nothing else and the pull request's own diff is exactly the same." : "") +
         (approvesCiOnApproval(profile.maintain) ? " With ci.approveWhen \"approved\" (docs/design-pr-maintain.md §21) no run is approved on any path unless the pull request's approval is in force as the reviews show it, read again after an update or a push." : ""),
       evidenceSchema: "github-write-v1",
     },
@@ -831,17 +833,19 @@ function approve(ctx: Context, pull: PullSnapshot, told: (summary: string) => st
       return complete(noRuns, told(why), [...before, ...g.refs]);
     }
   }
-  const state = approving(view.evidence, pull, profile, staleUnless(APPROVE_STAGE), executorGranted(view, APPROVE_WORKFLOW_RUN.id) !== false, afterUpdate);
+  const state = approving(view.evidence, pull, profile, staleUnless(APPROVE_STAGE), executorGranted(view, APPROVE_WORKFLOW_RUN.id) !== false, afterUpdate, { update: executorGranted(view, UPDATE_PULL_BRANCH.id) !== false, approve: executorGranted(view, APPROVE_PULL.id) !== false });
   if (!accepted(view, APPROVE_STAGE)) {
     if (state.kind === "job") return sendJob(view, state.job);
-    if (state.kind === "failed") return stop({ needs: "environment", reason: "approval outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the run first, so an approval that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: an approval's outcome is unknown");
+    if (state.kind === "failed") return stop({ needs: "environment", reason: "approval outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads GitHub first, so a write that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: an approval's outcome is unknown");
     return validate({ stageId: APPROVE_STAGE }, `validate Approve: ${state.reason}`);
   }
+  // A fresh run's update gave it a new head (§22.2), which is not the one Describe judged: it is not routed in this run.
+  if (state.kind === "done" && state.fresh === true && (state.outcome === "nothing-to-approve" || state.outcome === "no-runs")) return complete(OUTCOME.updated, told(state.reason), [...before, ...state.refs]);
   // Nothing waits for approval: the pull request is prepared, so it goes on to Route (§15) when routing is on.
   if (!afterUpdate && state.kind === "done" && state.outcome === "nothing-to-approve" && profile.maintain.route?.enabled === true) return routeOrTriage(ctx, pull, told, staleUnless);
   if (state.kind === "done" && state.outcome === "no-runs") return complete(noRuns, told(state.reason), [...before, ...state.refs]);
   if (state.kind === "done") return complete(state.outcome === "approved" ? OUTCOME.approved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.nothingToApprove, told(state.reason), [...before, ...state.refs]);
-  if (state.kind === "hold") return hold(ctx, pull, state.hold, told);
+  if (state.kind === "hold") return hold(ctx, state.pull ?? pull, state.hold, told);
   return supervise({ reason: "Approve is accepted, but its evidence no longer reads back" }, "escalate an Approve that does not read back");
 }
 

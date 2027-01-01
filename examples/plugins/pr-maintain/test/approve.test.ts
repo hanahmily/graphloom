@@ -4,148 +4,27 @@
 /** Approve under the trust policy (docs/design-pr-maintain.md §13.7): each condition failing alone, and all holding. */
 import type { EvidenceRecord, ValidationInput } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
-import { approving, parseMaintainProfile, type NextJob } from "../src/index.js";
+import { approving, parseMaintainProfile } from "../src/index.js";
 import { approvalGate } from "../src/contributor.js";
 import type { PullSnapshot } from "../src/evidence.js";
 import { approvedValidator } from "../src/validators.js";
-import { fixProfile, profileSet } from "./fixture.js";
+import { approvals, BASE, CI, drive, HEAD, HOSTED, ids, maintain, OTHER, profileWith, pull, record, world, WORKFLOWS, type World } from "./approve-world.js";
+import { profileSet } from "./fixture.js";
 
-const HEAD = "a".repeat(40);
-const OTHER = "b".repeat(40);
-const CI = ".github/workflows/ci.yml";
-
-const maintain = (ci: Record<string, unknown> | null) => ({ holds: "label", loop: { author: "maintainer" }, ...(ci !== null ? { ci } : {}) });
-const profileWith = (ci: Record<string, unknown> | null = { autoApprove: true, trustedWorkflows: [CI, ".github/workflows/lint.yml"] }, protectedPaths: string[] = ["api/proto", "go.mod"]) =>
-  parseMaintainProfile(profileSet(maintain(ci), fixProfile({ protectedPaths })));
-
-function pull(fields: Partial<PullSnapshot> = {}): PullSnapshot {
-  return {
-    number: 7, title: "Fix the widget", body: "", state: "open", merged: false, draft: false, url: "", headRef: "fix", headSha: HEAD,
-    headRepository: "fork/widget", baseRef: "main", baseRepository: "acme/widget", author: "contributor", labels: [], milestone: null,
-    maintainerCanModify: true, mergeable: true, mergeableState: "blocked", closes: [], ...fields,
-  };
-}
-
-const HOSTED = `name: CI
-on:
-  pull_request:
-    branches: [main]
-jobs:
-  build:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./tools/setup
-      - run: |
-          ./scripts/test.sh
-          make test
-  call:
-    uses: ./.github/workflows/reusable.yml
-`;
-const REUSABLE = `on: workflow_call
-jobs:
-  inner:
-    runs-on: [macos-15]
-    steps:
-      - run: go test ./...
-`;
-
-interface Run { id: number; event?: string; conclusion?: string | null; status?: string; path?: string; headSha?: string; name?: string }
-interface World {
-  runs: Run[];
-  runsComplete?: boolean;
-  workflows: Record<string, string | undefined>;
-  files: string[];
-  filesComplete?: boolean;
-  head?: string;
-  /** The approve executor's answer per run id (`approved` by default). */
-  approve?: Record<number, Array<{ outcome: string; failure?: string; error?: string }>>;
-  /** A read that fails, by executor id. */
-  failRead?: string;
-  /** Commits of the base touching .github/ since the oldest waiting run. */
-  baseChanges?: string[];
-  /** The run list's total count, when it differs from the runs listed. */
-  totalCount?: number;
-}
-
-const world = (over: Partial<World> = {}): World => ({
-  runs: [{ id: 11, name: "CI" }],
-  workflows: { [CI]: HOSTED, ".github/workflows/reusable.yml": REUSABLE, ".github/workflows/lint.yml": "jobs:\n  lint:\n    runs-on: windows-latest\n" },
-  files: ["server/widget.go", "server/widget_test.go"],
-  ...over,
-});
-
-let seq = 0;
-function record(executorId: string, github: Record<string, unknown> | undefined, failure?: string): EvidenceRecord[] {
-  const operationId = `op-${++seq}`;
-  const producer = { operationId, stageId: "approve", purpose: "diagnostic", readOnly: false, kind: "command", executorId };
-  const out: EvidenceRecord[] = [];
-  if (github !== undefined) out.push({ ref: `ev-${seq}-a`, kind: "other", payload: { github, producer } });
-  if (failure !== undefined) out.push({ ref: `ev-${seq}-f`, kind: "other", payload: { producer, executorFailure: { operationId, stageId: "approve", attempt: 1, status: "failed", summary: failure } } });
-  return out;
-}
-
-/** Answer each job Approve asks for from the world, until it decides; the jobs it sent and the decision. */
-function drive(w: World, profile = profileWith(), granted = true, p = pull(), afterUpdate = false) {
-  let evidence: EvidenceRecord[] = [];
-  const jobs: NextJob[] = [];
-  const tries = new Map<number, number>();
-  for (let i = 0; i < 60; i += 1) {
-    const state = approving(evidence, p, profile, undefined, granted, afterUpdate);
-    if (state.kind !== "job") return { state, jobs, evidence };
-    const job = state.job;
-    jobs.push(job);
-    const id = job.executorId.replace("graphloom.github/", "");
-    if (w.failRead === id) { evidence = [...evidence, ...record(job.executorId, undefined, `${id} failed: 502`)]; continue; }
-    switch (id) {
-      case "list-workflow-runs":
-        evidence = [...evidence, ...record(job.executorId, { items: w.runs.map((r) => ({ id: r.id, name: r.name ?? "CI", event: r.event ?? "pull_request", status: r.status ?? "completed", conclusion: r.conclusion === undefined ? "action_required" : r.conclusion, path: r.path ?? CI, headSha: r.headSha ?? HEAD, createdAt: "2026-12-01T00:00:00Z" })), totalCount: w.totalCount ?? w.runs.length, page: { complete: w.runsComplete ?? true } })];
-        break;
-      case "get-file": {
-        const path = String(job.input.path);
-        const text = w.workflows[path];
-        evidence = [...evidence, ...record(job.executorId, { item: text === undefined ? { found: false, path, ref: job.input.ref, reason: "not-found" } : { found: true, path, ref: job.input.ref, text } })];
-        break;
-      }
-      case "list-commits":
-        evidence = [...evidence, ...record(job.executorId, { items: (w.baseChanges ?? []).map((sha) => ({ sha })), page: { complete: true } })];
-        break;
-      case "list-pull-files":
-        evidence = [...evidence, ...record(job.executorId, { items: w.files.map((path) => ({ path, previousPath: null })), page: { complete: w.filesComplete ?? true } })];
-        break;
-      case "get-pull":
-        evidence = [...evidence, ...record(job.executorId, { item: { number: 7, state: "open", head: { sha: w.head ?? HEAD } } })];
-        break;
-      case "approve-workflow-run": {
-        const runId = Number(job.input.runId);
-        const n = tries.get(runId) ?? 0;
-        tries.set(runId, n + 1);
-        const answer = w.approve?.[runId]?.[n] ?? { outcome: "approved" };
-        evidence = [...evidence, ...record(job.executorId, { operation: "approve-workflow-run", outcome: answer.outcome, target: { runId, expectedHead: job.input.expectedHead }, ...(answer.error !== undefined ? { error: answer.error } : {}) }, answer.failure)];
-        break;
-      }
-      default:
-        throw new Error(`unexpected job ${id}`);
-    }
-  }
-  throw new Error("Approve did not decide");
-}
 /** The operator resumed after a failure, `before` it: the graph drops it, asks again and settles; what Approve's evidence is then. */
 function resumedWith(evidence: EvidenceRecord[], executorId: string, failure: string): EvidenceRecord[] {
   const at = evidence.findIndex((r) => (r.payload as { producer: { executorId: string } }).producer.executorId === executorId);
   return [...evidence.slice(0, at), ...record(executorId, undefined, failure), ...evidence.slice(at)];
 }
-const approvals = (jobs: NextJob[]) => jobs.filter((j) => j.executorId === "graphloom.github/approve-workflow-run");
 
 describe("Approve: every condition holds", () => {
   it("reads the runs, the trusted workflows from the base branch (and the reusable ones they call), the whole diff and the pull request again, then approves each waiting run bound to the head", () => {
     const { state, jobs } = drive(world({ runs: [{ id: 12 }, { id: 11 }, { id: 13, conclusion: "success" }] }));
     expect(state).toMatchObject({ kind: "done", outcome: "approved", reason: expect.stringContaining("approved the 2 waiting workflow run(s)") });
-    expect(jobs.map((j) => j.executorId.replace("graphloom.github/", ""))).toEqual(["list-workflow-runs", "get-file", "get-file", "list-commits", "list-pull-files", "get-pull", "approve-workflow-run", "approve-workflow-run"]);
-    expect(jobs.filter((j) => j.executorId.endsWith("get-file")).map((j) => j.input)).toEqual([
-      { owner: "acme", repo: "widget", path: CI, ref: "main" },
-      { owner: "acme", repo: "widget", path: ".github/workflows/reusable.yml", ref: "main" },
-    ]);
+    expect(ids(jobs)).toEqual(["list-workflow-runs", "get-commit", "list-branch-versions", "compare-commits", "compare-commits", "list-pull-files", "get-pull", "approve-workflow-run", "approve-workflow-run"]);
+    expect(jobs[1]!.input).toEqual({ owner: "acme", repo: "widget", branch: "main", directory: ".github/workflows" });
+    // Five minutes before the oldest waiting run was created.
+    expect(jobs[2]!.input).toMatchObject({ branch: "main", since: "2026-11-30T23:55:00Z", path: ".github" });
     expect(approvals(jobs).map((j) => j.input)).toEqual([
       { owner: "acme", repo: "widget", runId: 11, expectedHead: HEAD, idempotencyKey: "approve-11" },
       { owner: "acme", repo: "widget", runId: 12, expectedHead: HEAD, idempotencyKey: "approve-12" },
@@ -191,7 +70,7 @@ describe("Approve: each condition failing alone holds, naming it, and approves n
   });
 
   it("(3) a workflow not in ci.trustedWorkflows", () => {
-    expect(held(world({ runs: [{ id: 11, path: ".github/workflows/deploy.yml", name: "Deploy" }] }))).toMatchObject({ hold: { id: "approval-workflow" }, reason: expect.stringContaining("workflow run 11 (Deploy, .github/workflows/deploy.yml) is not one of the profile's ci.trustedWorkflows") });
+    expect(held(world({ runs: [{ id: 11, path: ".github/workflows/deploy.yml", name: "Deploy" }], workflows: { ...WORKFLOWS, ".github/workflows/deploy.yml": "on: pull_request\n" } }))).toMatchObject({ hold: { id: "approval-workflow" }, reason: expect.stringContaining("workflow run 11 (Deploy, .github/workflows/deploy.yml) is not one of the profile's ci.trustedWorkflows") });
   });
 
   it("(3) a self-hosted runner, a runner group, an expression or matrix runs-on, a label that is not GitHub-hosted, a remote reusable workflow", () => {
@@ -207,7 +86,7 @@ describe("Approve: each condition failing alone holds, naming it, and approves n
       ["jobs:\n  a:\n    uses: octo/shared/.github/workflows/build.yml@v1\n", /not a workflow of this repository/],
       ["jobs:\n  a:\n    uses: ./.github/workflows/reusable.yml@main\n", /not a workflow of this repository/],
       ["defaults: &d\n  runs-on: ubuntu-latest\njobs:\n  a: *d\n", /cannot be read/],
-      ["on: push\n", /no jobs mapping/],
+      ["on: pull_request\n", /no jobs mapping/],
     ];
     for (const [text, why] of cases) {
       const h = held(world({ workflows: { [CI]: text } }));
@@ -268,8 +147,10 @@ describe("Approve: each condition failing alone holds, naming it, and approves n
     const deep = held(world({ runs: [{ id: 11, path: ".github/workflows/l0.yml" }], workflows: nested(5) }), profileWith({ autoApprove: true, trustedWorkflows: [".github/workflows/l0.yml"] }));
     expect(deep.reason).toMatch(/nested deeper than 4 levels/);
     expect(held(world({ workflows: { [CI]: HOSTED, ".github/workflows/reusable.yml": "jobs:\n  x:\n    runs-on: self-hosted\n" } })).reason).toMatch(/reusable\.yml job x: it runs on a self-hosted runner/);
-    expect(held(world({ workflows: {} })).reason).toMatch(/is not a workflow file on main \(not-found\)/);
-    expect(held(world({ failRead: "get-file" }))).toMatchObject({ hold: { id: "approval-unread" }, reason: expect.stringContaining("could not be read from main") });
+    expect(held(world({ workflows: { [CI]: HOSTED } })).reason).toMatch(/reusable\.yml is not a workflow file on main \(not found\)/);
+    expect(held(world({ workflows: { [CI]: HOSTED, ".github/workflows/reusable.yml": null } }))).toMatchObject({ hold: { id: "approval-unread" }, reason: expect.stringContaining("could not be read on main (too-large)") });
+    expect(held(world({ failRead: "get-commit" }))).toMatchObject({ hold: { id: "approval-unread" }, reason: expect.stringContaining("the workflow files of main could not be read") });
+    expect(held(world({ commits: { [BASE]: { parents: [], complete: false } } }))).toMatchObject({ hold: { id: "approval-unread" } });
   });
 
   it("(4) a change under .github/, under a protected path, in a local action the workflows use, or named by their scripts", () => {
@@ -318,13 +199,6 @@ describe("Approve: each condition failing alone holds, naming it, and approves n
   it("(5) a run list that is not complete (by its pages, or by GitHub's total count) holds: not every run can be bound", () => {
     expect(held(world({ runsComplete: false })).reason).toMatch(/more workflow runs than one read returns/);
     expect(held(world({ totalCount: 1500 })).reason).toMatch(/more workflow runs than one read returns/);
-  });
-
-  it("(3) the base changed .github/ after the oldest waiting run was created: what was read may not be what it runs", () => {
-    const r = drive(world({ baseChanges: ["c".repeat(40)] }));
-    expect(r.state).toMatchObject({ kind: "hold", hold: { id: "approval-runner" }, reason: expect.stringContaining("changed .github/ (cccccccccccc) after the oldest waiting run was created") });
-    expect(r.jobs.find((j) => j.executorId.endsWith("list-commits"))!.input).toMatchObject({ ref: "main", path: ".github", since: "2026-12-01T00:00:00Z" });
-    expect(approvals(r.jobs)).toHaveLength(0);
   });
 
   it("(3) the depth bound holds on every call chain, also one reaching a file read already", () => {
@@ -424,7 +298,7 @@ describe("Approve after Update (§13.7): the new head's runs, waited for", () =>
   });
 
   it("every trust condition still holds on the new head: a run of an untrusted workflow or event, a protected change, holds naming it", () => {
-    const untrusted = after({ runs: [{ id: 21, headSha: NEW, path: ".github/workflows/other.yml" }] });
+    const untrusted = after({ runs: [{ id: 21, headSha: NEW, path: ".github/workflows/other.yml" }], workflows: { ...WORKFLOWS, ".github/workflows/other.yml": "on: pull_request\n" } });
     expect(untrusted.state).toMatchObject({ kind: "hold", hold: { id: "approval-workflow", reason: expect.stringContaining(NEW.slice(0, 12)) } });
     const event = after({ runs: [{ id: 21, headSha: NEW, event: "pull_request_target" }] });
     expect(event.state).toMatchObject({ kind: "hold", hold: { id: "approval-event" } });
@@ -525,7 +399,7 @@ describe("Approve: a failure a resume tried again does not decide (#585)", () =>
   it("a crashed approval, or a workflow file not read, before the resume: the run ends approved, not held", () => {
     const { state, evidence } = drive(world({ runs: [{ id: 11 }, { id: 12 }] }));
     expect(state).toMatchObject({ kind: "done", outcome: "approved" });
-    for (const id of ["graphloom.github/approve-workflow-run", "graphloom.github/get-file"]) {
+    for (const id of ["graphloom.github/approve-workflow-run", "graphloom.github/get-commit"]) {
       expect(approving(resumedWith(evidence, id, "the runner died"), pull(), profileWith())).toMatchObject({ kind: "done", outcome: "approved" });
     }
   });

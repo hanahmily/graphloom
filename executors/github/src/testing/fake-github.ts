@@ -4,6 +4,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
+import { createFakeHistory, type FakeHistory, type FakeRefUpdate } from "./fake-history.js";
+
+export { fakeBranchHead, type FakeGitCommit, type FakeHistory, type FakeRefUpdate } from "./fake-history.js";
 
 export interface FakeIssue {
   number: number;
@@ -69,13 +72,17 @@ export interface FakePull {
   createdAt?: string;
   maintainerCanModify?: boolean;
   /** The head commit's check suites (`action_required`: workflow runs waiting for a maintainer's approval). */
-  checkSuites?: { status: string; conclusion: string | null; updatedAt?: string; /** When the suite was created; the pull request's own creation time when absent. */ createdAt?: string; /** The branch it ran for; GitHub names none for a fork. */ branch?: string; /** Its app; `github-actions` when absent, null for one GitHub does not name. */ app?: string | null; /** How many check runs it has; 1 when absent, null when GitHub does not say. */ checkRuns?: number | null }[];
+  checkSuites?: { status: string; conclusion: string | null; updatedAt?: string; /** When the suite was created; the pull request's own creation time when absent. */ createdAt?: string; /** The branch it ran for; GitHub names none for a fork. */ branch?: string; /** Its app; `github-actions` when absent, null for one GitHub does not name. */ app?: string | null; /** How many check runs it has; 1 when absent, null when GitHub does not say. */ checkRuns?: number | null; /** The workflow run it is of (GraphQL `workflowRun`): its file and event; none when absent. */ workflow?: { path: string; event?: string } }[];
   /** The head commit's statuses (`GET .../commits/:sha/status`); the combined state is derived (failure/error > pending > success). */
   commitStatuses?: { context: string; state: "success" | "failure" | "error" | "pending" }[];
   /** Each reviewer's latest review, as list-pull-states returns them (GraphQL `latestReviews`). */
   latestReviews?: { user: string; state: string; commit?: string; association?: string }[];
   /** Each reviewer's standing decision (GraphQL `latestOpinionatedReviews`): the approvals and requests for changes of `latestReviews` when absent, null for a GitHub that gives none. */
   latestOpinionatedReviews?: { user: string; state: string; commit?: string; association?: string }[] | null;
+  /** GitHub's test merge of the open pull request into its base (`merge_commit_sha`): made of the base's head and the head when absent and it merges, null for none. */
+  testMerge?: string | null;
+  /** The repository dismisses stale approvals: an accepted update dismisses every approval, and the timeline names the new head. */
+  dismissStaleApprovals?: boolean;
   /** Commits of the base branch the head lacks (GitHub's compare `behind_by`); 0 when absent. */
   behindBy?: number;
   /**
@@ -154,6 +161,10 @@ export interface FakePullFile {
   deletions: number;
   /** Absent, as GitHub omits it for a diff too large to render or a binary file. */
   patch?: string;
+  /** Its mode at the head, as the trees of a compared commit show it; 0o100644 when absent. */
+  mode?: number;
+  /** Its mode at the merge base; 0o100644 when absent. */
+  previousMode?: number;
 }
 
 export interface FakeCommit {
@@ -221,6 +232,8 @@ export interface FakeFile {
   /** The ref the file exists at; every ref when absent. A request without a ref reads "main". */
   ref?: string;
   content: string | Buffer;
+  /** A symbolic link, as the version reads (GraphQL) show it. */
+  symlink?: boolean;
   /** Report this size instead of the real one, as GitHub does for a file too large to return inline. */
   size?: number;
 }
@@ -259,6 +272,10 @@ export interface FakeWorkflowRun {
   actor?: string;
   /** Pull requests the run belongs to. */
   pullNumbers?: number[];
+  /** Its check suite; the n-th suite of a pull request's head is 7000 + n. */
+  checkSuiteId?: number;
+  /** The reusable workflows it calls, each with the commit it was taken from (`referenced_workflows`). */
+  referencedWorkflows?: { path: string; sha: string; ref?: string }[];
   /**
    * How `POST .../approve` answers: `approve` (the default) approves it; `forbidden` is a 403 with nothing applied;
    * `raced` is a 403 because somebody approved it just before (the run no longer waits).
@@ -338,6 +355,10 @@ export interface FakeGitHub {
   pullCommits: Map<number, FakeCommit[]>;
   /** Per head commit: the files `GET /compare/<base>...<sha>` lists (the change from the merge base to that commit); a commit not listed answers with the files of key "*", else none. */
   compareFiles: Map<string, FakePullFile[]>;
+  /** Per head commit: the merge base `GET /compare/<base>...<sha>` names; the root of every history when absent. */
+  mergeBases: Map<string, string>;
+  /** The branches' updates and commits, served at `/activity` and through GraphQL's `object(expression:)`. */
+  history: FakeHistory;
   reviewComments: Map<number, FakeReviewComment[]>;
   /** Served through GraphQL, which the fake answers at `/graphql`. */
   reviewThreads: Map<number, FakeThread[]>;
@@ -378,6 +399,8 @@ export interface FakeGitHub {
   close(): Promise<void>;
 }
 
+/** The commit every history starts from. */
+const ROOT = "m".repeat(40);
 /** Login the fake treats as the token's user; it cannot review its own pull requests. */
 export const FAKE_VIEWER = "graphloom-bot";
 
@@ -392,6 +415,8 @@ export async function startFakeGitHub(
     repositories?: FakeRepository[];
     workflowRuns?: FakeWorkflowRun[];
     branchCommits?: FakeBranchCommit[];
+    /** When each version of a branch landed, oldest first; a branch with none has had one head since long ago. */
+    refUpdates?: FakeRefUpdate[];
     jobs?: FakeJob[];
     jobLogs?: Record<number, string | "expired">;
     /** Base branches with a merge queue. */
@@ -409,6 +434,8 @@ export async function startFakeGitHub(
   const labels = [...(seed.labels ?? [])];
   const milestones = [...(seed.milestones ?? [])];
   const files = [...(seed.files ?? [])];
+  const history = createFakeHistory(files, () => pulls.map((p) => p.base), seed.refUpdates);
+  const mergeBases = new Map<string, string>();
   const comments = new Map<number, FakeComment[]>();
   const timeline = new Map<number, FakeTimelineEvent[]>();
   const closingPulls = new Map<number, FakeClosingPull[]>();
@@ -525,6 +552,23 @@ export async function startFakeGitHub(
   const ancestors = new Map<string, Set<string>>();
   /** Per pull request number, an accepted update not yet visible: the new head and the reads left before it shows. */
   const pendingUpdates = new Map<number, { head: string; reads: number }>();
+  /** An object of the history; the directories of a compared commit also hold the files its compare lists, and those of a merge base the files as they were. */
+  const objectAt = (expression: string): Record<string, unknown> | null => {
+    const object = history.object(expression);
+    const [, sha = "", dir = ""] = /^([0-9a-z]{40}):(.*)$/.exec(expression) ?? [];
+    const isBase = sha === ROOT || [...mergeBases.values()].includes(sha) || pulls.some((p) => history.contains(p.base, sha));
+    const files = isBase
+      ? [...compareFiles.values()].flat().flatMap((f) => (f.status === "added" ? [] : [{ path: f.previousFilename ?? f.filename, mode: f.previousMode }]))
+      : (compareFiles.get(sha) ?? compareFiles.get("*") ?? []).flatMap((f) => (f.status === "removed" ? [] : [{ path: f.filename, mode: f.mode }]));
+    const here = files.filter((f) => f.path.split("/").slice(0, -1).join("/") === dir);
+    if (sha === "" || here.length === 0 || (object !== null && object.__typename !== "Tree")) return object;
+    const names = new Map(((object?.entries as Array<{ name: string }> | undefined) ?? []).map((e) => [e.name, e]));
+    for (const f of here) {
+      const name = f.path.split("/").at(-1)!;
+      names.set(name, { ...(names.get(name) ?? { type: "blob", oid: "0".repeat(40) }), name, ...(f.mode !== undefined || !names.has(name) ? { mode: f.mode ?? 0o100644 } : {}) } as { name: string });
+    }
+    return { __typename: "Tree", oid: "0".repeat(40), ...object, entries: [...names.values()] };
+  };
   const requests: FakeRequest[] = [];
   let rateLimited = 0;
   let graphqlErrors = 0;
@@ -574,13 +618,29 @@ export async function startFakeGitHub(
     const old = pull.headSha ?? "abc123";
     const head = createHash("sha1").update(`update ${old} ${pull.base}`).digest("hex");
     ancestors.set(head, new Set([old, ...(ancestors.get(old) ?? [])]));
+    history.commits.set(head, { parents: [old, history.headOf(pull.base)] });
     const delay = pull.updateDelayReads ?? 0;
     if (pull.updateRuns !== undefined) pendingRuns.push({ head, runs: pull.updateRuns.map((r) => ({ ...r, headSha: head })), reads: pull.updateRunsDelayReads ?? 0, pull });
     if (delay > 0) pendingUpdates.set(pull.number, { head, reads: delay });
     else { pull.headSha = head; pull.behindBy = 0; }
     pull.updatedAt = touch();
     suitesOfNewHead(pull, pull.updatedAt);
+    if (pull.dismissStaleApprovals === true) {
+      const stale = (reviews.get(pull.number) ?? []).filter((r) => r.state === "APPROVED");
+      for (const r of stale) r.state = "DISMISSED";
+      timeline.set(pull.number, [...(timeline.get(pull.number) ?? []), ...stale.map((r) => ({ event: "review_dismissed", created_at: pull.updatedAt, actor: { login: "github-actions" }, dismissed_review: { review_id: r.id, state: "approved", dismissal_commit_id: head } }))]);
+    }
     return { status: 202, message: "Updating pull request branch." };
+  }
+
+  /** GitHub's test merge of an open pull request that merges: a commit whose parents are the base's head and the head. */
+  function testMergeOf(pull: FakePull): string | null {
+    if (pull.testMerge !== undefined) return pull.testMerge;
+    if (pull.state !== "open" || pull.merged === true || pull.mergeable !== "MERGEABLE") return null;
+    const parents = [history.headOf(pull.base), pull.headSha ?? "abc123"];
+    const sha = createHash("sha1").update(`test merge ${parents.join(" ")}`).digest("hex");
+    history.commits.set(sha, { parents });
+    return sha;
   }
 
   /** GitHub starts the checks of a new head anew: the pull request's suites, whatever they say, are now that head's. */
@@ -789,6 +849,17 @@ export async function startFakeGitHub(
           repository.queue = queue === undefined ? null : { entries: { totalCount: queue.length, nodes: queue.slice(0, 100).map((e, i) => ({ ...rawQueueEntry(e, i), pullRequest: { number: e.number } })) } };
         }
         return send(res, 200, { data: { repository }, ...(missing.length > 0 ? { errors: missing.map((n) => ({ type: "NOT_FOUND", message: `Could not resolve to a PullRequest with the number of ${n}.` })) } : {}) });
+      }
+      if ((gq.query ?? "").includes("object(expression: $")) {
+        const repository = Object.fromEntries([...(gq.query ?? "").matchAll(/(\w+): object\(expression: \$(\w+)\)/g)].map(([, alias, name]) => [alias, objectAt(String(gq.variables?.[name!]))]));
+        return send(res, 200, { data: { repository } });
+      }
+      if ((gq.query ?? "").includes("nodes(ids: $ids)")) {
+        const suites = new Map(pulls.flatMap((p) => (p.checkSuites ?? []).map((c, i) => [suiteId(p, i), c] as const)));
+        return send(res, 200, { data: { nodes: ((gq.variables?.ids ?? []) as string[]).map((id) => {
+          const workflow = suites.get(id)?.workflow;
+          return suites.has(id) ? { id, workflowRun: workflow === undefined ? null : { event: workflow.event ?? "pull_request", file: { path: workflow.path } } } : null;
+        }) } });
       }
       graphql(res, gq, pulls, reviewThreads, issues, closingPulls, milestones, pullFiles, (p) => ({ isMergeQueueEnabled: mergeQueues.has(p.base), mergeQueueEntry: queueEntryOf(p) }));
       return;
@@ -1088,8 +1159,21 @@ export async function startFakeGitHub(
       const spec = parts.slice(4).join("/");
       const [base = "", head = ""] = spec.split("...");
       const pull = pulls.find((p) => (p.headSha ?? "abc123") === head);
-      const behind = base === head || (ancestors.get(head)?.has(base) ?? false) ? 0 : pull !== undefined && pull.base === base ? (pull.behindBy ?? 0) : 1;
-      return send(res, 200, { status: behind === 0 ? "ahead" : "diverged", behind_by: behind, ahead_by: 1, merge_base_commit: { sha: "m".repeat(40) }, files: (compareFiles.get(head) ?? compareFiles.get("*") ?? []).map(rawPullFile) });
+      // The root of every history, where a head starts from unless `mergeBases` says otherwise.
+      const inBranch = base === ROOT || (!/^[0-9a-f]{40}$/.test(head) && history.contains(head, base));
+      const behind = base === head || inBranch || (ancestors.get(head)?.has(base) ?? false) ? 0 : pull !== undefined && pull.base === base ? (pull.behindBy ?? 0) : 1;
+      return send(res, 200, { status: behind === 0 ? "ahead" : "diverged", behind_by: behind, ahead_by: 1, merge_base_commit: { sha: mergeBases.get(head) ?? ROOT }, files: (compareFiles.get(head) ?? compareFiles.get("*") ?? []).map(rawPullFile) });
+    }
+    if (resource === "activity" && method === "GET") {
+      const updates = history.updatesOf((url.searchParams.get("ref") ?? "").replace(/^refs\/heads\//, ""));
+      const start = Number(url.searchParams.get("after") ?? "0");
+      const end = start + Number(url.searchParams.get("per_page") ?? "30");
+      if (end < updates.length) {
+        const next = new URL(url);
+        next.searchParams.set("after", String(end));
+        res.setHeader("link", `<${next.toString()}>; rel="next"`);
+      }
+      return send(res, 200, updates.slice(start, end).map((u) => ({ before: u.before, after: u.after, ref: `refs/heads/${u.ref}`, timestamp: u.timestamp, activity_type: u.type })));
     }
     if (resource === "commits" && id === undefined && method === "GET") {
       const ref = url.searchParams.get("sha") ?? "main";
@@ -1196,7 +1280,7 @@ export async function startFakeGitHub(
       const pull = pulls.find((p) => p.number === Number(id));
       if (!pull) return send(res, 404, { message: "Not Found" });
       readPull(pull);
-      send(res, 200, rawPull(owner, repo, pull, milestoneOf));
+      send(res, 200, { ...rawPull(owner, repo, pull, milestoneOf), ...(pull.merged === true ? {} : { merge_commit_sha: testMergeOf(pull) }) });
       return;
     }
     send(res, 404, { message: "Not Found" });
@@ -1227,6 +1311,8 @@ export async function startFakeGitHub(
     pullFiles,
     pullCommits,
     compareFiles,
+    mergeBases,
+    history,
     reviewComments,
     reviewThreads,
     checkRuns,
@@ -1287,6 +1373,8 @@ function rawRunOf(owner: string, repo: string): (r: FakeWorkflowRun) => Record<s
     head_branch: r.branch ?? "main",
     actor: { login: r.actor ?? "octocat" },
     pull_requests: (r.pullNumbers ?? []).map((number) => ({ number })),
+    ...(r.checkSuiteId !== undefined ? { check_suite_id: r.checkSuiteId } : {}),
+    ...(r.referencedWorkflows !== undefined ? { referenced_workflows: r.referencedWorkflows } : {}),
     html_url: `https://github.com/${owner}/${repo}/actions/runs/${r.id}`,
   });
 }
@@ -1419,6 +1507,9 @@ function rawPull(owner: string, repo: string, pull: FakePull, milestoneOf: Miles
     maintainer_can_modify: pull.maintainerCanModify ?? false,
   };
 }
+
+/** The GraphQL id of a pull request's n-th check suite. */
+const suiteId = (p: FakePull, index: number): string => `CS_${p.number}_${index}`;
 
 /** GitHub's `statusCheckRollup` of a fake pull's head: failure, pending (a suite with check runs not completed, or a status pending) or success; null with no check at all. */
 function rollupOf(p: FakePull): { state: string } | null {
@@ -1615,7 +1706,7 @@ function graphql(
                   const standing = p.latestOpinionatedReviews === undefined ? (p.latestReviews ?? []).filter((r) => ["approved", "changes_requested"].includes(r.state.toLowerCase())) : p.latestOpinionatedReviews;
                   return { latestReviews: nodes(p.latestReviews), latestOpinionatedReviews: standing === null ? null : nodes(standing) };
                 })(),
-                commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase(), ...(c.updatedAt !== undefined ? { updatedAt: c.updatedAt } : {}), app: c.app === null ? null : { slug: c.app ?? "github-actions" }, checkRuns: c.checkRuns === null ? null : { totalCount: c.checkRuns ?? 1 } })) }, statusCheckRollup: rollupOf(p) } }] },
+                commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c, i) => ({ id: suiteId(p, i), status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase(), ...(c.updatedAt !== undefined ? { updatedAt: c.updatedAt } : {}), app: c.app === null ? null : { slug: c.app ?? "github-actions" }, checkRuns: c.checkRuns === null ? null : { totalCount: c.checkRuns ?? 1 } })) }, statusCheckRollup: rollupOf(p) } }] },
               };
             }),
             pageInfo: { hasNextPage: end < all.length, endCursor: end < all.length ? cursorOf(end) : null },

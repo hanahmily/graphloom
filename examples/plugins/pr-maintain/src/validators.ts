@@ -7,7 +7,8 @@
  */
 import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
 import { pullSnapshot } from "./evidence.js";
-import { approvalGate, approving, ciApprovalWritten, describing, holding, updatedPull, updating, type ApprovePath, type HoldReason } from "./contributor.js";
+import { approving, type Approving } from "./approve.js";
+import { approvalGate, ciApprovalWritten, describing, holding, updatedPull, updating, type ApprovePath, type HoldReason } from "./contributor.js";
 import { checking, inspection, integration, pushedPull, pushHold, pushing } from "./flow.js";
 import { routing } from "./route.js";
 import { rereviewing } from "./rereview.js";
@@ -250,6 +251,7 @@ export function holdReason(all: EvidenceRecord[], pull: NonNullable<ReturnType<t
   const d = describing(all, pull, profile);
   if (d.kind !== "done") return undefined;
   const of = (hold: HoldReason | undefined, at: typeof pull = pull) => (hold === undefined ? undefined : { ...hold, pull: at });
+  const approveHold = (a: Approving, at: typeof pull) => (a.kind === "hold" ? of(a.hold, a.pull ?? at) : undefined);
   if (d.route === "hold") return of(d.hold);
   // A changelog-only conflict, whether Describe saw it or GitHub's branch update reported it: Integrate, Push, then Approve for the pushed head.
   const integrate = (): (HoldReason & { pull: typeof pull }) | undefined => {
@@ -261,7 +263,7 @@ export function holdReason(all: EvidenceRecord[], pull: NonNullable<ReturnType<t
     const after = pushedPull(all, pull, digest);
     if (after === undefined) return undefined;
     const a = approving(all, after, profile, undefined, false, true);
-    return a.kind === "hold" ? of(a.hold, after) : undefined;
+    return approveHold(a, after);
   };
   if (d.route === "integrate") return integrate();
   if (d.route === "update") {
@@ -270,11 +272,10 @@ export function holdReason(all: EvidenceRecord[], pull: NonNullable<ReturnType<t
     const after = updatedPull(all, pull, profile);
     if (after === undefined) return undefined;
     const a = approving(all, after, profile, undefined, false, true);
-    return a.kind === "hold" ? of(a.hold, after) : undefined;
+    return approveHold(a, after);
   }
   if (d.route === "approve") {
-    const a = approving(all, pull, profile);
-    return of(a.kind === "hold" ? a.hold : undefined);
+    return approveHold(approving(all, pull, profile), pull);
   }
   return undefined;
 }

@@ -84,6 +84,18 @@ describe("the profile", () => {
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { enabled: true } })).maintain.merge).not.toHaveProperty("reapproveAfterUpdate");
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { reapproveAfterUpdate: false } })).maintain.merge).not.toHaveProperty("reapproveAfterUpdate");
     expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { reapproveAfterUpdate: "yes" } }))).toThrow(/merge.reapproveAfterUpdate must be true or false/);
+    // ci.freshRun and merge.reapproveBaseMerge (§22.2): off unless true, neither turning on the other or reapproveAfterUpdate.
+    const both = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, ci: { autoApprove: true, freshRun: true }, merge: { enabled: true, reapproveBaseMerge: true } })).maintain;
+    expect(both.ci).toMatchObject({ freshRun: true });
+    expect(both.merge).toMatchObject({ reapproveBaseMerge: true });
+    expect(both.merge).not.toHaveProperty("reapproveAfterUpdate");
+    for (const value of [undefined, false]) {
+      const off = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, ci: { autoApprove: true, freshRun: value }, merge: { enabled: true, reapproveAfterUpdate: true, reapproveBaseMerge: value } })).maintain;
+      expect(off.ci).not.toHaveProperty("freshRun");
+      expect(off.merge).not.toHaveProperty("reapproveBaseMerge");
+    }
+    expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, ci: { freshRun: "yes" } }))).toThrow(/ci.freshRun must be true or false/);
+    expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { reapproveBaseMerge: 1 } }))).toThrow(/merge.reapproveBaseMerge must be true or false/);
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" } })).maintain.merge).toBeUndefined();
     const routed = (route: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "m" }, routing: { feature: ["enhancement"], fix: ["bug"] }, route });
     expect(parseMaintainProfile(routed({ enabled: true })).maintain.route).toEqual({ enabled: true, dryRun: false });

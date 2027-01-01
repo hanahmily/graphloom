@@ -8,6 +8,8 @@
 
 /** A check suite as `list-check-suites` and `list-pull-states` give it; an older executor leaves `app` or `checkRuns` out. */
 export interface Suite {
+  /** Its number (`list-check-suites` alone names it), which a workflow run refers to. */
+  id?: unknown;
   status?: unknown;
   conclusion?: unknown;
   app?: unknown;
@@ -32,3 +34,9 @@ export function countedSuites<T extends Suite>(suites: readonly T[]): { counted:
 
 /** What a reason says of the suites left out. */
 export const ignoredText = (ignored: number): string => `${ignored} check suite(s) of apps other than ${GITHUB_ACTIONS} ignored: not completed and without a check run`;
+
+/**
+ * GitHub Actions' suite of a workflow run that waits for a maintainer's approval and has started nothing. Whether the run is a leftover
+ * (versions.ts) is for who knows its workflow; with check runs, an earlier attempt of it said something, so it counts.
+ */
+export const awaitsApproval = (s: Suite): boolean => s.status === "completed" && s.conclusion === "action_required" && s.checkRuns === 0 && typeof s.app === "string" && s.app.toLowerCase() === GITHUB_ACTIONS;

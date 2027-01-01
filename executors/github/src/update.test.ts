@@ -61,7 +61,7 @@ describe("update-pull-branch", () => {
     const server = await fake({ updateDelayReads: 1 });
     const r = await run(server);
     expect(r.status, r.summary).toBe("ok");
-    expect(github(r)).toMatchObject({ operation: "update-pull-branch", outcome: "updated", method: "merge", expectedHead: HEAD });
+    expect(github(r)).toMatchObject({ operation: "update-pull-branch", outcome: "updated", sent: true, method: "merge", expectedHead: HEAD });
     const newHead = github(r).newHead as string;
     expect(newHead).toMatch(/^[0-9a-f]{40}$/);
     expect(newHead).not.toBe(HEAD);
@@ -120,7 +120,7 @@ describe("update-pull-branch", () => {
     const server = await fake();
     server.dropAfterNextWrite();
     const r = await run(server);
-    expect(github(r)).toMatchObject({ outcome: "updated" });
+    expect(github(r)).toMatchObject({ outcome: "updated", sent: false });
     expect(server.requests.filter((q) => q.method === "PUT")).toHaveLength(1);
   });
 
@@ -136,7 +136,7 @@ describe("update-pull-branch", () => {
     const server = await fake();
     expect(github(await run(server))).toMatchObject({ outcome: "updated" });
     const again = await run(server);
-    expect(github(again)).toMatchObject({ outcome: "updated" });
+    expect(github(again)).toMatchObject({ outcome: "updated", sent: false });
     expect(server.requests.filter((q) => q.method === "PUT")).toHaveLength(1);
   });
 
