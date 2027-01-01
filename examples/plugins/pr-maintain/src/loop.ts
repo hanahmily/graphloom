@@ -469,8 +469,12 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const behindDue = updateWanted && pending === undefined;
     // A documents-only pull request has branch work only to be brought up to date once approved (Describe ends the rest).
     const branchWork = documentsOnly ? behindDue : conflicting || behindDue;
-    // Merge-ready (§14): approved by the maintainer on this head, GitHub says clean, every check passed.
-    const mergeReady = m.merge !== undefined && !conflicting && p.mergeState === "clean" && approved && p.suitesPassed;
+    // Merge-ready (§14): approved by the maintainer on this head, GitHub says clean, every check passed. Or GitHub says unstable, and a leftover
+    // waiting run is all that is not passing (§22.3): its rollup of every check and commit status is success.
+    const unstable = p.mergeState === "unstable" && p.leftovers > 0 && p.ciState === "success";
+    const mergeReady = m.merge !== undefined && !conflicting && (p.mergeState === "clean" || unstable) && approved && p.suitesPassed;
+    // Its own subject: no earlier run of this head, which may have ended on that state, stands for it.
+    const mergeHead = unstable ? `${head}-leftover` : head;
     if (history !== undefined && mergeReady) {
       // Added to the merge queue (§19.4), or why not. Nothing here merges it directly.
       const block = m.merge!.blockLabels.find((b) => labels.includes(b.toLowerCase()));
@@ -479,7 +483,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
       const first = m.merge!.queue?.firstLabel !== undefined && labels.includes(m.merge!.queue.firstLabel.toLowerCase());
       const live = m.merge!.enabled && !m.merge!.dryRun;
       const onBase = p.baseSha !== null ? `-${p.baseSha.slice(0, 12)}` : "";
-      const offer: QueueOffer = { number: p.number, first, base: p.baseRef, key: `${head}-queue${live ? `${onBase}-live` : ""}`, taskArgs: [`${ref} at ${p.headSha}`], skip: (reason: string) => skip(head, reason), place: true };
+      const offer: QueueOffer = { number: p.number, first, base: p.baseRef, key: `${mergeHead}-queue${live ? `${onBase}-live` : ""}`, taskArgs: [`${ref} at ${p.headSha}`], skip: (reason: string) => skip(head, reason), place: true };
       if (!history.read) { offers.push(offer); continue; }
       const item = history.items.get(p.number);
       const s = item !== undefined && item.headSha === p.headSha ? standing(item) : undefined;
@@ -512,7 +516,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // Route and Re-review still read a leftover run's suite as CI that has not finished, so where they read CI they wait for it as before.
     const runsFirst = noCi ? approveRuns : p.awaitingApproval || p.leftovers > 0;
     const reasons = [
-      ...(mergeReady ? [`approved by ${loop.author}, clean and every check passed: ready to merge`] : []),
+      ...(mergeReady ? [`approved by ${loop.author}, ${unstable ? "unstable only for a leftover run" : "clean"} and every check passed: ready to merge`] : []),
       ...(branchWork ? [conflicting ? "conflicts with its base" : scopeAll && !approved && !labels.includes(REVIEW_PASSED_LABEL) ? `behind its base (update.scope: all${inForce ? `, approved by ${loop.author}` : ", CI not approved without the maintainer's approval"})` : `behind its base and about to merge (${approved ? `approved by ${loop.author}` : REVIEW_PASSED_LABEL})`] : []),
       ...(approveRuns ? ["runs await approval"] : []),
       ...(lacksKind ? ["no kind label"] : []),
@@ -604,7 +608,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const plainKey = approveRuns ? `${head}${approvalSubject(profile, p, approved, pending)}` : head;
     // Branch work paused by a pending review is its own subject: the run ends without the work, and the work is still due once the label is gone.
     const pausedConflict = conflicting && pending !== undefined;
-    const key = approvedRed ? approvedKey : routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}${pausedConflict ? "-review-pending" : ""}` : plainKey;
+    const key = approvedRed ? approvedKey : routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${mergeHead}-merge-live` : `${mergeHead}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}${pausedConflict ? "-review-pending" : ""}` : plainKey;
     // One real merge per tick (docs/design-pr-maintain.md §14.2): every merge moves the base, and a repository that requires
     // up-to-date branches refuses the next one (405). `-merge-live` subjects share an exclusivity group, lowest pull request
     // number first, so the loop starts the first that can start (one the hub already ran does not use the slot) and defers the

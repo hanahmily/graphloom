@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-/** A waiting run whose workflow the base no longer runs for pull requests holds nothing back (docs/design-pr-maintain.md §22.3), in the loop's listing and in Merge; Approve's side is in versions.test.ts. */
+/** A waiting run whose workflow the base no longer runs for pull requests holds nothing back (docs/design-pr-maintain.md §22.3), in the loop's listing, Describe and Merge; Approve's side is in versions.test.ts. */
 import type { EvidenceRecord, LoopCandidatesInput } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
-import { leftover, loopCandidates, merging, parseMaintainProfile, pullRequestTrigger } from "../src/index.js";
+import { describing, leftover, loopCandidates, merging, parseMaintainProfile, pullRequestTrigger } from "../src/index.js";
 import type { PullSnapshot } from "../src/evidence.js";
 import { profileSet } from "./fixture.js";
 
@@ -77,6 +77,39 @@ describe("the loop", () => {
     for (const bases of [[], [{ ...gone, problem: "no branch main" }], [{ ...gone, ref: "release" }]]) expect(keys(call(profileSet(section()), [pull(suites)], bases))).toEqual([`${key}-ci-approval`]);
   });
 
+  describe("a head GitHub calls unstable", () => {
+    const gone = [base({ found: false, text: null })];
+    const LIVE = { merge: { enabled: true } };
+    const unstable = (fields: Obj = {}, checkSuites: unknown = suites) => pull(checkSuites, { mergeState: "unstable", ...fields });
+
+    it("is merge-ready when a leftover run explains it, under a subject no earlier run of the head had", () => {
+      expect(keys(call(profileSet(section()), [unstable()], gone))).toEqual([`${key}-leftover-merge`]);
+      expect(keys(call(profileSet(section(LIVE)), [unstable()], gone))).toEqual([`${key}-leftover-merge-live`]);
+      // A clean one keeps its subject.
+      expect(keys(call(profileSet(section(LIVE)), [pull(suites)], gone))).toEqual([`${key}-merge-live`]);
+    });
+
+    it.each<[string, Obj, unknown?]>([
+      ["no leftover run", {}, [passed]],
+      ["a waiting run that still has its trigger", {}, [...suites, { ...waiting, workflow: { event: "pull_request", path: ".github/workflows/ci.yml" } }]],
+      ["nothing but the leftover run", {}, [suites[1]]],
+      ["a failing suite", {}, [...suites, { ...passed, conclusion: "failure" }]],
+      ["a running suite", {}, [...suites, { ...passed, status: "in_progress", conclusion: null }]],
+      ["a pending rollup", { ciState: "pending" }],
+      ["a failing rollup", { ciState: "failure" }],
+      ["no rollup", { ciState: null }],
+      ["an approval of another commit", { reviews: [{ user: "maintainer", state: "approved", commit: "9".repeat(40), association: "MEMBER" }] }],
+      ["a conflict", { mergeable: "conflicting" }],
+      ["blocked", { mergeState: "blocked" }],
+      ["behind", { mergeState: "behind" }],
+      ["dirty", { mergeState: "dirty" }],
+      ["unknown", { mergeState: "unknown" }],
+    ])("is not with: %s", (_name, fields, checkSuites) => {
+      const got = keys(call(profileSet(section()), [unstable(fields, checkSuites)], gone));
+      expect(got.filter((k) => /-(merge|queue)/.test(k))).toEqual([]);
+    });
+  });
+
   it("does not start a run to approve nothing but a leftover one", () => {
     const r = call(profileSet(section()), [pull(suites, { mergeState: "blocked" })], [base({ found: true, text: PUSH_ONLY })]);
     expect(keys(r)).toEqual([]);
@@ -121,9 +154,9 @@ describe("the subject of a run that approves CI (§22.4)", () => {
 describe("Merge", () => {
   const pull: PullSnapshot = { number: 1, title: "fix: x", body: "", state: "open", merged: false, draft: false, url: "", headRef: "fix", headSha: HEAD, headRepository: "acme/widget", baseRef: "main", baseRepository: "acme/widget", author: "contributor", labels: ["bug"], milestone: null, maintainerCanModify: true, mergeable: true, mergeableState: "clean", closes: [] };
   let seq = 0;
-  const job = (executor: string, github: Obj): EvidenceRecord => ({ ref: `ev-${++seq}`, kind: "other", payload: { github, producer: { operationId: `op-${seq}`, stageId: "merge", purpose: "diagnostic", readOnly: true, kind: "command", executorId: `graphloom.github/${executor}` } } }) as EvidenceRecord;
+  const job = (executor: string, github: Obj, stageId = "merge"): EvidenceRecord => ({ ref: `ev-${++seq}`, kind: "other", payload: { github, producer: { operationId: `op-${seq}`, stageId, purpose: "diagnostic", readOnly: true, kind: "command", executorId: `graphloom.github/${executor}` } } }) as EvidenceRecord;
   const whole = { page: { complete: true } };
-  const upTo = (suites: Obj[]): EvidenceRecord[] => [job("get-pull", { item: { state: "open", draft: false, merged: false, head: { sha: HEAD }, mergeableState: "clean", labels: ["bug"] } }), job("list-pull-reviews", { items: [{ user: "maintainer", state: "APPROVED", commitId: HEAD }], ...whole }), job("list-check-suites", { items: suites, ...whole })];
+  const upTo = (suites: Obj[], mergeableState = "clean"): EvidenceRecord[] => [job("get-pull", { item: { state: "open", draft: false, merged: false, head: { sha: HEAD }, mergeableState, labels: ["bug"] } }), job("list-pull-reviews", { items: [{ user: "maintainer", state: "APPROVED", commitId: HEAD }], ...whole }), job("list-check-suites", { items: suites, ...whole, query: { owner: "acme", repo: "widget", sha: HEAD, perPage: 100 } })];
   const runs = (items: Obj[], page: Obj = whole): EvidenceRecord => job("list-workflow-runs", { items, ...page });
   const files = (file: Obj | undefined, complete = true): EvidenceRecord => job("get-commit", { item: { found: true, sha: "b".repeat(40), parents: [], parentCount: 1, directory: { path: ".github/workflows", complete, files: file === undefined || file.found === false ? [] : [{ path: PUBLISH, ...file }] } } });
   const profile = parseMaintainProfile(profileSet(section()));
@@ -153,5 +186,70 @@ describe("Merge", () => {
     waits([...upTo([passed, waiting]), runs([run], { page: { complete: false } }), files(gone)]);
     waits([...upTo([passed, waiting]), runs([run]), files(gone, false)]);
     waits([...upTo([passed, waiting, { ...waiting, id: 7002 }]), runs([run, { ...run, id: 2, checkSuiteId: 7002, path: ".github/workflows/ci.yml" }]), job("get-commit", { item: { found: true, sha: "b".repeat(40), parents: [], parentCount: 1, directory: { path: ".github/workflows", complete: true, files: [{ path: ".github/workflows/ci.yml", text: "on: pull_request\n" }] } } })]);
+  });
+
+  describe("of a head GitHub calls unstable", () => {
+    const unstable = (suites: Obj[] = [passed, waiting]) => upTo(suites, "unstable");
+    const proof = () => [runs([run]), files({ found: false })];
+    const statuses = (items: Obj[], more: Obj = {}) => job("list-commit-statuses", { state: items.length === 0 ? "pending" : "success", totalCount: items.length, items, complete: true, query: { owner: "acme", repo: "widget", sha: HEAD }, ...more });
+    const commits = () => job("list-pull-commits", { items: [{ message: "fix: x", author: "contributor", authorName: "C" }], ...whole });
+    const ok = { context: "build", state: "success" };
+
+    it("reads the commit statuses once a leftover run explains it, and goes on when none is pending or failing", () => {
+      expect(merging([...unstable(), ...proof()], pull, profile)).toMatchObject({ kind: "job", job: { stageId: "merge", effect: "read", executorId: "graphloom.github/list-commit-statuses", input: { owner: "acme", repo: "widget", sha: HEAD } } });
+      for (const read of [statuses([]), statuses([ok])]) {
+        expect(merging([...unstable(), ...proof(), read], pull, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-pull-commits" } });
+        expect(merging([...unstable(), ...proof(), read, commits()], pull, profile)).toMatchObject({ kind: "done", outcome: "merge-dry-run", reason: expect.stringContaining("unstable only for a leftover run") });
+      }
+    });
+
+    it("never reads the commit statuses of a clean one", () => {
+      expect(merging(upTo([passed]), pull, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-pull-commits" } });
+    });
+
+    it.each<[string, () => EvidenceRecord, string]>([
+      ["a pending status", () => statuses([ok, { context: "scan", state: "pending" }], { state: "pending" }), "a commit status is pending"],
+      ["a failing status", () => statuses([ok, { context: "scan", state: "failure" }], { state: "failure" }), "a commit status is failure"],
+      ["a failing status past those listed", () => statuses([ok], { state: "failure" }), "a commit status is failure"],
+      ["a list that is cut", () => statuses([ok], { complete: false, totalCount: 200 }), "could not be read whole"],
+      ["no list", () => job("list-commit-statuses", {}), "could not be read whole"],
+      ["the statuses of another commit", () => statuses([ok], { query: { owner: "acme", repo: "widget", sha: "9".repeat(40) } }), "could not be read whole"],
+    ])("waits with %s", (_name, read, text) => {
+      expect(merging([...unstable(), ...proof(), read()], pull, profile)).toMatchObject({ kind: "done", outcome: "merge-waiting", reason: expect.stringContaining(text) });
+    });
+
+    it("waits when no leftover run explains it, or another suite did not pass", () => {
+      const waits = (evidence: EvidenceRecord[], text: string) => expect(merging(evidence, pull, profile)).toMatchObject({ kind: "done", outcome: "merge-waiting", reason: expect.stringContaining(text) });
+      waits(unstable([passed]), "unstable, not clean, and no leftover waiting run explains it");
+      waits([...unstable(), runs([run]), files({ found: true, text: "on: pull_request\n" })], "did not pass (action_required)");
+      waits(unstable([passed, waiting, { ...passed, conclusion: "failure" }]), "did not pass (action_required, failure)");
+      waits([...unstable([waiting]), ...proof()], "no check suite that counts");
+    });
+
+    it.each(["blocked", "behind", "dirty", "unknown"])("refuses one that is %s at once", (state) => {
+      expect(merging(upTo([passed, waiting], state).slice(0, 1), pull, profile)).toMatchObject({ kind: "done", outcome: "merge-waiting", reason: expect.stringContaining(`GitHub's merge state is ${state}, not clean`) });
+    });
+
+    it("Describe sends it to Merge on the same proof, and anywhere else as before", () => {
+      const at = (fields: Partial<PullSnapshot> = {}): PullSnapshot => ({ ...pull, milestone: 1 as never, mergeableState: "unstable", ...fields });
+      const inDescribe = (e: EvidenceRecord[]) => e.map((r) => { const p = r.payload as { producer: Obj }; p.producer.stageId = "describe"; return r; });
+      const start = () => inDescribe([job("list-labels", { items: [{ name: "bug" }], ...whole }), job("list-pull-files", { items: [{ filename: "a.go" }], ...whole })]);
+      const suitesRead = (suites: Obj[]) => inDescribe(upTo(suites).slice(2));
+      const reviews = () => inDescribe(upTo([]).slice(1, 2));
+      const step = (e: EvidenceRecord[], fields?: Partial<PullSnapshot>) => describing([...start(), ...e], at(fields), profile);
+      const asks = (e: EvidenceRecord[], executor: string) => expect(step(e)).toMatchObject({ kind: "job", job: { stageId: "describe", effect: "read", executorId: `graphloom.github/${executor}` } });
+      const both = () => suitesRead([passed, waiting]);
+      asks([], "list-check-suites");
+      asks(both(), "list-workflow-runs");
+      asks([...both(), ...inDescribe(proof().slice(0, 1))], "get-commit");
+      asks([...both(), ...inDescribe(proof())], "list-commit-statuses");
+      expect(step([...both(), ...inDescribe([...proof(), statuses([ok])]), ...reviews()])).toMatchObject({ kind: "done", route: "merge", reason: expect.stringContaining("mergeable and approved by maintainer: on to Merge") });
+      const pending = statuses([{ context: "scan", state: "pending" }], { state: "pending" });
+      for (const e of [suitesRead([passed]), suitesRead([passed, waiting, { ...passed, conclusion: "failure" }]), [...both(), ...inDescribe([runs([run]), files({ found: true, text: "on: pull_request\n" })])], [...both(), ...inDescribe([...proof(), pending])]]) {
+        expect(step([...e, ...reviews()])).toMatchObject({ kind: "done", route: "approve" });
+      }
+      // A clean one reads what it always did.
+      expect(step(reviews(), { mergeableState: "clean" })).toMatchObject({ kind: "done", route: "merge" });
+    });
   });
 });

@@ -80,6 +80,52 @@ describe("merge.via: queue puts the pull request in GitHub's merge queue (docs/d
     expect(await tick()).toMatchObject({ candidates: [], skipped: [{ reason: expect.stringContaining("a check suite has not passed") }] });
   }, 120_000);
 
+  it("a head GitHub calls unstable only for a leftover waiting run is listed and queued (§22.3); any other unstable one is neither", async () => {
+    const publish = ".github/workflows/publish.yml";
+    const leftover = { status: "completed", conclusion: "action_required", checkRuns: 0, workflow: { path: publish } };
+    const scene = (pull: Partial<FakePull> = {}, on = "push"): Case => base({
+      merge: VIA,
+      workflowRuns: [{ id: 72, name: "Publish", headSha: HEAD, path: publish, checkSuiteId: 7000 + clean.checkSuites!.length }],
+      baseFiles: [{ path: publish, content: `name: Publish\non: ${on}\njobs: {}\n` }],
+      pull: { ...clean, author: "contributor", milestone: 1, checkSuites: [...clean.checkSuites!, leftover], latestReviews: [{ user: "maintainer", state: "approved", commit: HEAD, association: "MEMBER" }], ...pull },
+    });
+    const plugin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../examples/plugins/pr-maintain");
+    const { loopCandidates } = (await import(/* @vite-ignore */ path.join(plugin, "dist/index.js"))) as { loopCandidates: (input: LoopCandidatesInput) => LoopCandidatesReply };
+    const allowedReads = (JSON.parse(readFileSync(path.join(plugin, "graphloom.manifest.json"), "utf8")) as { loop: { reads: string[] } }).loop.reads;
+    const keys = async (github: FakeGitHub) => {
+      const host = await createLoopReadHost({ config: { github: { tokenEnv: "READ_TOKEN", baseUrl: github.baseUrl } }, env: { READ_TOKEN: "read-token" }, loopName: "maintain", tickId: "t1" });
+      try {
+        const out = await evaluate({ hook: async (input) => loopCandidates(input), read: (read) => host.read(read, new AbortController().signal) }, { protocol: 1, profile: profile(undefined, undefined, VIA), now: "2027-01-01T10:00:00.000Z", allowedReads });
+        return (out as { candidates: Array<{ key: string }> }).candidates.map((c) => c.key);
+      } finally {
+        await host.close();
+      }
+    };
+
+    const dry = await run("prc-queue-leftover-dry", { ...scene(), merge: { ...VIA, dryRun: true } });
+    expect(dry.report.outcome, dry.report.blocker).toMatchObject({ label: "queue-dry-run" });
+    expect(dry.report.blocker).toContain("unstable only for a leftover run");
+    // The real tick lists it, and the run it starts queues it.
+    expect(await keys(dry.github)).toEqual([expect.stringMatching(new RegExp(`^github:acme/widget#7@${HEAD.slice(0, 12)}-leftover-queue(-[0-9a-f]{12})?-live$`))]);
+    const { report, github } = await run("prc-queue-leftover", scene(), dry.github);
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome, report.blocker).toMatchObject({ label: "queued" });
+    expect(github.enqueues).toEqual([{ number: 7, head: HEAD, enqueuer: "graphloom-bot" }]);
+
+    for (const [id, other] of Object.entries({
+      pending: scene({ commitStatuses: [{ context: "scan", state: "pending" }] }),
+      failing: scene({ commitStatuses: [{ context: "scan", state: "failure" }] }),
+      suite: scene({ checkSuites: [...clean.checkSuites!, leftover, { status: "completed", conclusion: "failure" }] }),
+      trigger: scene({}, "[push, pull_request]"),
+      plain: scene({ mergeState: "UNSTABLE", checkSuites: clean.checkSuites! }),
+    })) {
+      const out = await run(`prc-queue-unstable-${id}`, other);
+      expect(out.report, `${id}: ${out.report.stopReason}: ${out.report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect([...out.github.enqueues, ...out.github.merges], id).toEqual([]);
+      expect((await keys(out.github)).filter((k) => /-(queue|merge)/.test(k)), id).toEqual([]);
+    }
+  }, 600_000);
+
   it("never queues one the queue took out at this head, one past maxQueued, or one whose base has no queue, and merges none directly", async () => {
     const removed = await run("prc-queue-removed", base({ setup: withQueue((g) => { g.queueAdd(7, "maintainer"); g.queueRemove(7, "manual", { by: "someone" }); }) }));
     const full = await run("prc-queue-full", base({ merge: { ...VIA, queue: { maxQueued: 1 } }, setup: withQueue((g) => { g.pulls.push({ number: 8, title: "Other", state: "open", head: "maintainer:other", base: "main", body: "", author: "maintainer", headSha: "e".repeat(40) } as FakePull); g.queueAdd(8, "maintainer"); }) }));

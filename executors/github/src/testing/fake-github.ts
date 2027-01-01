@@ -70,7 +70,10 @@ export interface FakePull {
   headRepository?: string | null;
   /** GraphQL `mergeable`: MERGEABLE, CONFLICTING or UNKNOWN (the default). */
   mergeable?: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
-  /** GraphQL `mergeStateStatus`, such as BEHIND, DIRTY or CLEAN; UNKNOWN when absent. */
+  /**
+   * GraphQL `mergeStateStatus`, such as BEHIND, DIRTY or CLEAN; UNKNOWN when absent. CLEAN reads UNSTABLE while a check suite waits for an
+   * approval or a commit status is pending or failing, as on GitHub.
+   */
   mergeState?: string;
   /** Creation time; "2026-09-01T00:00:00Z" when absent. */
   createdAt?: string;
@@ -1556,13 +1559,20 @@ function rawPull(owner: string, repo: string, pull: FakePull, milestoneOf: Miles
     base: { ref: pull.base, label: `${owner}:${pull.base}`, sha: pull.baseSha ?? "def456", repo: { full_name: `${owner}/${repo}` } },
     node_id: `PR_${pull.number}`,
     mergeable: pull.mergeable === "MERGEABLE" ? true : pull.mergeable === "CONFLICTING" ? false : null,
-    mergeable_state: (pull.mergeState ?? "unknown").toLowerCase(),
+    mergeable_state: mergeStateOf(pull).toLowerCase(),
     maintainer_can_modify: pull.maintainerCanModify ?? false,
   };
 }
 
 /** The GraphQL id of a pull request's n-th check suite. */
 const suiteId = (p: FakePull, index: number): string => `CS_${p.number}_${index}`;
+
+/** What GitHub says of merging a fake pull: one set CLEAN is UNSTABLE while a suite waits for an approval (the rollup does not show it) or a commit status has not passed. */
+function mergeStateOf(p: FakePull): string {
+  const state = p.mergeState ?? "UNKNOWN";
+  const waiting = (p.checkSuites ?? []).some((c) => c.status === "completed" && c.conclusion === "action_required");
+  return state === "CLEAN" && (waiting || (p.commitStatuses ?? []).some((c) => c.state !== "success")) ? "UNSTABLE" : state;
+}
 
 /** GitHub's `statusCheckRollup` of a fake pull's head: failure, pending (a suite with check runs not completed, or a status pending) or success; null with no check at all. */
 function rollupOf(p: FakePull): { state: string } | null {
@@ -1747,7 +1757,7 @@ function graphql(
                 baseRefName: p.base,
                 baseRefOid: p.baseSha ?? null,
                 mergeable: p.mergeable ?? "UNKNOWN",
-                mergeStateStatus: p.mergeState ?? "UNKNOWN",
+                mergeStateStatus: mergeStateOf(p),
                 maintainerCanModify: p.maintainerCanModify ?? false,
                 ...queueFields(p),
                 ...(query.includes("ownReviews:") ? said(p) : {}),

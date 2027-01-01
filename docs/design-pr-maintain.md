@@ -1097,6 +1097,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
+| 0.28.1 (built) | Fix: a pull request GitHub calls `UNSTABLE` only for a leftover waiting run is merge-ready (§22.3). 0.27.0 ignored the run's suite, but the loop, Describe and Merge still asked GitHub for `CLEAN` |
 | 0.28.0 (built) | Re-review when the author answers without a commit (§16.6): `route.reReview.onReply` (default off). Their replies since GraphLoom's latest review, in an open item's thread or in the conversation, count as a response; every other gate stays. executor-github 0.23.0: `list-pull-activity`, `authorActivity` of `list-pull-states`. Carries the review kit change of pr-review 1.10.0 and pr-intake-review 0.21.0 |
 | 0.27.0 (built) | The workflow version a waiting run uses (§22). Every version it may use is checked, by the merge commit it names or by when each landed on the base, in place of holding on any change to `.github/`; that also closes a gap with merge queues. `ci.freshRun` with `merge.reapproveBaseMerge` (both default off): a run held only for an older version gets a fresh one through a merge of the base. A leftover waiting run, whose workflow the base no longer runs for pull requests, blocks nothing. The subject of Approve work names the base's `.github/` version and the policy, so a hold is looked at again when they change. executor-github 0.22.0: `get-commit`, `list-branch-versions` and a few fields (§22.5). No new node, edge or outcome |
 | 0.26.2 (built) | Fix: an installed app that never reports leaves an empty check suite queued on the head for ever, and an approved, green pull request was then never merged or queued (and with `route.ci: "wait"` never routed). Such a suite no longer counts (§14.1); a merge run's reason says how many were left out. `list-check-suites` and `list-pull-states` give each suite's `app` and `checkRuns` (executor-github 0.21.2) |
@@ -1278,7 +1279,8 @@ returned to its author (§19.5).
 All of these hold on the head the run reads, each recorded in the evidence:
 
 1. Open, not a draft, into the loop's `base`, and GitHub says it merges cleanly
-   (`mergeStateStatus` is `CLEAN`; behind with strict checks is *Update*'s work first).
+   (`mergeStateStatus` is `CLEAN`, or `UNSTABLE` when leftover waiting runs are all that causes it, §22.3; behind
+   with strict checks is *Update*'s work first).
 2. **The maintainer's approval.** The latest review by the maintainer (`loop.author`) is
    `APPROVED`, and the head it was given on is the current head, or every commit since
    is GraphLoom's own (the changelog merge of §13.5 or an update-branch merge commit,
@@ -2377,6 +2379,7 @@ scheduled ones.
 | Subject | When |
 | --- | --- |
 | `github:<o>/<r>#<N>@<head12>-queue-<base12>-live` | first time at this head |
+| `github:<o>/<r>#<N>@<head12>-leftover-queue-<base12>-live` | the same for a head that is `UNSTABLE` only for a leftover waiting run (§22.3) |
 | `github:<o>/<r>#<N>@<head12>-queue-r<stamp>-<base12>-live` | after a `failed_checks` removal (`<stamp>`: its time in base-36 seconds) |
 | `github:<o>/<r>#<N>@<head12>-queue-r<stamp>-live` | the same while it carries `gl:awaiting-author`: one look per removal, since a returned one needs no more |
 | the same without `-<base12>-live` | dry run, or (first time only) `merge.enabled` off |
@@ -2908,6 +2911,20 @@ suite GitHub names no workflow for, one with check runs, and a run of another ev
 - **Merge** reads the runs and the base's files only when waiting suites are all that is in the way; its reason says how many it ignored.
 - **Approve** neither approves it nor holds for it, and says so. It reads the check suites to see that the run has no check run.
 
+**Such a head is `UNSTABLE`** (0.28.1). GitHub calls a pull request with a leftover run mergeable but `UNSTABLE`, although its rollup of every check and commit
+status is a success (read on two approved, green pull requests, 2027-01-01). `UNSTABLE` stands for `CLEAN` only when leftover runs explain it fully:
+
+- at least one leftover run was ignored by the proof above, and every other suite that counts passed, with at least one there;
+- nothing else did not pass: for the loop, the rollup is `success`; in a run, `list-commit-statuses` was read whole and no status is pending or failing (none at all is fine);
+- every other gate of §14.1 holds. `BLOCKED`, `BEHIND`, `DIRTY` and `UNKNOWN` are refused as before, and so is `UNSTABLE` without a leftover run.
+
+Describe asks this too, from its own reads, because it decides whether the run goes to Merge; a head that fails it goes on as before. Merge proves it again. A clean
+head is read as before. The loop lists such a head as `…@<head12>-leftover-queue…` or `…-leftover-merge…`, so an earlier run of the same head, which ended on that state, does
+not stand for it. After a removal from the queue the subjects of §19.7 apply unchanged.
+
+The executors do not ask for a merge state, so GitHub decides last. Its documentation has a pull request join a merge queue once the *required* checks passed and says nothing against
+`UNSTABLE`; a refusal ends the run as `merge-waiting` with GitHub's reason (§19.4).
+
 Route, Re-review and Advance read CI as before.
 
 ### 22.4 The subject, and when a hold is looked at again
@@ -2929,6 +2946,6 @@ time), `referencedCommits` and `checkSuiteId` on `list-workflow-runs`, `mergeCom
 
 ### 22.6 Verification
 
-`test/versions.test.ts` (versions, fresh run, leftovers in Approve) and `test/leftover.test.ts` (the trigger, the loop's subjects, Merge) in the plugin;
+`test/versions.test.ts` (versions, fresh run, leftovers in Approve) and `test/leftover.test.ts` (the trigger, the loop's subjects, Describe and Merge, the unstable head) in the plugin;
 `executors/github/src/versions.test.ts` for the reads; through the controller, `pr-maintain-contributor.versions.test.ts`: a change that landed after the run with an older commit
-date, a fresh run with its approval restored, the grant missing, a diff that would change, a push on top of the merge, and a leftover run beside a green head.
+date, a fresh run with its approval restored, the grant missing, a diff that would change, a push on top of the merge, and a leftover run beside a green head; `pr-maintain-contributor.queue.test.ts`: an unstable head with a leftover run, from the listing to the queue, and those refused.
