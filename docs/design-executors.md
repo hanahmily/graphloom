@@ -725,6 +725,7 @@ configured from the environment):
     directory. `instructionFiles` is set whatever the operator chose: a worktree
     with its own `CLAUDE.md` gets Claude Code's default, and one without gets its
     `AGENTS.md` asked for, since an outer `CLAUDE.md` would otherwise suppress it.
+    Exclusions the operator's own settings list still apply: Claude Code merges them.
   - `--setting-sources user,project`: a worktree reads `settings.local.json`
     from its main checkout, which is not the job's revision.
   - `--disable-slash-commands` removes every skill, and the plugins that the

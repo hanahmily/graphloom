@@ -40,7 +40,7 @@ export function claudeContext({ argv, env, cwd, reads = [] }) {
   const instructions = [];
   const load = (file) => {
     const content = text(file);
-    if (content === undefined || instructions.some((seen) => seen.file === file)) return;
+    if (vars.CLAUDE_CODE_DISABLE_CLAUDE_MDS || content === undefined || instructions.some((seen) => seen.file === file)) return;
     if (!excludes.some((pattern) => path.matchesGlob(file, pattern))) instructions.push({ file, text: content });
   };
   const claudeMd = (dir) => [path.join(dir, "CLAUDE.md"), path.join(dir, ".claude/CLAUDE.md"), ...(sources.includes("local") ? [path.join(dir, "CLAUDE.local.md")] : [])];

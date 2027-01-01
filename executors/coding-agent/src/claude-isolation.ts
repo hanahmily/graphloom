@@ -26,8 +26,9 @@ export async function claudeIsolationSettings(cwd: string, configDir: string): P
   plugins[AGENTS_MD_PLUGIN] = true;
   return {
     autoMemoryEnabled: false,
-    // Set here so that the operator's settings cannot: the first outranks the key above, the second names plugins to load.
-    env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_PLUGIN_DIRS: "" },
+    // Set here so that the operator's settings cannot: the first outranks the key above, the second names
+    // plugins to load, and the third would drop the worktree's instructions.
+    env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_PLUGIN_DIRS: "", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "" },
     claudeMdExcludes: await outerInstructions(cwd, configDir),
     enabledPlugins: plugins,
     syncClaudeAiPlugins: false,

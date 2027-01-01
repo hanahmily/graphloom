@@ -150,7 +150,7 @@ describe("a Claude Code job's isolation from the operator's own context", () => 
 
   it("loads the target revision's instructions whatever the operator chose for interactive sessions", async () => {
     const o = await operator({ "CLAUDE.md": "TARGET-ROOT" });
-    await writeFile(path.join(o.configDir, "settings.json"), JSON.stringify({ pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "managed-only" } } } }));
+    await writeFile(path.join(o.configDir, "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }, pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "managed-only" } } } }));
     expect((await o.run({})).context.instructions.map((entry) => entry.text)).toEqual(["TARGET-ROOT"]);
   });
 
