@@ -15,6 +15,9 @@ import { existsSync as existsSyncNode, readFileSync as readFileSyncNode, writeFi
 
 /** The review groundwork's command ids (src/review-aspects.ts and the kit's groundwork and measurements). */
 const GROUNDWORK = /^(change-files|change-text-|review-rules-|base-defs-|search-|cand-|static-|base-file-)/;
+import { checkAcceptance } from "../src/acceptance-evidence.js";
+import { fileIndex } from "../src/review-common.js";
+import { observedChecks } from "../src/validators.js";
 import { patchPaths } from "../src/evidence.js";
 import { ASSIGNMENT_BUDGET_CHARS, MAX_ASSIGNMENT_CHARS } from "../src/kit/fit.js";
 import { definitionDigest, inputsCommand } from "../src/final-reuse.js";
@@ -3601,6 +3604,29 @@ describe("the final command tier (#196)", () => {
     expect(finalJobs(jobs)).toHaveLength(1);
   });
 
+  it("takes a pass on an earlier candidate as no proof of an acceptance item on the current one", () => {
+    const profile = parseProfile(FINAL);
+    const suite = profile.commands.find((c) => c.requirement === "passes")!.id;
+    const file = { kind: "file" as const, payload: { path: "a_test.go", bytes: `func ${TEST}(t *testing.T) {}\n` } };
+    const evidence = [
+      ...[suite, "smoke"].map((id): EvidenceRecord => ({
+        ref: id,
+        kind: "command",
+        candidateDigest: "d1",
+        payload: { command: { id, argv: ["make", id], exitCode: 0, stdoutTail: "", stderrTail: "" }, checkout: { from: "candidate", base: "b", commit: "c", paths: CHANGED, prepared: true, mutations: [], phase: "run" }, producer: { operationId: `op-${id}`, stageId: id === "smoke" ? "review" : "fix", purpose: "check", readOnly: true, kind: "command" } },
+      })),
+      { ref: "a1", candidateDigest: "d1", ...file },
+      { ref: "a2", candidateDigest: "d2", ...file },
+    ] as EvidenceRecord[];
+    const judged = (digest: string) =>
+      checkAcceptance(
+        [suite, "smoke"].map((id) => ({ requirement: id, verdict: "met" as const, evidence: "e", about: "change" as const, behavioral: true, quotes: [], tests: [{ check: id, file: id === suite ? "a_test.go" : "", name: id === suite ? TEST : "" }] })),
+        { digest, files: fileIndex(evidence), checks: observedChecks(evidence, profile, digest, undefined), exclusions: [] },
+      ).items;
+    expect(judged("d1").map((i) => i.verdict)).toEqual(["met", "met"]);
+    expect(judged("d2")).toEqual([suite, "smoke"].map((id) => expect.objectContaining({ verdict: "unverified", evidence: expect.stringContaining(`${id} did not run on the delivered change`) })));
+  });
+
   it("fails a final command that leaves a file changed, even when it exits 0", () => {
     const profile = parseProfile(FINAL);
     const run = (mutations: string[]): EvidenceRecord => ({
@@ -5562,6 +5588,61 @@ describe("two-step acceptance of the delivery (0.40.0)", () => {
       // The corrected change is delivered again, checked again, and read again: a new commit, a new read.
       expect(delivers(jobs)).toHaveLength(2);
       expect(readerJobs(jobs).map((j) => j.tag)).toEqual(["acceptance:cafe1000000", "acceptance:cafe2000000"]);
+    });
+
+    describe("its evidence (0.48.0)", () => {
+      const SRC = "pkg/timestamp/scheduler.go";
+      const SRC_TEST = "pkg/timestamp/scheduler_test.go";
+      const DELIVERED = { [SRC]: SCHEDULER, [SRC_TEST]: `package timestamp\n\n// TestRestart is planned.\nfunc ${TEST}(t *testing.T) {}\n` };
+      const QUOTE = { path: SRC, line: 7, text: "s.wait(ctx)" };
+      const full = (over: Record<string, unknown>) => ({ requirement: "r", verdict: "met", evidence: "e", behavioral: true, quotes: [QUOTE], tests: [{ check: COMMAND.regression, file: SRC_TEST, name: TEST }], source: "", sourceQuote: "", ...over });
+      const read = (...items: Array<Record<string, unknown>>) => ({ output: { items: items.map(full) } });
+      const blocker = (d: GraphDecision) => (d.action as unknown as { stop: { blocker: string } }).stop.blocker;
+      const BENCH = { requirement: "The benchmark shows no regression.", verdict: "unverified", evidence: "no check of the run is a benchmark", quotes: [], tests: [] };
+      const DOCS = { requirement: "The changelog names it.", behavioral: false, tests: [] };
+
+      it("observes what the reader cites on the delivered change, and counts a check, the source and an unverified item apart", () => {
+        const { decision, observed, jobs } = simulate({ files: DELIVERED, acceptances: [read({}, DOCS, BENCH)] });
+        expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete", outcome: "delivered" } });
+        expect(blocker(decision)).toBe("acceptance: 2 met (1 by a check the controller ran, 1 from the source alone), 1 UNVERIFIED, not counted as met: The benchmark shows no regression. (no check of the run is a benchmark)");
+        expect(observed).toContain(SRC);
+        expect(readerJobs(jobs)).toHaveLength(1);
+        const text = assignment(readerJobs(jobs)[0]);
+        expect(text).toContain(`- ${COMMAND.regression}: the regression test ${TEST}`);
+        expect(text).toContain("the text that excludes the item (issue, comment:1, request");
+      });
+
+      it("does not count a behavioral item as met by a test that is only named in a comment", () => {
+        const suite = parseProfile(withReentries(BANYANDB, undefined)).commands.find((c) => c.requirement === "passes")!.id;
+        const { decision } = simulate({ files: DELIVERED, acceptances: [read({ requirement: "It restarts.", tests: [{ check: suite, file: SRC_TEST, name: "TestRestart" }] })] });
+        expect(blocker(decision)).toContain("acceptance: 0 met, 1 UNVERIFIED, not counted as met: It restarts.");
+        expect(blocker(decision)).toContain('has no test "TestRestart" outside its comments');
+      });
+
+      it("asks again, naming what does not hold, for an invented exclusion or a wrong quote, then hands the read to the supervisor", () => {
+        const INVENTED = read({}, { requirement: "Renaming the metric.", verdict: "out-of-scope", quotes: [], tests: [], source: "issue", sourceQuote: "the metric rename is a follow-up" });
+        const retried = simulate({ files: DELIVERED, acceptances: [INVENTED, read({})] });
+        expect(blocker(retried.decision)).toBe("acceptance: 1 met (1 by a check the controller ran, 0 from the source alone)");
+        expect(readerJobs(retried.jobs)).toHaveLength(2);
+        expect(assignment(readerJobs(retried.jobs)[1])).toContain('- "Renaming the metric.": its exclusion is not in issue: the metric rename is a follow-up');
+        const kept = simulate({ files: DELIVERED, acceptances: [INVENTED] });
+        expect(readerJobs(kept.jobs)).toHaveLength(2);
+        expect(kept.decision.action).toMatchObject({ type: "supervise", supervise: { reason: expect.stringContaining("its exclusion is not in issue") } });
+        const wrong = simulate({ files: DELIVERED, acceptances: [read({ quotes: [{ ...QUOTE, text: "s.abort(ctx)" }] })] });
+        expect(wrong.decision.action).toMatchObject({ type: "supervise", supervise: { reason: expect.stringContaining(`${SRC}:7 does not hold: s.abort(ctx)`) } });
+        // The issue's own words do exclude it.
+        const stated = simulate({ files: DELIVERED, issueBody: "Report it as running; the metric rename is a follow-up.", acceptances: [INVENTED] });
+        expect(blocker(stated.decision)).toContain("1 out of scope by the issue or a decision");
+      });
+
+      it("lists the unverified items in the pull request it opens, and nothing when there are none", () => {
+        const body = (acceptance: { output: unknown }) => {
+          const { jobs } = simulate({ files: DELIVERED, profile: { ...BANYANDB, delivery: { openPullRequest: true } }, acceptances: [acceptance] });
+          return (jobs.find((j) => j.executor?.id === "graphloom.github/create-pull")!.input as { body: string }).body;
+        };
+        expect(body(read({}, BENCH))).toMatch(/\n## Not verified\n\n.*\n\n- The benchmark shows no regression\.: no check of the run is a benchmark\n$/);
+        expect(body(read({}))).not.toContain("Not verified");
+      });
     });
 
     it("is bounded by the review reentry cap: a reader that keeps finding items unmet reaches the supervisor, never loops", () => {

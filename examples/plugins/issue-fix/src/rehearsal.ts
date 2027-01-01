@@ -30,7 +30,7 @@ import type { GraphDecision, GraphRehearsal, RehearsalAnswer, RehearsalExpectati
 import { exampleBenchReport } from "./bench.js";
 import { createHash } from "node:crypto";
 import { parseProfile, type Profile } from "./profile.js";
-import { ARBITRATE_STAGE, DESIGN_RULING_APPROVAL, FIX_STAGE, INTEGRATE_STAGE, REVIEW_STAGE, TRIAGE_STAGE } from "./constants.js";
+import { ARBITRATE_STAGE, COMMAND, DESIGN_RULING_APPROVAL, FIX_STAGE, INTEGRATE_STAGE, REVIEW_STAGE, TRIAGE_STAGE } from "./constants.js";
 import { pullsRepository } from "./triage.js";
 import { ACCEPTANCE_CONTRACT } from "./delivery-acceptance.js";
 import { descriptionOf, ISSUES_FILE, ISSUES_SCHEMA, severityOf, titleOf } from "./issues.js";
@@ -40,7 +40,7 @@ const SCHEDULER_FIXED = '// Licensed under the Apache License, Version 2.0.\n\np
 const SCHEDULER_TEST = '// Licensed under the Apache License, Version 2.0.\n\npackage timestamp\n\nimport "testing"\n\nfunc TestStatus(t *testing.T) {\n\ttests := []struct {\n\t\tname    string\n\t\tminutes int\n\t\trunning bool\n\t\twant    string\n\t}{\n\t\t{"under limit", generatedLimit - 1, false, "ok"},\n\t\t{"still running at limit", generatedLimit, true, "running"},\n\t\t{"not running at limit", generatedLimit, false, "timed out"},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) {\n\t\t\tif got := Status(tt.minutes, tt.running); got != tt.want {\n\t\t\t\tt.Errorf("Status(%d, %v) = %q, want %q", tt.minutes, tt.running, got, tt.want)\n\t\t\t}\n\t\t})\n\t}\n}\n';
 
 /** The delivery reader's recorded answer: the one item of the rehearsal's issue is met. */
-const ACCEPTANCE_MET = [{ output: { items: [{ requirement: "A running backup is not an error; report it as running.", verdict: "met", evidence: "pkg/timestamp/scheduler.go:8 returns running at the limit" }] } }];
+const ACCEPTANCE_MET = [{ output: { items: [{ requirement: "A running backup is not an error; report it as running.", verdict: "met", evidence: "pkg/timestamp/scheduler.go:9 returns running at the limit", behavioral: true, quotes: [{ path: "pkg/timestamp/scheduler.go", line: 9, text: 'return "running"' }], tests: [{ check: COMMAND.regression, file: "", name: "" }], source: "", sourceQuote: "" }] } }];
 
 const GO_TEST_REHEARSAL: GraphRehearsal = {
   scenarios: {

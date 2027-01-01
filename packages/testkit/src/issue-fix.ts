@@ -266,7 +266,7 @@ export function issueFixAgents(options: Omit<ScriptedAgentsOptions, "reply" | "e
       }
       // issue-fix 0.39.0: the independent reader of the delivered change finds the issue's one item met.
       if (job.resultSchema === "issue-acceptance-v1") {
-        return done(job, { items: [{ requirement: "A scheduled action that is still running is reported as running, not as timed out.", verdict: "met", evidence: "pkg/timestamp/scheduler.go:7 returns running before the limit is checked" }] });
+        return done(job, { items: [{ requirement: "A scheduled action that is still running is reported as running, not as timed out.", verdict: "met", evidence: "pkg/timestamp/scheduler.go:8 returns running before the limit is checked", behavioral: true, quotes: [{ path: "pkg/timestamp/scheduler.go", line: 8, text: 'return "running"' }], tests: [{ check: "regression", file: "", name: "" }], source: "", sourceQuote: "" }] });
       }
       if (job.purpose === "diagnostic" && job.stageId === "review") {
         const quotes = [

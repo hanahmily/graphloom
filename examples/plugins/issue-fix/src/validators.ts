@@ -29,6 +29,7 @@ import { isUnsettled, issueIdOf } from "./issues.js";
 import { describeCoverage, isBlocking, reviewComplete } from "./ocr.js";
 import { recordedLeads } from "./review-aspects.js";
 import { clip } from "./review-common.js";
+import type { ObservedCheck } from "./acceptance-evidence.js";
 import { triageOf, triageOverride } from "./triage.js";
 import { commandsFor, commandSummary, finalCommands, isTestPath, issueRef, parseProfile, requestedIssue, ProfileError, type Profile, type ProfileCommand } from "./profile.js";
 import { changelogSettledStep, integratedBase, refreshes } from "./integrate.js";
@@ -186,25 +187,29 @@ export function verifiedChecks(evidence: EvidenceRecord[], profile: Profile, dig
 }
 
 /**
- * What the controller's own runs of the pinned checks say about the candidate `digest`, one line per check, passed or not:
- * what a reviewer and a verifier are told instead of anyone's account of them.
+ * What the controller's own runs of the pinned checks say about the candidate `digest`, each check, passed or not: what a
+ * reviewer and a verifier are told instead of anyone's account of them, and what an acceptance item's check is held to.
  */
-export function observedChecks(evidence: EvidenceRecord[], profile: Profile, digest: string | undefined, test: DecisionRecord["test"]): string[] {
-  const failure = (run: CommandRun, why: string): string => `FAILED (${why}): ${clip(outputTail(run.command, 1_500, profile.runner.reportOutput), 1_500) || "no output"}`;
+export function observedChecks(evidence: EvidenceRecord[], profile: Profile, digest: string | undefined, test: DecisionRecord["test"]): ObservedCheck[] {
+  const failure = (run: CommandRun, why: string): string => `(${why}): ${clip(outputTail(run.command, 1_500, profile.runner.reportOutput), 1_500) || "no output"}`;
   const green = latestCheckoutRun(evidence, COMMAND.regression, "candidate", digest, test !== undefined ? profile.runner.argv(test) : undefined);
   const outcome = green !== undefined && test !== undefined ? profile.runner.outcome(reportText(green), test) : undefined;
   const greenProblem = green === undefined ? undefined : (cleanRun(green) ?? (succeeded(green.command) && (outcome === undefined || outcome === "passed") ? undefined : `${outcome !== undefined ? `${outcome}, ` : ""}${describeCommand(green.command)}`));
-  const lines = [`the regression test${test !== undefined ? ` ${profile.runner.label(test)}` : ""}: ${green === undefined ? "not run" : greenProblem === undefined ? "passed" : failure(green, greenProblem)}`];
+  const observed = (run: CommandRun | undefined, problem: string | undefined): Pick<ObservedCheck, "status" | "detail"> =>
+    run === undefined ? { status: "not run" } : problem === undefined ? { status: "passed" } : { status: "failed", detail: failure(run, problem) };
+  const checks: ObservedCheck[] = [
+    { id: COMMAND.regression, label: `the regression test${test !== undefined ? ` ${profile.runner.label(test)}` : ""}`, ...observed(green, greenProblem), shows: test !== undefined ? { test: test.name } : "nothing" },
+  ];
   for (const c of [...commandsFor(profile, "passes"), ...commandsFor(profile, "builds")]) {
     const run = latestCheckoutRun(evidence, c.id, "candidate", digest);
-    const problem = run === undefined ? undefined : finalRunProblem(run, c.id);
-    lines.push(`${commandSummary(c)}: ${run === undefined ? "not run" : problem === undefined ? "passed" : failure(run, problem)}`);
+    checks.push({ id: c.id, label: commandSummary(c), ...observed(run, run === undefined ? undefined : finalRunProblem(run, c.id)), shows: c.requirement === "passes" ? "suite" : "nothing" });
   }
   for (const c of finalCommands(profile)) {
     const { run } = resolvedFinalRun(profile, forIdentity(evidence, digest), evidence, c.id, digest);
-    lines.push(`${commandSummary(c)}: ${run === undefined ? "not run (it runs once code review passed)" : finalRunPasses(c, run) ? "passed" : failure(run, finalRunProblem(run, c.id) ?? "its benchmark report does not pass its gates")}`);
+    const problem = run === undefined || finalRunPasses(c, run) ? undefined : (finalRunProblem(run, c.id) ?? "its benchmark report does not pass its gates");
+    checks.push({ id: c.id, label: commandSummary(c), ...observed(run, problem), ...(run === undefined ? { detail: "it runs once code review passed" } : {}), shows: "report" });
   }
-  return lines;
+  return checks;
 }
 
 export const reportText = (run: CommandRun): string => run.command.report?.text ?? run.command.stdoutTail;

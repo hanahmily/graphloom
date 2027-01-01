@@ -220,7 +220,7 @@ describe("delivery acceptance, pure parts", () => {
   });
 
   it("puts the operator's answers and the body in the reader's assignment only when there are any", () => {
-    const args = { ref: "o/r#7", context: contextPart({ snapshot: "the issue" }).lines, branch: "fix/7", commit: "c0ffee", base: "b", diff: { path: "d.diff", lines: 1, files: 1, opaque: [], opaqueTotal: 0 } };
+    const args = { ref: "o/r#7", context: contextPart({ snapshot: "the issue" }).lines, branch: "fix/7", commit: "c0ffee", base: "b", diff: { path: "d.diff", lines: 1, files: 1, opaque: [], opaqueTotal: 0 }, checks: [], exclusions: [] };
     const plain = acceptanceInstruction(args);
     expect(plain).not.toContain("standing instructions");
     expect(plain).not.toContain("pull request body the run wrote");
