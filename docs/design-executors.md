@@ -698,8 +698,8 @@ The Claude Code harness runs the user's `claude` CLI headless
 (`createClaudeCodeHarness`, or the module at `claudeCodeHarnessModule`
 configured from the environment):
 
-- It runs `claude -p` with stream-json input/output, `--tools default`, and
-  `--permission-prompt-tool stdio` in permission mode `default`. File-tool
+- It runs `claude -p` with stream-json input/output, the built-in tools of the
+  job's role (below), and `--permission-prompt-tool stdio` in permission mode `default`. File-tool
   permissions enforce the job's write scope; read-only jobs cannot use file
   mutation tools, and cannot use Bash unless the runner started the job under
   its own bwrap confinement with the workspace mounted read-only (it sets
@@ -713,6 +713,31 @@ configured from the environment):
   `graphloom` server (`--strict-mcp-config`, so no other MCP servers load).
   The endpoint forwards tool calls to the controller one at a time, even when
   Claude Code sends several at once.
+- A job does not get the operator's own context ([#616](https://github.com/hanahmily/graphloom/issues/616),
+  0.3.0). The harness passes this on the command line for the one process and
+  never writes to the config dir, whose login, gateway settings, hooks and user
+  `CLAUDE.md` still apply:
+  - Auto memory is off, for reading and writing (`autoMemoryEnabled` and
+    `CLAUDE_CODE_DISABLE_AUTO_MEMORY`).
+  - Project instructions come from the worktree only. `claudeMdExcludes` names
+    the `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/rules/` of every
+    directory above it. Nested files still load when the agent reads in their
+    directory. `instructionFiles` is set whatever the operator chose: a worktree
+    with its own `CLAUDE.md` gets Claude Code's default, and one without gets its
+    `AGENTS.md` asked for, since an outer `CLAUDE.md` would otherwise suppress it.
+    Exclusions the operator's own settings list still apply: Claude Code merges them.
+  - `--setting-sources user,project`: a worktree reads `settings.local.json`
+    from its main checkout, which is not the job's revision.
+  - `--disable-slash-commands` removes every skill, and the plugins that the
+    config dir or the worktree enables are turned off. Plugins an organization
+    forces on cannot be.
+  - Built-in tools: a writer gets `Read`, `Grep`, `Glob`, `Edit`, `Write`,
+    `NotebookEdit`, `Bash` and `Agent`; a read-only job `Read`, `Grep` and
+    `Glob`, and `Bash` only under the runner's read-only sandbox. A read-only
+    job cannot delegate. The job's GraphLoom tools stay.
+
+  The stub's canary tests resolve this by the documented rules
+  (`test/claude-context.mjs`); `GRAPHLOOM_CLAUDE_LIVE=1` checks the real CLI.
 - Claude Code has no hook before each provider request. The harness reserves
   the first request before launching, and each later one when the stream
   shows it coming: at the first tool result of a response, or at a response it
@@ -789,7 +814,7 @@ configured from the environment):
   symlink is not saved, and a file replaced between scanning and copying (by a
   symlink, a special file, or a new file) fails the copy.
   That directory holds subagent transcripts, which a resumed session needs to
-  continue a subagent with `SendMessage`, and tool output spilled to files. A
+  continue a subagent, and tool output spilled to files. A
   resume validates the saved copy, writes the transcript and side files back
   into Claude Code's store, replacing its own, and runs `--resume`. A missing,
   empty, or corrupt copy fails the resume before Claude Code starts; a symlink

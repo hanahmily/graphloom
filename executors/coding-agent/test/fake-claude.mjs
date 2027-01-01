@@ -29,12 +29,15 @@
 // before it reads the prompt. `--replay-user-messages` echoes the prompt back,
 // marked `isReplay`, when the session takes it up. Only the result of the turn
 // that called StructuredOutput carries `structured_output`.
-// FAKE_CLAUDE_LOG names a file that gets one JSON line per invocation.
+// FAKE_CLAUDE_LOG names a file that gets one JSON line per invocation, with the
+// context the real CLI would have loaded (claude-context.mjs; a script's `reads`
+// are the files the session reads).
 // Both are read from the environment as it reaches the process.
 import { execSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { claudeContext } from "./claude-context.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name) => {
@@ -51,7 +54,7 @@ if (argv.includes("--help")) {
   process.stdout.write([
     "-p", "--output-format", "--input-format", "--verbose", "--replay-user-messages",
     "--forward-subagent-text", "--permission-mode", "--permission-prompt-tool", "--settings",
-    "--tools", "--strict-mcp-config", "--append-system-prompt", "--mcp-config", "--model",
+    "--tools", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "--append-system-prompt", "--mcp-config", "--model",
     "--json-schema", "--resume", "--session-id",
   ].join(" ") + "\n");
   process.exit(0);
@@ -176,6 +179,7 @@ appendFileSync(
     history,
     side,
     mcp: server ? { type: server.type, url: server.url } : null,
+    context: claudeContext({ argv, env: process.env, cwd, reads: script.reads }),
   })}\n`,
 );
 

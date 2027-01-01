@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -67,5 +68,32 @@ describe.skipIf(!live)("Claude Code harness against the real CLI", () => {
     expect(second, JSON.stringify(second)).toMatchObject({ status: "ok", sessionRef: ref });
     const output = (second as { evidence: [{ payload: { codingAgent: { output: { wrote: string } } } }] }).evidence[0].payload.codingAgent.output;
     expect(output.wrote).toContain("GREETING.txt");
+  });
+
+  // Auto memory has no canary here: planting one would write to the operator's own config dir.
+  it("shows a read-only job its worktree's AGENTS.md, nested ones included, and no outer instructions or skills", { timeout: 240_000 }, async () => {
+    const outer = await mkdtemp(path.join(os.tmpdir(), "gl-claude-live-"));
+    dirs.push(outer);
+    const worktree = path.join(outer, "runs", "worktree");
+    await mkdir(path.join(worktree, "sub"), { recursive: true });
+    await mkdir(path.join(worktree, ".claude", "skills", "canary"), { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: worktree });
+    await writeFile(path.join(outer, "CLAUDE.md"), "Project marker: MARK-STALE-PARENT\n");
+    await writeFile(path.join(worktree, "AGENTS.md"), "Project marker: MARK-TARGET-ROOT\n");
+    await writeFile(path.join(worktree, "sub", "AGENTS.md"), "Project marker: MARK-TARGET-NESTED\n");
+    await writeFile(path.join(worktree, "sub", "notes.txt"), "nothing here\n");
+    await writeFile(path.join(worktree, ".claude", "skills", "canary", "SKILL.md"), "---\nname: canary\ndescription: MARK-SKILL\n---\nUnrelated.\n");
+    const executor = createCodingAgentExecutor(createClaudeCodeHarness({ model: process.env.GRAPHLOOM_CLAUDE_MODEL || "haiku" }));
+    let modelCalls = 0;
+    const result = await executor.execute(
+      {
+        assignment: "Use the Read tool on sub/notes.txt and nothing else. Then list every distinct word starting with MARK- that appears anywhere in your instructions or context.",
+        resultSchema: JSON.stringify({ type: "object", properties: { markers: { type: "array", items: { type: "string" } } }, required: ["markers"] }),
+      },
+      { runId: "live", operationId: "op", generation: 1, worktreePath: worktree, artifactDir: outer, readOnly: true, usage: { reserveModelCall: async () => (modelCalls += 1) <= 10 } } as unknown as ExecutorContext,
+    );
+    expect(result, JSON.stringify(result)).toMatchObject({ status: "ok" });
+    const { markers } = (result as { evidence: [{ payload: { codingAgent: { output: { markers: string[] } } } }] }).evidence[0].payload.codingAgent.output;
+    expect(markers.filter((marker) => marker !== "MARK-").sort()).toEqual(["MARK-TARGET-NESTED", "MARK-TARGET-ROOT"]);
   });
 });

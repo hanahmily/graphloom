@@ -24,6 +24,7 @@ export async function evaluateClaudePermission(
   const allow = (): PermissionDecision => ({ behavior: "allow", updatedInput: record });
   if (["Read", "Grep", "Glob", "StructuredOutput"].includes(toolName)) return allow();
   if (toolName === "Agent" || toolName === "Task") {
+    if (options.readOnly) return deny("Read-only jobs cannot delegate to subagents");
     // Delegation does not expand authority: each subagent tool request uses this same policy.
     return typeof record.prompt === "string" && record.prompt.trim().length > 0
       ? allow()

@@ -122,7 +122,7 @@ function alive(pid: number): boolean {
 }
 
 describe("Claude Code harness", () => {
-  it("runs Claude Code headless with its full toolset, graph tools served over MCP", async () => {
+  it("runs Claude Code headless with a writer's toolset, graph tools served over MCP", async () => {
     const h = await setup();
     await h.script([
       { tool: "read_comments", args: { issue: 7 } },
@@ -141,7 +141,7 @@ describe("Claude Code harness", () => {
     expect(call!.cwd).toBe(h.worktree);
     expect(call!.argv).toEqual(expect.arrayContaining(["-p", "--verbose", "--strict-mcp-config"]));
     expect(flagValue(call!.argv, "--output-format")).toBe("stream-json");
-    expect(flagValue(call!.argv, "--tools")).toBe("default");
+    expect(flagValue(call!.argv, "--tools")).toBe("Read,Grep,Glob,Edit,Write,NotebookEdit,Bash,Agent");
     expect(flagValue(call!.argv, "--input-format")).toBe("stream-json");
     expect(flagValue(call!.argv, "--permission-mode")).toBe("default");
     expect(flagValue(call!.argv, "--permission-prompt-tool")).toBe("stdio");
@@ -506,22 +506,21 @@ describe("Claude Code harness", () => {
     expect(await run("1")).toBe("allow");
   });
 
-  it.each(["Agent", "Task"])("admits %s subagents without granting writes to a read-only job", async (agentTool) => {
+  it.each(["Agent", "Task"])("refuses a read-only job's %s delegation and writes", async (agentTool) => {
     const h = await setup();
     await h.script([
-      { agentTool, agent: [
-        { bash: "printf 'no' > shell.txt" },
-        { permission: { tool: "Write", input: { file_path: "notes.md" } }, write: "no" },
-        { text: "read-only subagent finished" },
-      ] },
+      { agentTool, agent: [{ bash: "printf 'no' > delegated.txt" }] },
+      { bash: "printf 'no' > shell.txt" },
+      { permission: { tool: "Write", input: { file_path: "notes.md" } }, write: "no" },
       { text: "review finished" },
     ]);
     expect(await h.executor.execute({ assignment: "review" }, h.ctx({ readOnly: true })))
       .toMatchObject({ status: "ok", summary: "review finished" });
-    expect(existsSync(path.join(h.worktree, "shell.txt"))).toBe(false);
-    expect(existsSync(path.join(h.worktree, "notes.md"))).toBe(false);
+    for (const file of ["delegated.txt", "shell.txt", "notes.md"]) expect(existsSync(path.join(h.worktree, file))).toBe(false);
     expect((await h.controls()).filter((entry) => entry.reply).map((entry) => [entry.tool, entry.reply?.response?.behavior]))
-      .toEqual([[agentTool, "allow"], ["Bash", "deny"], ["Write", "deny"]]);
+      .toEqual([[agentTool, "deny"], ["Bash", "deny"], ["Write", "deny"]]);
+    const [call] = await h.invocations();
+    expect(flagValue(call!.argv, "--tools")).toBe("Read,Grep,Glob");
   });
 
   it("counts a background subagent's requests and every turn it adds", async () => {
