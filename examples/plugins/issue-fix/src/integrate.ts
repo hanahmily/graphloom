@@ -12,10 +12,10 @@
 
 import { BASE_REFRESH_SCHEMA, type BaseRefreshRecord, type EvidenceRecord, type ValidationInput, type ValidationResult, type Validator } from "@graphloom/sdk";
 import { FIX_STAGE, INTEGRATE_STAGE } from "./constants.js";
-import type { ContextDocument } from "./context.js";
 import type { DecisionRecord } from "./decision-record.js";
 import { clip } from "./review-common.js";
 import { hasConflictMarkers, incomingLines, resolutionAssignment, sourceName } from "./kit/integration.js";
+import { CONTROLLER_RED, RUN_DISCIPLINE } from "./prompts.js";
 import { changelogStep, type ChangelogStep } from "./kit/changelog.js";
 import { commandRuns } from "./kit/evidence.js";
 import { FIX_COMMAND } from "./kit/fixconstants.js";
@@ -110,8 +110,8 @@ export const baseMoves = (evidence: readonly EvidenceRecord[]): number => refres
 const short = (commit: string): string => commit.slice(0, 12);
 
 /**
- * The resolver's assignment: the issue, the run's decision record and the commits the new base brought, then every
- * conflicted file with both sides' diffs from the old base. It resolves the markers as the implementer would, keeping
+ * The resolver's assignment: the run's context (run-context.ts), what the implementer's record says of the change and the
+ * commits the new base brought, then every conflicted file with both sides' diffs from the old base. It resolves the markers as the implementer would, keeping
  * both sides' intent, or says it cannot with the question a maintainer would have to answer.
  */
 export function resolutionInstruction(args: {
@@ -120,7 +120,8 @@ export function resolutionInstruction(args: {
   issueTitle: string;
   record: DecisionRecord;
   refresh: BaseRefreshRecord;
-  context?: ContextDocument[];
+  /** The run's context (run-context.ts `contextPart`). */
+  context: readonly string[];
   /** Why the resolver runs again: files that still hold markers, or its last result that could not be read. */
   retry?: string[];
   /** Why the changelog's deterministic merge does not apply, when the resolver gets the changelog too. */
@@ -131,9 +132,13 @@ export function resolutionInstruction(args: {
     intro: `You work in ${args.project}. The change below fixes ${args.issue} (${args.issueTitle}). It was reviewed and checked on ${short(refresh.previous)}; since then ${sourceName(refresh)} moved to ${short(refresh.head)}, and the run carried the change onto it.`,
     refresh,
     about: [
-      "The change's decision record:",
-      JSON.stringify({ title: args.record.title, change: args.record.change, summary: args.record.summary, decisions: args.record.decisions, test: args.record.test }, null, 2),
-      ...(args.context !== undefined && args.context.length > 0 ? ["", `The documents the issue defers to: ${args.context.map((d) => d.name).join(", ")} (read them when a conflict touches what they decide).`] : []),
+      ...args.context,
+      "",
+      "What the implementer's decision record says of the change (its own words, unverified; the context above decides):",
+      JSON.stringify({ title: args.record.title, change: args.record.change, decisions: args.record.decisions, test: args.record.test }, null, 2),
+      "",
+      RUN_DISCIPLINE,
+      CONTROLLER_RED,
       ...(args.changelog !== undefined ? ["", `The changelog's conflict is yours too: ${args.changelog}. Keep every entry both sides added, once each, in the current (first) release section.`] : []),
     ],
     ...(args.retry !== undefined ? { retry: args.retry } : {}),

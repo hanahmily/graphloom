@@ -57,7 +57,7 @@ describe("a removed guard visible only in the diff", () => {
     const assignment =
       role === "verifier"
         ? plugin.verificationInstruction(plugin.parseProfile(plugin.shippedProfile("banyandb")), { findings: [], background: "bg", changed: ["scan.go"], diff })
-        : plugin.acceptanceInstruction({ ref: "o/r#7", snapshot: "Scans reserve memory first.", branch: "fix/7", commit, base, diff });
+        : plugin.acceptanceInstruction({ ref: "o/r#7", context: ["Scans reserve memory first."], branch: "fix/7", commit, base, diff });
 
     const script = path.join(dir, "script.json");
     const log = path.join(dir, "log.jsonl");
