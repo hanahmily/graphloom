@@ -2726,12 +2726,27 @@ pull request's author wrote about it: the replies in its thread and, since a fin
 comments in the conversation since the earliest review that posted a still-open finding (kit `replies.ts`, the same reading and bounds as
 [intake review §7.1](design-pr-intake-review.md#71-the-authors-replies-0210)). They are untrusted data and leads: the
 verifier refutes a finding only with quotes of the head, as before, and an author who disagrees or plans a change
-refutes nothing. Before 1.10.0 neither saw them.
+refutes nothing. Before 1.10.0 neither saw them. The reason a finding stays open or closes is posted, so plugin code drops
+a sentence of it that repeats the author's words (since 1.11.0).
 
 **A second review of the same head (since 1.10.0)**, which a trigger label set again starts
 ([triage loop §2](design-pr-triage-loop.md#a-trigger-label-set-again-on-a-reviewed-head)). Nothing was pushed, so no finding the last
 review left open can have been fixed: one the reviewer calls `fixed` goes to the verifier like the others, and only
 a refutation closes it. The review body then says "no longer open" and counts it as closed without a change.
+
+**When the author replied to one of those open findings (since 1.11.0)**, the second review of the head judges them and nothing else
+(`src/recheck.ts`). Another pass over the same code finds other things, which is no news for an author who only answered
+([triage loop §7](design-pr-triage-loop.md#7-re-review)).
+
+- **When.** The review section's latest head is this commit over the same base, a posted review left each open finding open on it, the author's reply is in a
+  finding's thread or in the conversation (as above), and a verifier can judge at least one of them (its file is in the scope, and the ledger has
+  its text). In every other case, a label set again with no reply included, the review is a full one.
+- **What runs.** Each aspect's verifier gets its open findings with the replies, at once. No reviewer pass runs, no lead is given, and the aspect
+  records hold no pass and no finding: `code-review` fails one that does. So nothing new can be raised.
+- **What stays as it was.** A finding an earlier run drafted and did not post is not judged again; the draft names it. The report the context rule picks is made as
+  always, a prelude included when the pull request has no intake review.
+- **What it says.** The posted review and the report say that only the open findings were looked at again. The verdict counts those that stay open and round 1's
+  open items.
 
 **Never raised again:** `fixed` and `withdrawn` findings are closed. A new comment
 of a pass that overlaps a closed finding (or an earlier one being re-checked) on the
@@ -3518,6 +3533,7 @@ The intake review's scenarios are in
 | `crap-upper-bound` | A modified function of complexity 6 with unknown coverage | CRAP 42 shown as an upper bound; no `crap` lead |
 | `state-lifecycle`, `feature-data-flow`, `diagram-corrected`, `diagram-skill-check-fails`, `diagram-fallback`, `large-artifacts` | The report's lifecycles, data flows, diagrams and part-set writes | As [§6](#6-the-change-report) specifies |
 | `review-layer` | Three aspect reviewers over one Go file: a confirmed P1, a refuted P2, a confirmed non-behavioral P2 | The verdicts, the draft and the posted review |
+| `re-review-after-reply` | The same head after the author's reply: one open finding, refuted by its verifier ([§9.3](#93-re-checking-earlier-findings)) | No reviewer pass, no new finding, the finding closed in the posted review |
 
 The plugin's tests also cover each context source recomputed by its validator, each
 lead kind with coverage off and in large mode, a missing lead status corrected in the
@@ -3731,6 +3747,7 @@ graph over time.
   validators now read the pull request Fetch pinned (Publish-stage reads are skipped, as `snapshotState`
   already did). pr-intake-review 0.15.4, issue-fix 0.38.2 and pr-maintain 0.13.3 carry the kit change.
 - **1.5.3:** A review superseded before Fetch is a successful no-op ([intake review 0.15.5](design-pr-intake-review.md)): Fetch is terminal (explicit chain edges), its validators accept a head that moved before it was read, and the graph stops `complete` with the outcome `superseded`, nothing read or posted. Before, the stop came from an unaccepted Fetch and the run landed `blocked`. The reason no longer assumes an author's push (found on #1596 and #1604, whose heads moved by the maintenance loop's own base merge): it names the old and new head and the new head's subject, read from what the refresh already listed. The manifest states `sdkProtocol: 2` (a declared topology, [graph topology §11.2](design-graph-topology.md)): a run started on an earlier version cannot move to this one with `--update-plugin` and finishes where it is. issue-fix 0.40.1 and pr-maintain 0.14.0 carry the kit change.
+- **1.11.0:** A second review of the same head after the author's reply judges only the open findings again, by their verifiers with the replies, and raises nothing new ([§9.3](#93-re-checking-earlier-findings)). No node, edge, outcome or contract changes; the rehearsal scenario `re-review-after-reply` (pr-intake-review 0.22.0).
 - **1.10.0:** A re-review gives the author's replies to the reviewer and the verifier of each earlier finding, and a second review of the same head closes a finding only when the verifier refutes it ([§9.3](#93-re-checking-earlier-findings)). The loop starts one more review when `gl:code-review` is set again on a reviewed head ([triage loop §2](design-pr-triage-loop.md#a-trigger-label-set-again-on-a-reviewed-head)). Review kit: `replies.ts`, `reviewloop.ts`, `overlap.ts`; executor-github 0.23.0.
 - **1.9.1:** Carries the review kit change of issue-fix 0.44.0 (its profile's `pullRequest.releaseNote`, [the release note section](design-issue-fix-graph.md#the-release-note-section-0440)); nothing in the graph changed.
 - **1.9.0:** The prelude's report follows [§6.14](#614-a-report-a-newcomer-can-read) ([#575](https://github.com/hanahmily/graphloom/issues/575)): no text is cut, nothing repeats the pull request's description, `review.html` has no code and uses everyday words (the parts of the change, the problem, the example and what the change does; the questions and the findings as grids without tooltips), and the code, the risk map and the findings' places are in `review-appendix.html`. Fetch reads the issue the pull request fixes when the run writes its own report. The aspect reviewers, the findings, the draft and the posted review are unchanged. Reports of earlier versions still render.

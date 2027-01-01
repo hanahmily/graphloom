@@ -27,7 +27,8 @@ import { DIVE_COLUMNS, DIVE_COMMAND, DIVE_HEADING, DIVE_LINE, DIVE_TEXT, diveRow
 import { hotspots, hotspotText, needAuthor, openQuestions, SCOPE_KINDS, SCOPE_TITLES, type Scope } from "./kit/scope.js";
 import { describeReasons, type ModeReason } from "./kit/mode.js";
 import { exceeds, LIMITS, originOf, type Metric } from "./kit/metrics/crap.js";
-import { correctionsNote, draftMarkdown, parseDraft, scopeLine, type Draft, type ReviewFinding } from "./draft.js";
+import { correctionsNote, draftMarkdown, noLeads, parseDraft, scopeLine, type Draft, type ReviewFinding } from "./draft.js";
+import { RECHECK_LINE } from "./recheck.js";
 import { round1Section } from "./context.js";
 import { proofOf } from "./proof.js";
 import { SEVERITIES } from "./review.js";
@@ -219,7 +220,7 @@ function reviewHtml(d: Draft | undefined, report: Github): string {
     `<p>Recommended verdict: <strong>${esc(d.recommended)}</strong>${d.recommended === "approve" ? " (drafted as comment)" : ""}. Scope: ${esc(scopeLine({ source: d.review.scope.source as never, areas: d.review.scope.areas, files: { length: d.review.scope.files } }))}. The draft is draft.md in .graphloom/review/; the Publish stage posts its comments.</p>`,
     `<p class="muted">${esc(counts)} · leads: ${d.leads.given} given, ${d.leads.raised} raised. ${esc(d.review.context.reason[0]!.toUpperCase() + d.review.context.reason.slice(1))}.</p>`,
     round1Html(d),
-    ...(groups.length === 0 ? [para("No finding survived verification.")] : groups),
+    ...(groups.length === 0 ? [para(d.recheck === true ? RECHECK_LINE : "No finding survived verification.")] : groups),
     ...(d.judgment.length > 0 ? [para(`${d.judgment.length} finding(s) need your judgment: confirmed but not proven by a test, or disputed. The appendix lists them with the draft.`)] : []),
   ].join("");
   return details(`<h2>Review</h2> ${badge(d.recommended === "request-changes" ? "bad" : d.recommended === "comment" ? "warn" : "ok", d.recommended)}`, body, true, "sec");
@@ -234,7 +235,7 @@ function reviewAppendixHtml(d: Draft | undefined, report: Github): string {
   const body = [
     `<h3>Aspects</h3><div class="scroll"><table><thead><tr><th>Aspect</th><th>Reviewer</th><th>Verifier</th><th>Passes</th><th>Confirmed</th><th>Disputed</th><th>Dismissed</th><th>Nits not verified</th></tr></thead><tbody>${aspects}</tbody></table></div>`,
     `<h3>Findings</h3>${d.review.findings.length === 0 ? para("None raised.") : d.review.findings.map((f) => findingHtml(f, d, g, true)).join("")}`,
-    `<h3>Leads</h3>${d.review.leads.length === 0 ? para("None: no lead was computed for the review's scope.") : `<div class="scroll"><table><thead><tr><th>Lead</th><th>Kind</th><th>Place</th><th>Facts</th><th>Status</th></tr></thead><tbody>${d.review.leads.map((l) => `<tr><td>${esc(l.id)}</td><td>${esc(l.kind)}</td><td>${citeLink(g, { path: l.path, side: "head", start: l.line, end: l.endLine })}</td><td>${esc(l.facts.join("; "))}</td><td>${esc(l.status)}${l.finding !== undefined ? ` (${esc(l.finding)})` : ""}${l.reason !== undefined ? `<div class="muted">${esc(l.reason)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>`}`,
+    `<h3>Leads</h3>${d.review.leads.length === 0 ? para(noLeads(d)) : `<div class="scroll"><table><thead><tr><th>Lead</th><th>Kind</th><th>Place</th><th>Facts</th><th>Status</th></tr></thead><tbody>${d.review.leads.map((l) => `<tr><td>${esc(l.id)}</td><td>${esc(l.kind)}</td><td>${citeLink(g, { path: l.path, side: "head", start: l.line, end: l.endLine })}</td><td>${esc(l.facts.join("; "))}</td><td>${esc(l.status)}${l.finding !== undefined ? ` (${esc(l.finding)})` : ""}${l.reason !== undefined ? `<div class="muted">${esc(l.reason)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>`}`,
     `<h3>Draft</h3><pre><code>${esc(draftMarkdown(d))}</code></pre>`,
   ].join("");
   return details("<h2>Review: findings and draft</h2>", body, false, "sec");

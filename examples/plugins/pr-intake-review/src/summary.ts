@@ -14,6 +14,7 @@ import { esc } from "./kit/escape.js";
 import { exampleHtml, foldedWhen, overviewHtml, pageText, problemHtml, sizeTiles, stackHtml } from "./kit/firstpage.js";
 import { plainWords } from "./kit/plainwords.js";
 import { pageQuestion, shortOf } from "./answerwords.js";
+import { RECHECK_LINE } from "./incremental.js";
 import { effectiveConclusion, NECESSITY_ID } from "./necessity.js";
 import { NECESSITY_ASK, OPEN_ITEMS_LABEL, type Round1Issue, type Round1Kind } from "./round1.js";
 import { BUG_TYPE, DECISION_TYPE, DESIGN_TYPE, TEST_GAP_TYPE } from "./questions.js";
@@ -258,7 +259,7 @@ const KIND_ASK: Record<Round1Kind, string> = {
 
 /** The open items for the author, each with its question, what is asked and the short answer; or the sentence that there is none. The question and the verdict stay when the rest is folded. */
 export function openItemsSection(i: HtmlInput, open: readonly Round1Issue[] | undefined, l: SummaryLinks, folded = false): string {
-  const head = `<section class="vis" id="open-items"><h2>Open items for the author${open !== undefined ? ` <span class="count ${open.length > 0 ? "bad" : "ok"}">${open.length}</span>` : ""}</h2>`;
+  const head = `<section class="vis" id="open-items"><h2>Open items for the author${open !== undefined ? ` <span class="count ${open.length > 0 ? "bad" : "ok"}">${open.length}</span>` : ""}</h2>${i.qa?.incremental?.recheck !== undefined ? `<p class="muted">${esc(RECHECK_LINE)}</p>` : ""}`;
   if (open === undefined) return `${head}<p class="muted">The questions are answered after the report.</p></section>`;
   if (open.length === 0) return `${head}<p class="allclear">${badge("ok", "Nothing open")} The intake review found nothing the author has to settle.</p></section>`;
   const card = (it: Round1Issue): string => {

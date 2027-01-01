@@ -221,7 +221,7 @@ export function planReview(i: {
   const open = openFindings + (i.round1?.open.length ?? 0);
   const verdict = open === 0 ? "passed" : "changes-requested";
   const firstLine = verdictLine(open);
-  const round2Line = `Round 2 (the PR review: correctness, maintainability and security, every finding verified): ${openFindings > 0 ? `${openFindings} open finding${openFindings === 1 ? "" : "s"}.` : "no open finding."}${i.draft.summary !== "" ? ` ${oneLine(i.draft.summary)}` : ""}`;
+  const round2Line = `Round 2 (the PR review${i.draft.recheck === true ? "" : ": correctness, maintainability and security, every finding verified"}): ${openFindings > 0 ? `${openFindings} open finding${openFindings === 1 ? "" : "s"}.` : "no open finding."}${i.draft.summary !== "" ? ` ${oneLine(i.draft.summary)}` : ""}`;
   const footer = i.comments?.footer !== undefined ? [neutralize(i.comments.footer)] : [];
   const sections = [
     `${firstLine}\n${reviewMarker(i.head, i.nonce)}`,

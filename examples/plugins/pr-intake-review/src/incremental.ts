@@ -158,11 +158,11 @@ const FILE_SHOW =
   'set -eu; if ! git -c core.hooksPath=/dev/null cat-file -e "$1:$5" 2>/dev/null; then echo graphloom-prior-absent > "$GRAPHLOOM_REPORT_FILE"; exit 0; fi; ' +
   'j=$(git -c core.hooksPath=/dev/null show "$1:$5"); printf \'%s\' "$j" | "$2" -e "$3" "$4" > "$GRAPHLOOM_REPORT_FILE"';
 
-export type PriorFile = "qa" | "necessity";
-const FILE_NAME: Record<PriorFile, string> = { qa: "qa.json", necessity: "necessity.json" };
-const FILE_ID: Record<PriorFile, string> = { qa: COMMAND.ledgerPriorQa, necessity: COMMAND.ledgerPriorNecessity };
+export type PriorFile = "qa" | "necessity" | "report";
+const FILE_NAME: Record<PriorFile, string> = { qa: "qa.json", necessity: "necessity.json", report: "report.json" };
+const FILE_ID: Record<PriorFile, string> = { qa: COMMAND.ledgerPriorQa, necessity: COMMAND.ledgerPriorNecessity, report: "ledger-prior-report" };
 
-/** Part `k` of `qa.json` or `necessity.json` as the ledger commit `old` holds it; says `absent` when the commit has no such file. */
+/** Part `k` of `qa.json`, `necessity.json` or `report.json` as the ledger commit `old` holds it; says `absent` when the commit has no such file. */
 export const priorFileCommand = (file: PriorFile, old: string, node: string, k: number, dir = ""): EnvironmentCommand => ({
   id: k === 0 ? FILE_ID[file] : `${FILE_ID[file]}-${k}`,
   argv: ["sh", "-c", FILE_SHOW, FILE_ID[file], old, node, FILE_EXTRACT, String(k), `${dir}${FILE_NAME[file]}`],
@@ -174,6 +174,9 @@ export function priorFileText(text: string, k: number): string {
   const n = Math.max(1, Math.ceil(ascii.length / PART_CHARS));
   return `graphloom-prior ${k} ${n} ${sha256(ascii)}\n${ascii.slice(k * PART_CHARS, (k + 1) * PART_CHARS)}`;
 }
+
+/** What every part of `text` prints, in order. */
+export const priorFileTexts = (text: string): string[] => Array.from({ length: Number(/^graphloom-prior 0 (\d+) /.exec(priorFileText(text, 0))![1]) }, (_, k) => priorFileText(text, k));
 
 export type FileRead = { state: "missing"; next: EnvironmentCommand[] } | { state: "absent" } | { state: "read"; text: string } | { state: "unreadable"; reason: string };
 
@@ -470,10 +473,16 @@ export interface IncrementalNote {
   asked?: number;
   rechecks?: number;
   carried?: number;
+  /** The open questions this review of an already reviewed commit asked again, and nothing else (recheck.ts): only they may be open items. */
+  recheck?: string[];
 }
+
+/** What a review that only looked at the open questions again says of itself, in the posted review and in its report. */
+export const RECHECK_LINE = "This commit was reviewed before and its author has replied since, so only the questions that review left open were looked at again.";
 
 /** The one deterministic line the Q&A opens with on a later head (design §6.7). */
 export function incrementalLine(n: IncrementalNote): string {
   if (n.full !== undefined) return `Every question was asked: ${n.full}.`;
+  if (n.recheck !== undefined) return `${RECHECK_LINE} Asked again: ${n.recheck.join(", ")}. The ${n.carried ?? 0} other answer${n.carried === 1 ? "" : "s"} and the report are the earlier review's.`;
   return `Since the last review (${(n.from ?? "").slice(0, 7)} → ${(n.to ?? "").slice(0, 7)}): ${n.asked ?? 0} asked (new or changed code), ${n.rechecks ?? 0} of them re-checks of earlier issues, ${n.carried ?? 0} carried from earlier heads.`;
 }

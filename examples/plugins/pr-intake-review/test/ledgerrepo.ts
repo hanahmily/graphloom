@@ -10,7 +10,7 @@ import type { EnvironmentCommand, EvidenceRecord, RehearsalScenario } from "@gra
 import { ledgerReadCommand } from "../src/kit/commands.js";
 import { LEDGER_JSON_FILE, LEDGER_MD_FILE, LEDGER_REVIEW_JSON_FILE, LEDGER_REVIEW_MD_FILE } from "../src/kit/constants.js";
 import { ledgerWriteCommands, parseSectionRecord, priorState, writtenLedger, type Migration } from "../src/kit/ledger.js";
-import { partCommands, readParts, recordedNecessityJson } from "../src/kit/parts.js";
+import { partCommands, readParts, recordedNecessityJson, recordedReport } from "../src/kit/parts.js";
 import { ledgerPublishedCommand } from "../src/publish.js";
 import type { PullRequest } from "../src/kit/request.js";
 import { REHEARSAL_HEAD } from "../src/rehearsal.js";
@@ -28,6 +28,7 @@ export interface LedgerState {
   reads: Record<string, string>;
   qa: string;
   necessity: string;
+  report: string;
   design: { heads: Array<Record<string, unknown>>; qa: Array<Record<string, unknown>>; items: Array<Record<string, unknown>> };
   review: { heads: Array<Record<string, unknown>>; findings: Array<Record<string, unknown>> } | undefined;
 }
@@ -95,7 +96,9 @@ export class LedgerRepo {
     // The worktree's files the write commits beside the section's ledger.json.
     await this.put(".graphloom/review/qa.json", rename(sim.qa!.json));
     await this.put(".graphloom/review/necessity.json", necessity.value);
-    await this.put(".graphloom/review/report.json", "{}\n");
+    const report = recordedReport(sim.evidence);
+    if (report.state !== "read") throw new Error("report.json was not recorded");
+    await this.put(".graphloom/review/report.json", rename(report.value.json));
     const pr = { ...LEDGER_PULL, head: label, mode: "review" } as PullRequest;
     const w = ledgerWriteCommands(pr, written.old, written.baseline, rename(json), rename(markdown), migration);
     for (const c of w.parts) await this.exec(c.argv);
@@ -109,7 +112,7 @@ export class LedgerRepo {
     const { sha, reads } = await this.reads();
     const show = async (p: string): Promise<string> => this.git("show", `${sha}:${p}`);
     const hasReview = (await this.git("ls-tree", "--name-only", sha)).split("\n").includes("review");
-    return { sha, reads, qa: await show("design/qa.json"), necessity: await show("design/necessity.json"), design: JSON.parse(await show("design/ledger.json")), review: hasReview ? JSON.parse(await show("review/ledger.json")) : undefined };
+    return { sha, reads, qa: await show("design/qa.json"), necessity: await show("design/necessity.json"), report: await show("design/report.json"), design: JSON.parse(await show("design/ledger.json")), review: hasReview ? JSON.parse(await show("review/ledger.json")) : undefined };
   }
 }
 

@@ -21,6 +21,7 @@ import { clip } from "./kit/escape.js";
 import { contextLine, round1Entry, round1Lines, type ContextSource, type Round1Status } from "./context.js";
 import { fixedP0Lead, leadLine, type LeadKind, type LeadRecord } from "./kit/leads.js";
 import { proofOf, type Proof } from "./proof.js";
+import { RECHECK_LINE } from "./recheck.js";
 import { correctedContent, findingsOf, keptSuggestion, MAX_SWEEP_PASSES, SEVERITIES, spanMatches, type AspectRecord, type Correction, type Finding, type FindingVerdict, type Severity } from "./review.js";
 import type { ScopeRecord } from "./reviewscope.js";
 import { sideLines, parsePatch } from "./kit/patch.js";
@@ -156,6 +157,8 @@ export interface Draft {
   /** Lines for the maintainer, never posted. */
   maintainer: string[];
   review: ReviewDoc;
+  /** The review only judged the findings an earlier review of this commit left open (design §9.3). Absent for a full review. */
+  recheck?: true;
 }
 
 // ---- anchors ----
@@ -322,6 +325,8 @@ export interface DraftInput {
   round1: Round1Status | null;
   /** `comments.floor`: the lowest severity posted for each aspect (default P2: nothing is held back). */
   floor?: Partial<Record<Aspect, Severity>> | undefined;
+  /** A review that only judged this commit's open findings again (design §9.3), and the findings earlier runs drafted and did not post, which it left as they are. */
+  recheck?: { drafted: readonly string[] } | undefined;
 }
 
 const SEV_LABEL: Record<Severity, string> = { P0: "critical", P1: "major", P2: "minor", P3: "nit" };
@@ -358,6 +363,13 @@ export function composeDraft(i: DraftInput): Draft {
   const maintainer = [
     `Context: ${contextLine(i.context, i.head)}.`,
     round1Entry(i.round1, i.head),
+    ...(i.recheck !== undefined
+      ? [
+          RECHECK_LINE,
+          ...i.records.flatMap((r) => r.prior ?? []).map((p) => `${p.id}: ${p.status === "open" ? "still open" : "no longer open"}${p.reason !== "" ? ` (${clip(oneLine(p.reason), 240)})` : ""}.`),
+          ...(i.recheck.drafted.length > 0 ? [`Not looked at again: ${i.recheck.drafted.join(", ")}, which an earlier review drafted and did not post; that review's report describes them.`] : []),
+        ]
+      : []),
     `Review scope: ${scopeLine(i.scope)}. ${i.scope.context.reason[0]!.toUpperCase()}${i.scope.context.reason.slice(1)}.`,
     ...(leads.length > 0 ? [`Leads: ${given.length} given to the maintainability reviewer, ${raisedLeads} raised as findings, ${given.length - raisedLeads} judged not an issue${leads.length > given.length ? `; ${leads.length - given.length} not given (over the bound)` : ""}.`] : []),
     ...(unsaturated.length > 0 ? [`Not saturated: the ${unsaturated.join(", ")} sweep${unsaturated.length === 1 ? "" : "s"} reached ${MAX_SWEEP_PASSES} passes with findings still surviving verification; more may be there.`] : []),
@@ -397,7 +409,7 @@ export function composeDraft(i: DraftInput): Draft {
     findings: findings.map((f) => shownFinding(f, final)),
     leads,
   };
-  const summary = summaryText(i.scope, confirmed.filter((f) => f.principle !== undefined), views, comments, judgment, dismissed.length, recommended, held.length);
+  const summary = i.recheck !== undefined ? RECHECK_LINE : summaryText(i.scope, confirmed.filter((f) => f.principle !== undefined), views, comments, judgment, dismissed.length, recommended, held.length);
   return {
     schema: DRAFT_SCHEMA,
     pull: i.pull,
@@ -415,6 +427,7 @@ export function composeDraft(i: DraftInput): Draft {
     earlier: [],
     maintainer,
     review,
+    ...(i.recheck !== undefined ? { recheck: true as const } : {}),
   };
 }
 
@@ -529,10 +542,13 @@ export function reviewBriefingMarkdown(d: Draft): string {
   }
   const unranked = f.filter((x) => x.severity === undefined);
   if (unranked.length > 0) out.push("", `### Not drafted (${unranked.length})`, ...unranked.map((x) => `- ${findingLine(x, verifier)}`));
-  if (f.length === 0) out.push("", "No finding survived verification.");
+  if (f.length === 0) out.push("", d.recheck === true ? RECHECK_LINE : "No finding survived verification.");
   out.push("");
   return out.join("\n");
 }
+
+/** Why the draft lists no lead. */
+export const noLeads = (d: Draft): string => (d.recheck === true ? "None: only the open findings of the earlier review were looked at again." : "None: no lead was computed for the review's scope.");
 
 /** The appendix part: every finding in full with its verdict and the draft. */
 export function reviewAppendixMarkdown(d: Draft): string {
@@ -545,7 +561,7 @@ export function reviewAppendixMarkdown(d: Draft): string {
     out.push("");
   }
   if (d.review.findings.length === 0) out.push("None raised.", "");
-  out.push("### Leads", ...(d.review.leads.length === 0 ? ["None: no lead was computed for the review's scope."] : d.review.leads.map((l) => `- ${leadLine(l)} → ${l.status}${l.reason !== undefined ? `: ${l.reason}` : ""}${l.finding !== undefined ? ` (${l.finding})` : ""}`)), "");
+  out.push("### Leads", ...(d.review.leads.length === 0 ? [noLeads(d)] : d.review.leads.map((l) => `- ${leadLine(l)} → ${l.status}${l.reason !== undefined ? `: ${l.reason}` : ""}${l.finding !== undefined ? ` (${l.finding})` : ""}`)), "");
   out.push("### Draft", ...draftMarkdown(d).split("\n").map((l) => (l.startsWith("#") ? `##${l}` : l)), "");
   return out.join("\n");
 }

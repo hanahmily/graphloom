@@ -4,18 +4,17 @@
 import { diagramInputFor } from "./diagramplan.js";
 import { prKindOf, type PrKind } from "./kit/prkind.js";
 import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
-import { analyze, evidencePull, reportFlowOf, type Analysis } from "./kit/analysis.js";
+import { analyze, evidencePull, type Analysis } from "./kit/analysis.js";
 import { checkoutCommand, guardCommand, headTreeCommand, parseHeadTree, parseLedger, pinnedBase } from "./kit/commands.js";
 import { COMMAND, ENV_PLUGIN_ROOT, LEDGER_JSON_FILE, LEDGER_MD_FILE, LEDGER_REVIEW_JSON_FILE, LEDGER_REVIEW_MD_FILE, PART_BASE, QA_JSON, REPORT_JSON, REVIEW_MD } from "./kit/constants.js";
 import { diagramFlow, diagramInputOf, type DiagramFlow } from "./kit/diagrams.js";
 import { supersededPass } from "./kit/loopfetch.js";
 import { commandRuns, describeCommand, environmentOutput, outputTail, reportText, succeeded, type CommandRun } from "./kit/evidence.js";
-import type { ReportFlow } from "./kit/flow.js";
 import { measurementState, STATIC_ONLY_NOTE, type MeasurementState } from "./kit/measurements.js";
 import { reportJson, reviewMarkdown } from "./kit/output.js";
 import { parseProfile, ProfileError, type Profile } from "./kit/profile.js";
 import type { PullRequest } from "./kit/request.js";
-import { afterNecessity, answerContext, batchedAnswers, answerWrites, necessityFlow, qaContext, questionSet, recordedNecessity, type AnswerWrites, type QaContext } from "./qaflow.js";
+import { afterNecessity, allAnswers, batchedAnswers, answerWrites, necessityFlow, qaContext, questionSet, recheckNecessity, recordedNecessity, type AnswerWrites, type QaContext } from "./qaflow.js";
 import { answersFlow, type FinalAnswer } from "./answers.js";
 import { admissibleDecision, effectiveConclusion, necessityJson, NECESSITY_ID, type NecessityRecord } from "./necessity.js";
 import { describeReasons, isLarge } from "./kit/mode.js";
@@ -25,6 +24,8 @@ import { htmlPagesFrom, htmlProblems } from "./html.js";
 import { ledgerRead, parseSectionRecord, writtenLedger } from "./kit/ledger.js";
 import { blobId, treeId } from "./kit/ledgerv2.js";
 import { incrementalReads } from "./incremental.js";
+import { plannedReport, recheckOf, type DoneReport } from "./recheck.js";
+import { replyJudgment } from "./replyjudge.js";
 import { registryFromEvidence } from "./prior.js";
 import { round1Gated, reviewPublished } from "./designvalidators.js";
 import { readParts, recordedAppendix, recordedHtml, recordedNecessityJson, recordedQa, recordedReport, sha256 } from "./kit/parts.js";
@@ -123,6 +124,9 @@ export const reviewScope: Validator = profiled((input, profile) => {
   const read = ledgerRead(input.evidence);
   const reads = incrementalReads(input.evidence, { ledger: read !== undefined && read.ledger.present ? read.ledger.sha : undefined, registry: registryFromEvidence(input.evidence), enabled: profile.questions.incremental, head: pr.head, files: a.analysis.snapshot.files.map((f) => f.path), base: pinnedBase(input.evidence), node: process.execPath });
   if (reads.state === "run") return inconclusive(`the earlier Q&A and the delta since the last reviewed head are not read yet (${reads.why})`);
+  const again = recheckOf(input.evidence, profile, pr, a.analysis);
+  if (again.state === "run") return inconclusive(`the earlier review's report is not read yet (${again.why})`);
+  if (again.state === "ready") return passed(`a prior ledger exists at ${ledger.sha.slice(0, 12)}, of this very commit, whose review left ${[...again.recheck.open].join(", ")} open, and the author replied: only those questions are asked again, and that review's report and other answers, read from the ledger, are carried`);
   if (reads.state === "full") return passed(`a prior ledger exists at ${ledger.sha.slice(0, 12)}; N1 is asked again: ${reads.reason}; every other question is asked on every head`);
   if (reads.state === "none") return passed("no prior ledger: everything is new");
   return passed(`a prior ledger exists at ${ledger.sha.slice(0, 12)}; the Q&A of ${reads.prior.from.slice(0, 12)} and the delta since it were read (${reads.prior.delta.size} file(s) changed${reads.prior.baseSame ? "" : ", the base moved"}), so N1 is carried when none of its citations changed; every other question is asked on every head, and the report is the whole pull request`);
@@ -146,12 +150,14 @@ export interface Outputs {
 export const kindOfPull = (analysis: Analysis, profile: Profile): PrKind => prKindOf(analysis.snapshot.pull.labels, profile.kind).kind;
 
 /** Where the report's diagrams stand (design §6.10), from the evidence: the graph and the validators ask the same function. */
-export function diagramsOf(evidence: readonly EvidenceRecord[], flow: Extract<ReportFlow, { state: "done" }>, kind: PrKind): DiagramFlow {
+export function diagramsOf(evidence: readonly EvidenceRecord[], flow: DoneReport, kind: PrKind): DiagramFlow {
+  // The earlier review's report comes with its drawings (recheck.ts).
+  if (flow.carried !== undefined) return { state: "resolved", doc: flow.carried, refs: [] };
   return diagramFlow(evidence, diagramInputFor(diagramInputOf(flow.final), kind), environmentOutput(evidence, ENV_PLUGIN_ROOT), { acceptEmpty: true });
 }
 
 /** The files the report writes, recomputed from the evidence: what the report write must have written. The diagrams must be resolved (`diagramsOf`); otherwise the plugin draws them all. */
-export function outputsOf(evidence: readonly EvidenceRecord[], profile: Profile, pr: PullRequest, analysis: Analysis, flow: Extract<ReportFlow, { state: "done" }>, measurements: MeasurementState): Outputs {
+export function outputsOf(evidence: readonly EvidenceRecord[], profile: Profile, pr: PullRequest, analysis: Analysis, flow: DoneReport, measurements: MeasurementState): Outputs {
   const drawn = diagramsOf(evidence, flow, kindOfPull(analysis, profile));
   const input = { pr, snapshot: analysis.snapshot, base: pinnedBase(evidence), final: flow.final, facts: analysis.facts, measurements, profile, mode: analysis.snapshot.mode, ...(drawn.state === "resolved" ? { diagrams: drawn.doc } : {}), ...(flow.info !== undefined ? { large: flow.info } : {}) };
   const json = reportJson(input);
@@ -169,7 +175,7 @@ export function writtenHtmlProblems(html: string, pr: PullRequest, base: string 
 export const changeReport: Validator = profiled((input, profile) => {
   const c = context(input, profile);
   if (isResult(c)) return c;
-  const flow = reportFlowOf(input.evidence, c.analysis);
+  const flow = plannedReport(input.evidence, profile, c.pr, c.analysis);
   if (flow.state === "supervise") return failed(flow.reason);
   if (flow.state !== "done") return inconclusive(`the report is not finished (${flow.state})`);
   const m = measurementsOf(input.evidence, c.analysis, profile);
@@ -228,7 +234,7 @@ export const measurements: Validator = profiled((input, profile) => {
 export const claimsChecked: Validator = profiled((input, profile) => {
   const c = context(input, profile);
   if (isResult(c)) return c;
-  const flow = reportFlowOf(input.evidence, c.analysis);
+  const flow = plannedReport(input.evidence, profile, c.pr, c.analysis);
   if (flow.state === "supervise") return failed(flow.reason);
   if (flow.state !== "done") return inconclusive(`the claim check is not finished (${flow.state})`);
   const unsupported = flow.final.sections.flatMap((s) => s.items).filter((i) => i.auto === undefined && !flow.reading.supported.has(i.id));
@@ -261,6 +267,8 @@ function necessityOutcome(evidence: readonly EvidenceRecord[], ctx: QaContext): 
   const rec = recordedNecessity(evidence);
   if (rec.state === "missing") return inconclusive(nf.state === "done" ? "N1's checked answer and its decision are not recorded yet" : `the necessity question N1 is not answered and checked yet (${nf.state})`);
   if (rec.state === "failed") return failed(rec.reason);
+  const carried = recheckNecessity(ctx);
+  if (carried !== undefined) return necessityJson(rec.record) === necessityJson(carried) ? { record: rec.record } : failed("necessity.json is not the earlier review's record, which this review carries");
   // The stage validates once, after the batches: a validator sees only the newest review, which is then a batch's, so N1's own check is
   // no longer in its view and its recorded answer stands as written (the graph recomputed it from that check before writing it).
   const final = nf.state === "done" ? nf.final[0]! : rec.record.final;
@@ -291,6 +299,10 @@ export const questionsComplete: Validator = profiled((input, profile) => {
   const m = measurementsOf(input.evidence, start.ctx.analysis, profile);
   if (m.state !== "ready" && m.state !== "none") return inconclusive("the measurements are not recorded yet");
   const set = questionSet(start.ctx);
+  if (start.ctx.recheck !== undefined) {
+    const again = set.questions.filter((q) => q.carried === undefined);
+    return passed(`this commit was reviewed before and its author replied: the ${again.length} question(s) that review left open (${again.map((q) => q.id).join(", ")}) were asked again, and its ${set.questions.length - again.length} other answer(s) are carried`);
+  }
   const have = new Set(set.questions.map((q) => q.key));
   const missing = requiredQuestions({ view: start.ctx.view, groundwork: start.ctx.groundwork, kind: start.ctx.kind.kind }).filter((r) => !have.has(r.key));
   if (missing.length > 0) return failed(`required question(s) not asked: ${missing.slice(0, 5).map((r) => r.key).join(", ")}`);
@@ -320,7 +332,9 @@ function answersState(input: ValidationInput, profile: Profile): AnswersState | 
   const b = batchedAnswers(input.evidence, start.ctx, afterNecessity(set));
   if (b.state === "supervise") return { start, set, record: rec.record, failure: b.reason };
   if (b.state !== "done") return { start, set, record: rec.record, pending: b.state };
-  return { start, set, record: rec.record, final: [rec.record.final, ...b.final] };
+  const judged = replyJudgment(input.evidence, start.ctx, set, rec.record, allAnswers(set, rec.record.final, b.final));
+  if (judged.state === "judge") return { start, set, record: rec.record, pending: "the author's replies are not judged yet" };
+  return { start, set, record: rec.record, final: judged.answers };
 }
 
 export const answersComplete: Validator = profiled((input, profile) => {

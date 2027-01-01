@@ -499,17 +499,18 @@ export type NecessityDecision =
 
 /**
  * What N1's checked answer decides: a confirmed `unnecessary` skips the other questions, unless the operator asked for every
- * question; a pull request the maintainer judged invalid (`validity`) skips them too; a principle break never skips.
+ * question (`askAll`) or the review only looks at a commit's open questions again (`"recheck"`, §7.2), whose other answers stand; a pull request the maintainer judged invalid (`validity`) skips them too; a principle break never skips.
  */
-export function necessityDecision(a: Judged, askAll: boolean, validity?: ValidityDecision): NecessityDecision {
+export function necessityDecision(a: Judged, askAll: boolean | "recheck", validity?: ValidityDecision): NecessityDecision {
   if (validity?.verdict === "invalid") return { action: "skip", reason: `the maintainer judged the pull request invalid (pr-validity): ${validity.reason}`, validity };
   const base = ruleDecision(a, askAll);
   return validity !== undefined ? { ...base, reason: `${base.reason}; the maintainer judged the pull request valid (pr-validity)`, validity } : base;
 }
 
-function ruleDecision(a: Judged, askAll: boolean): NecessityDecision {
+function ruleDecision(a: Judged, askAll: boolean | "recheck"): NecessityDecision {
   const conclusion = effectiveConclusion(a);
   if (conclusion === "unnecessary" && a.check.verdict === "supported") {
+    if (askAll === "recheck") return { action: "ask-all", reason: "N1 concluded unnecessary and the answer checker supports it; the other answers are this commit's earlier review's, and they stand" };
     if (askAll) return { action: "ask-all", reason: "N1 concluded unnecessary and the checker supports it; the operator asked for every question anyway", override: true };
     return { action: "skip", reason: "N1 concluded unnecessary and the answer checker supports it" };
   }
@@ -556,7 +557,7 @@ export function parseNecessityRecord(json: string): NecessityRecord | undefined 
 
 /**
  * Whether a recorded decision is one N1's checked answer allows: the rule's own, or, where the rule skips, the
- * operator's override to ask every question anyway (more questions never weaken a requirement). With a supported finding the
+ * operator's override to ask every question anyway, or a second look at a commit whose other answers stand (more questions never weaken a requirement). With a supported finding the
  * decision carries the maintainer's `pr-validity` answer, and only then: `invalid` skips, `valid` is the rule's decision.
  */
 export function admissibleDecision(final: FinalAnswer, decision: NecessityDecision): boolean {
@@ -566,11 +567,11 @@ export function admissibleDecision(final: FinalAnswer, decision: NecessityDecisi
   if (found.length === 0) {
     if (v !== undefined) return false;
     const rule = necessityDecision(final, false);
-    return same(decision, rule) || (rule.action === "skip" && same(decision, necessityDecision(final, true)));
+    return same(decision, rule) || (rule.action === "skip" && ([true, "recheck"] as const).some((all) => same(decision, necessityDecision(final, all))));
   }
   if (v === undefined || (v.verdict !== "valid" && v.verdict !== "invalid") || JSON.stringify(v.findings) !== JSON.stringify(found)) return false;
   const rule = necessityDecision(final, false, v);
-  return same(decision, rule) || (rule.action === "skip" && v.verdict === "valid" && same(decision, necessityDecision(final, true, v)));
+  return same(decision, rule) || (rule.action === "skip" && v.verdict === "valid" && ([true, "recheck"] as const).some((all) => same(decision, necessityDecision(final, all, v))));
 }
 
 /**

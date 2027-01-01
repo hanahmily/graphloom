@@ -158,8 +158,9 @@ reads, for the labelled pull requests only, when the trigger label was last set 
   review account with none of these roles (an app) is not recognized, and its pull requests keep one review per head.
 - **At the upgrade.** Nothing is converted. A labelled pull request whose head has no review keeps its subject. One whose label was
   set again after a review of that head gets one review on the first tick. One with a label left behind is skipped with the reason.
-- **What the second review says.** It re-checks the open items with the author's replies
-  ([intake review §7.1](design-pr-intake-review.md#71-the-authors-replies-0210), [PR review §9.3](design-pr-review-graph.md#93-re-checking-earlier-findings)). The
+- **What the second review says.** When the author replied to an open item, it looks only at the open items again, with the
+  replies, and raises nothing new (since pr-intake-review 0.22.0 and pr-review 1.11.0: [intake review §7.2](design-pr-intake-review.md#72-the-same-head-after-a-reply-0220),
+  [PR review §9.3](design-pr-review-graph.md#93-re-checking-earlier-findings)). With no reply, the label is a request for a full review. The
   published report page of a head has one address, so the new report takes the place of the earlier one.
 
 ## 3. Stage labels: the state machine
@@ -725,6 +726,10 @@ round) both graphs:
 - count rounds in the marker and, from the third round of the same item set,
   transition to `gl:needs-maintainer` instead of looping again, so a disagreement
   ends with a person.
+
+*As built*, these rules hold for a second review of the same head after the author's reply: pr-intake-review 0.22.0 asks only the open questions
+again ([its §7.2](design-pr-intake-review.md#72-the-same-head-after-a-reply-0220)) and pr-review 1.11.0 judges only the open findings again
+([its §9.3](design-pr-review-graph.md#93-re-checking-earlier-findings)). On a new head both still review the whole change beside the earlier items.
 
 The first-round machinery already counts and lists round 1's open items in
 `pr-review`; a re-review reuses the ledger's item records and verification

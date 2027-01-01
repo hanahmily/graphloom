@@ -29,4 +29,14 @@ describe.skipIf(GO === undefined)(SUITE, () => {
     expect(stopped).toMatchObject({ stoppedAt: "Publish", status: "stopped", stopReason: "posting not enabled" });
         expect(rehearsal.github().requests).toEqual([]);
   }, 180_000);
+
+  it("a second review after the author's reply asks the open question alone, has the reply judged, and reaches the same stop", async () => {
+    const env = await rehearsal.ready();
+    const stopped = await rehearseStopAt(env.taskPath, "publish", { scenario: "re-review-after-reply", offline: true, commands: "stub" });
+    expect(stopped).toMatchObject({ stoppedAt: "Publish", status: "stopped", stopReason: "posting not enabled" });
+    expect(stopped.blocker).toContain("the clean intake review is still to be posted");
+    const state = await loadRunState(stopped.stateDir);
+    expect([...new Set(state.receipts.filter((r) => r.valid).map((r) => r.stageId))].sort()).toEqual(["answers", "fetch", "report"]);
+    expect(state.evidence.flatMap((e) => (e.payload as { codingAgent?: unknown }).codingAgent !== undefined ? [e.resultSchema] : [])).toEqual(["answers-v1", "reply-judgment-v1"]);
+  }, 180_000);
 });
