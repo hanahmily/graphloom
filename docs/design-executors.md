@@ -722,8 +722,9 @@ configured from the environment):
   - Project instructions come from the worktree only. `claudeMdExcludes` names
     the `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/rules/` of every
     directory above it. Nested files still load when the agent reads in their
-    directory. A worktree without a `CLAUDE.md` of its own gets its `AGENTS.md`
-    asked for, since an outer `CLAUDE.md` would otherwise suppress it.
+    directory. `instructionFiles` is set whatever the operator chose: a worktree
+    with its own `CLAUDE.md` gets Claude Code's default, and one without gets its
+    `AGENTS.md` asked for, since an outer `CLAUDE.md` would otherwise suppress it.
   - `--setting-sources user,project`: a worktree reads `settings.local.json`
     from its main checkout, which is not the job's revision.
   - `--disable-slash-commands` removes every skill, and the plugins that the

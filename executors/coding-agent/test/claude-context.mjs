@@ -31,7 +31,8 @@ export function claudeContext({ argv, env, cwd, reads = [] }) {
   const last = (key) => layers.findLast((layer) => layer[key] !== undefined)?.[key];
 
   // The environment variable outranks the key, in both directions.
-  const disabled = { ...env, ...merged("env") }.CLAUDE_CODE_DISABLE_AUTO_MEMORY;
+  const vars = { ...env, ...merged("env") };
+  const disabled = vars.CLAUDE_CODE_DISABLE_AUTO_MEMORY;
   const remembers = disabled === undefined ? last("autoMemoryEnabled") !== false : disabled !== "1";
   const memory = remembers ? text(path.join(configDir, "projects", checkout.replace(/[^A-Za-z0-9]/g, "-"), "memory/MEMORY.md")) : undefined;
 
@@ -54,7 +55,7 @@ export function claudeContext({ argv, env, cwd, reads = [] }) {
     if (existsSync(rules)) readdirSync(rules).forEach((name) => load(path.join(rules, name)));
   };
   if (sources.includes("user")) load(path.join(configDir, "CLAUDE.md"));
-  if (sources.includes("project")) for (const dir of above) if (path.join(dir, ".claude") !== configDir) loadDir(dir, agentsMd);
+  if (sources.includes("project") && mode !== "managed-only") for (const dir of above) if (path.join(dir, ".claude") !== configDir) loadDir(dir, agentsMd);
   for (const file of reads) {
     let dir = cwd;
     for (const part of path.relative(cwd, path.dirname(path.resolve(cwd, file))).split(path.sep).filter(Boolean)) {
@@ -69,7 +70,10 @@ export function claudeContext({ argv, env, cwd, reads = [] }) {
     memory: memory ?? null,
     instructions,
     skills,
-    plugins: Object.keys(plugins).filter((id) => plugins[id] && !id.endsWith("@builtin")),
+    plugins: [
+      ...Object.keys(plugins).filter((id) => plugins[id] && !id.endsWith("@builtin")),
+      ...(vars.CLAUDE_CODE_PLUGIN_DIRS ?? "").split(path.delimiter).filter(Boolean),
+    ],
     tools: flag("--tools", "default").split(","),
   };
 }

@@ -26,14 +26,14 @@ export async function claudeIsolationSettings(cwd: string, configDir: string): P
   plugins[AGENTS_MD_PLUGIN] = true;
   return {
     autoMemoryEnabled: false,
-    // This variable outranks the key above, so a value in the operator's settings must not win.
-    env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
+    // Set here so that the operator's settings cannot: the first outranks the key above, the second names plugins to load.
+    env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_PLUGIN_DIRS: "" },
     claudeMdExcludes: await outerInstructions(cwd, configDir),
     enabledPlugins: plugins,
     syncClaudeAiPlugins: false,
-    // Claude Code skips AGENTS.md when a CLAUDE.md lies in the working directory or above it. Only the worktree's own may
-    // decide that, so without one AGENTS.md is asked for.
-    ...(hasClaudeMd(cwd) ? {} : { pluginConfigs: { [AGENTS_MD_PLUGIN]: { options: { instructionFiles: "claude-md-and-agents-md" } } } }),
+    // By default Claude Code reads AGENTS.md only when no CLAUDE.md lies in the working directory or above it. Only the
+    // worktree's own may decide that, so without one AGENTS.md is asked for.
+    pluginConfigs: { [AGENTS_MD_PLUGIN]: { options: { instructionFiles: hasClaudeMd(cwd) ? "claude-md-or-agents-md" : "claude-md-and-agents-md" } } },
   };
 }
 

@@ -59,7 +59,10 @@ async function operator(target: Record<string, string>, over: { configDir?: stri
     ".claude/settings.local.json": JSON.stringify({ enabledPlugins: { "local@market": true } }),
   });
   await write(configDir, {
-    "settings.json": JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://gateway.example", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" }, enabledPlugins: { "personal@market": true } }),
+    "settings.json": JSON.stringify({
+      env: { ANTHROPIC_BASE_URL: "https://gateway.example", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0", CLAUDE_CODE_PLUGIN_DIRS: "/personal/plugin" },
+      enabledPlugins: { "personal@market": true },
+    }),
     "skills/blog/SKILL.md": "UNRELATED-SKILL",
     [`projects/${checkout.replace(/[^A-Za-z0-9]/g, "-")}/memory/MEMORY.md`]: "PERSONAL-MEMORY",
   });
@@ -130,7 +133,7 @@ describe("a Claude Code job's isolation from the operator's own context", () => 
     const interactive = claudeContext({ argv: [], env: { CLAUDE_CONFIG_DIR: o.configDir }, cwd: o.worktree }) as Context;
     expect(interactive.memory).toBe("PERSONAL-MEMORY");
     expect(interactive.skills).toContain("UNRELATED-SKILL");
-    expect(interactive.plugins).toEqual(["personal@market", "team@market", "local@market"]);
+    expect(interactive.plugins).toEqual(["personal@market", "team@market", "local@market", "/personal/plugin"]);
     expect(interactive.instructions.map((entry) => entry.text)).toEqual(expect.arrayContaining(["STALE-PARENT", "STALE-LOCAL", "STALE-DOT-CLAUDE", "STALE-RULE"]));
   });
 
@@ -142,6 +145,12 @@ describe("a Claude Code job's isolation from the operator's own context", () => 
 
   it("leaves a repository with both files to Claude Code's default, CLAUDE.md", async () => {
     const o = await operator({ "CLAUDE.md": "TARGET-ROOT", "AGENTS.md": "TARGET-AGENTS" });
+    expect((await o.run({})).context.instructions.map((entry) => entry.text)).toEqual(["TARGET-ROOT"]);
+  });
+
+  it("loads the target revision's instructions whatever the operator chose for interactive sessions", async () => {
+    const o = await operator({ "CLAUDE.md": "TARGET-ROOT" });
+    await writeFile(path.join(o.configDir, "settings.json"), JSON.stringify({ pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "managed-only" } } } }));
     expect((await o.run({})).context.instructions.map((entry) => entry.text)).toEqual(["TARGET-ROOT"]);
   });
 
