@@ -23,7 +23,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "c2dc505d7fc5c8b33efc9d486a9465665222a334c0d2a7e6c33c33f16d6f1824",
+    "sourceTree": "7d201bc7525554753677390b9906a7b34b7c24ecbd1d19471f50c8f57c56be36",
     "packageLock": "5b106a89ce0bdb04e89d142668e567502c302b13ad1da63df1a4a4add778002f",
     "files": {
       "package.json": "bc779124c0874968ec7fba0c0cc7c5e70ffcc12432e7522a045aeac501b199f3",
@@ -225,7 +225,7 @@
       "test/report-pages.test.ts": "45a0cc720fcff4cc931130548d27199b5d230db349ec2fb2d3907987060c0915",
       "test/reuse.test.ts": "207dc3857099e70fb9466e8cc5a8ba96303e985b1e4ec6a8600ea9f3c7855d64",
       "test/round1.test.ts": "de16761c82a1435926d6efe5c03f5f73ae16f84d0d5e8b42e93bf0115021d750",
-      "test/same-head.test.ts": "c367902b9ac9151fcfdaa676d18d4cd162dfc0fff2f8cb0ba7435de97ed20c5a",
+      "test/same-head.test.ts": "5e8d8ccee16eb0b7b8fe0801178143750b01c476b6547a0fd58115279f46739c",
       "test/stagelabels.test.ts": "d9b2e48da10183473318746712aa37f4fa243c52eedd0d82908c6846291346b9",
       "test/superseded.test.ts": "54d3659ad687224fdfb37cb502a9c7a44e72ce6383bed4e1fd99a592600e83d7",
       "test/supervisor-evidence.test.ts": "a750db5a282deb0834b8ba1dd5a68db87ea3abd06b1afbe80fd8ecfbf4f6d330",
