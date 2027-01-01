@@ -287,7 +287,8 @@ describe("the shipped plugins as implicit chains", () => {
     "ci-failure-scan": ["scan", "extract", "cluster", "summarize", "analyze", "covered", "fix", "review", "deliver"],
     "pr-review": ["fetch", "report", "review", "draft", "publish"],
     "pr-intake-review": ["fetch", "report", "answers", "publish"],
-    "pr-maintain": ["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "rereview", "reapprove", "triage", "hold"],
+    // `remind` only with the profile's `reminder.enabled`; the source names it either way.
+    "pr-maintain": ["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "rereview", "reapprove", "triage", "hold", "remind"],
   };
 
   it("covers every shipped graph plugin", () => {
