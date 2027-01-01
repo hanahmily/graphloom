@@ -1175,7 +1175,7 @@ export function answeredRehearsal(config: unknown, answer: QaSpec["answer"]): Re
  * The `incremental-round1` scenario (design-pr-review-split §3.5): the `LIMIT_PULL` change with a clean Q&A. A test runs it on an
  * earlier head's ledger with a delta: every question but N1 is asked again, and N1 is carried when nothing it cites changed.
  */
-export function incrementalRehearsal(config: unknown, over: Pick<QaSpec, "necessityCarried" | "answer"> = {}): RehearsalScenario {
+export function incrementalRehearsal(config: unknown, over: Pick<QaSpec, "necessityCarried" | "answer" | "checks"> = {}): RehearsalScenario {
   const profile = parseProfile(config, "pr-intake-review");
   return build(profile, LIMIT_PULL, { toolId: "static-go-1", qa: { ...CLEAN_DESIGN, purposes: LIMIT_PULL.qa!.purposes!, ...over } }).scenario;
 }

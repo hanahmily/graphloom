@@ -88,6 +88,8 @@ export interface PublishItem {
 export interface PriorLine {
   id: string;
   status: "fixed" | "open";
+  /** Closed by what the author replied, not by a change (design §7.1). */
+  settledBy?: "reply";
   reason: string;
   /** Still open without being re-checked on this head (N1 skipped the other questions). */
   carried: boolean;
@@ -147,18 +149,24 @@ export function commentLink(pull: Pick<PullRequest, "owner" | "repo" | "number">
   return item.reviewId !== undefined ? `${base}#pullrequestreview-${item.reviewId}` : undefined;
 }
 
+/** Whether the item was last seen open on this very head: a second review of it, where nothing was pushed that could have fixed it. */
+const sameHead = (l: PriorLine, head: string): boolean => (l.item.history.at(-1)?.head ?? l.item.head) === head;
+
 /** The body's account of the earlier heads' items: fixed, still open with a link, and the closed ones listed once. */
 function priorSection(priors: readonly PriorLine[], closed: readonly ClosedLine[], head: string): string {
   const lines = priors.map((l) => {
     const why = l.reason !== "" ? ` (${oneLine(neutralize(l.reason))})` : "";
-    if (l.status === "fixed") return `- ${l.id}: fixed in ${head.slice(0, 7)}${why}`;
+    if (l.settledBy === "reply") return `- ${l.id}: settled by the author's reply`;
+    if (l.status === "fixed") return sameHead(l, head) ? `- ${l.id}: no longer open${why}` : `- ${l.id}: fixed in ${head.slice(0, 7)}${why}`;
     const added = l.repost ? [] : (l.covered ?? []).filter((c) => !(l.item.covers ?? []).includes(c.id));
     const more = added.map((c) => `\n  - ${l.id} (still open) now also covers ${c.id} ${c.symbol}: ${c.equivalents.map((e) => `\`${e.replace(/^dependency:/, "")}\``).join(", ")}${c.excerpt !== "" ? ` (${oneLine(neutralize(c.excerpt))})` : ""}`).join("");
     return `- ${l.id}: still open${l.repost ? "; its old thread is outdated, so it is commented again" : l.link !== undefined ? ` ([earlier comment](${l.link}))` : ""}${why}${more}`;
   });
   const shut = closed.map((c) => `- ${c.id}: closed (${c.state}): ${oneLine(neutralize(c.reason))}${c.link !== undefined ? ` ([earlier comment](${c.link}))` : ""}`);
-  const fixed = priors.filter((l) => l.status === "fixed").length;
-  return [`Earlier items (${fixed} fixed, ${priors.length - fixed} still open${closed.length > 0 ? `, ${closed.length} closed by the split` : ""}):`, ...lines, ...shut].join("\n");
+  const open = priors.filter((l) => l.status === "open").length;
+  const fixed = priors.filter((l) => l.status === "fixed" && l.settledBy !== "reply" && !sameHead(l, head)).length;
+  const closedOtherwise = priors.length - open - fixed;
+  return [`Earlier items (${fixed} fixed, ${closedOtherwise > 0 ? `${closedOtherwise} closed without a change, ` : ""}${open} still open${closed.length > 0 ? `, ${closed.length} closed by the split` : ""}):`, ...lines, ...shut].join("\n");
 }
 
 /**
@@ -326,7 +334,7 @@ export interface LedgerPatch {
   url?: string | null;
   note?: true;
   items: Array<{ id: string; origin: "round1"; path: string | null; line: number | null; endLine?: number; inline: boolean; commentId: number | null; body?: string; text: string; repost?: boolean; covers?: string[]; meta: { key: string; side?: "RIGHT" } }>;
-  priors: Array<{ id: string; origin: "round1"; status: PriorLine["status"]; carried: boolean; reason: string; covers?: string[] }>;
+  priors: Array<{ id: string; origin: "round1"; status: PriorLine["status"]; carried: boolean; reason: string; settledBy?: "reply"; covers?: string[] }>;
   /** The closed items the post listed, recorded so they are never listed again. */
   listed: string[];
 }
@@ -341,7 +349,7 @@ export function ledgerPatch(pr: Pick<PullRequest, "head"> & { base?: string | un
     ...(posted !== undefined ? { reviewId: posted.reviewId, url: posted.url } : {}),
     ...(plan.note ? { note: true as const } : {}),
     items: plan.items.map((x) => ({ id: x.id, origin: "round1" as const, path: x.path ?? null, line: x.line ?? null, ...(x.line !== undefined ? { endLine: x.line } : {}), inline: x.inline, commentId: x.inline ? ids.get(x.id) ?? null : null, ...(x.full !== undefined ? { body: x.full } : {}), text: x.full ?? unmarkedText(x.id, x.body), ...(x.repost === true ? { repost: true } : {}), ...(x.covers !== undefined ? { covers: x.covers } : {}), meta: { key: x.key, ...(x.path !== undefined ? { side: "RIGHT" as const } : {}) } })),
-    priors: plan.priors.map((l) => ({ id: l.id, origin: "round1" as const, status: l.status, carried: l.carried, reason: l.reason, ...(l.covered !== undefined && l.covered.length > 0 ? { covers: l.covered.map((c) => c.id) } : {}) })),
+    priors: plan.priors.map((l) => ({ id: l.id, origin: "round1" as const, status: l.status, carried: l.carried, reason: l.reason, ...(l.settledBy !== undefined ? { settledBy: l.settledBy } : {}), ...(l.covered !== undefined && l.covered.length > 0 ? { covers: l.covered.map((c) => c.id) } : {}) })),
     listed: plan.listed.map((c) => c.id),
   };
 }
@@ -365,12 +373,12 @@ for(const it of p.items){
 const fields=Object.assign({origin:it.origin,path:it.path,line:it.line,text:it.text},it.covers?{covers:it.covers}:{},it.endLine?{endLine:it.endLine}:{},it.body?{body:it.body}:{},it.meta||{});
 let f=items.find((x)=>x.id===it.id);
 if(f)Object.assign(f,fields);else{f=Object.assign({head:p.head,id:it.id},fields);items.push(f)}
-f.state="open";delete f.reason;f.github=gh(it);note(f,"open",it.repost?{reposted:true}:{});
+f.state="open";delete f.reason;delete f.settledBy;f.github=gh(it);note(f,"open",it.repost?{reposted:true}:{});
 const q=qa.find((x)=>x.id===it.id);if(q){q.state="open";q.github=gh(it)}
 }
 for(const pr of p.priors||[]){
 const f=items.find((x)=>x.id===pr.id);if(!f)continue;
-if(pr.status==="fixed"){f.state="fixed";f.fixedIn=p.head;note(f,"fixed",{reason:pr.reason})}
+if(pr.status==="fixed"){f.state="fixed";f.fixedIn=p.head;if(pr.settledBy)f.settledBy=pr.settledBy;else delete f.settledBy;note(f,"fixed",{reason:pr.reason})}
 else if(!p.items.some((it)=>it.id===pr.id)){note(f,"open",{reason:pr.reason,carried:pr.carried});if(pr.covers)f.covers=pr.covers;else delete f.covers}
 const q=qa.find((x)=>x.id===pr.id);if(q&&pr.status==="fixed")q.state="fixed";
 }
@@ -452,7 +460,7 @@ export function priorLines(registry: PriorRegistry, pull: Pick<PullRequest, "own
     const link = commentLink(pull, item);
     const covered = round1.issues.find((x) => x.id === r.id)?.covered;
     const carried = r.status === "open" && r.reason.startsWith("not re-checked");
-    out.push({ id: r.id, status: r.status, reason: r.reason, ...(covered !== undefined ? { covered } : {}), carried, ...(link !== undefined ? { link } : {}), repost: r.status === "open" && !carried && threadOutdated(threads, item.commentId), item });
+    out.push({ id: r.id, status: r.status, reason: r.reason, ...(r.settledBy !== undefined ? { settledBy: r.settledBy } : {}), ...(covered !== undefined ? { covered } : {}), carried, ...(link !== undefined ? { link } : {}), repost: r.status === "open" && !carried && threadOutdated(threads, item.commentId), item });
   }
   return out.sort((a, b) => (Number(a.id.slice(1)) || 0) - (Number(b.id.slice(1)) || 0));
 }

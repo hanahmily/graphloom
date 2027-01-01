@@ -192,6 +192,9 @@ export function registryFromEvidence(evidence: readonly EvidenceRecord[]): Prior
   return prior.state === "read" ? { ...registryOf(prior.value), designDir: prior.layout === "v2" ? "design/" : "" } : EMPTY_REGISTRY;
 }
 
+/** The posted findings an earlier review left open, which the author may have replied to. */
+export const openFindings = (registry: Pick<PriorRegistry, "items">): PriorItem[] => registry.items.filter((i) => i.origin === "round2" && i.status === "open");
+
 // ---- anchors ----
 
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex").slice(0, 16);

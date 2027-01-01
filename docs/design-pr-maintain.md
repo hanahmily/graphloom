@@ -1097,6 +1097,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.18.1 (built) | Fix: the contributor loop with `route.reReview` or `route.advance` re-reads the listing in round 1 under its own id `pulls-again` (round 0 keeps `pulls`); the loop evaluator blocks a tick that repeats a read id (`duplicate read id "pulls" in this tick`) |
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
+| 0.28.0 (built) | Re-review when the author answers without a commit (§16.6): `route.reReview.onReply` (default off). Their replies since GraphLoom's latest review, in an open item's thread or in the conversation, count as a response; every other gate stays. executor-github 0.23.0: `list-pull-activity`, `authorActivity` of `list-pull-states`. Carries the review kit change of pr-review 1.10.0 and pr-intake-review 0.21.0 |
 | 0.27.0 (built) | The workflow version a waiting run uses (§22). Every version it may use is checked, by the merge commit it names or by when each landed on the base, in place of holding on any change to `.github/`; that also closes a gap with merge queues. `ci.freshRun` with `merge.reapproveBaseMerge` (both default off): a run held only for an older version gets a fresh one through a merge of the base. A leftover waiting run, whose workflow the base no longer runs for pull requests, blocks nothing. The subject of Approve work names the base's `.github/` version and the policy, so a hold is looked at again when they change. executor-github 0.22.0: `get-commit`, `list-branch-versions` and a few fields (§22.5). No new node, edge or outcome |
 | 0.26.2 (built) | Fix: an installed app that never reports leaves an empty check suite queued on the head for ever, and an approved, green pull request was then never merged or queued (and with `route.ci: "wait"` never routed). Such a suite no longer counts (§14.1); a merge run's reason says how many were left out. `list-check-suites` and `list-pull-states` give each suite's `app` and `checkRuns` (executor-github 0.21.2) |
 | 0.26.1 (built) | Fix: a comment review after an approval hid the approval from the contributor loop, so its CI was not approved, its branch not updated and it was not merged or queued. GraphLoom's own reviews are comments, posted from the maintainer's account where that is the write token's. The loop now reads each person's latest decision (`opinionatedReviews` of `list-pull-states`, executor-github 0.21.1; §13.6). The run always did |
@@ -1666,6 +1667,7 @@ takes the graph's other paths unchanged.
     "quietMinutes": 60,
     "maxCodeReviews": 3,
     "allowOpen": 0,
+    "onReply": false,
     "reviewer": "<login; default loop.author>",
     "judge": { "harness": "codex", "model": "…", "effort": "…", "timeoutMs": 600000, "maxPatchBytes": 24000 }
   }
@@ -1674,13 +1676,15 @@ takes the graph's other paths unchanged.
 
 - `enabled` defaults to false. `dryRun` judges and records "would move it to gl:code-review"
   but writes nothing (outcome `re-review-dry-run`).
-- `quietMinutes` (0 to 10080) is how long after the author's last commit the loop waits before
-  it lists the check, so a burst of pushes is judged once.
+- `quietMinutes` (0 to 10080) is how long after the author's last commit (and, with `onReply`, last reply) the loop
+  waits before it lists the check, so a burst of pushes is judged once.
 - `maxCodeReviews` (1 to 20) caps the code reviews GraphLoom posted on the pull request, and since 0.17.0
   `maxIntakeReviews` (1 to 20, default 3) caps the intake reviews. At a cap the pull request is held with
   `gl:awaiting-author` and one comment, and the next review is the maintainer's to ask for ([§17.4](#174-the-round-cap)).
 - `allowOpen` (0 to 20) is how many items the judge may find not addressed with the label still
   added. The default 0 means every item must be addressed or answered.
+- `onReply` (0.28.0, default false): the author's replies since the review count as a response too, without a commit
+  ([§16.6](#166-an-answer-by-a-reply-alone-onreply-decided-2027-01-01-built-in-0280)).
 - `reviewer` is the login the review graphs post as. It defaults to `loop.author`, the maintainer's
   account the review graphs use.
 - `judge.harness` defaults to the issue-fix profile's reviewer harness (`harnesses.reviewer`).
@@ -1715,7 +1719,7 @@ reason starts `not asked for:` and names the gate.
    - **Merge commits** never count. That covers a merge of the base and GitHub's branch update.
    - **pr-maintain's own replays.** A rebase keeps author dates, so this graph's replays do not
      count either.
-   - No such commit: the run waits.
+   - No such commit: the run waits. With `onReply`, a reply of the author stands for one (§16.6).
 4. **CI green on the head**, read as Route reads it (§15.3). Pending or red waits. Not read with `route.ci: "ignore"` (§21).
 5. **The open items** (`list-pull-review-comments`, read whole). The review's items are found in
    three places:
@@ -1837,8 +1841,8 @@ lists the labels in `update.skipWhileLabels` (§13.4.1).
 - Outcomes: `re-review-requested`, `re-review-dry-run`, `re-review-waiting` (the reason names the
   gate), `route-moved`, `superseded`. The run's validator (`pr-rereviewed`) replays the node from
   the evidence alone.
-- An answer by replies alone, with no new commit, does not trigger a check: the head did not change,
-  so there is no new subject. The maintainer adds the label.
+- An answer by replies alone, with no new commit, does not trigger a check unless `route.reReview.onReply` is on
+  (§16.6). Without it the maintainer adds the label.
 - An amend force-pushed keeps the commit's old author date. After a rewrite, such a commit can look
   older than the review and not count. The run then waits and the maintainer decides.
 - The quiet period runs from the commit date GitHub reports, not the push time.
@@ -1860,6 +1864,59 @@ lists the labels in `update.skipWhileLabels` (§13.4.1).
 
   No rehearsal scenario: the contributor loop's agents (the classifier, the summarizer) have none,
   and the scenarios cover the author loop's resolver paths.
+
+### 16.6 An answer by a reply alone: `onReply` (decided 2027-01-01, built in 0.28.0)
+
+An author often answers a review in words: the behavior is intended, and here is why. Nothing was pushed, so gate 3
+held the pull request with "no commit by the author since …" and it stayed unlabelled until the maintainer saw it (found on
+apache/skywalking-banyandb#1654). `route.reReview.onReply: true` makes the author's reply a reason to ask, beside
+their commits. It is off by default, and a profile without it reads, lists and writes as before.
+
+**What counts as a reply.** All of these hold:
+
+- it is by the pull request's author (not the maintainer, a bot or another reader);
+- it is newer than GraphLoom's latest review;
+- it is in the thread of an open item of that review, or a comment in the pull request's conversation. An item posted in
+  the review's body has no thread, so the conversation is the only place to answer it, and nothing in such a comment says which
+  item it is about. Whether it answers one is the judge's to say;
+- it has text, and no GraphLoom marker.
+
+**Every other gate of §16.2 stays**, in its order: the stage labels, an open verdict, CI, the items read whole, the judge
+with its `allowOpen`. In particular:
+
+- **The round caps count the same** (§17.4). At the cap a reply leads to the one cap comment, not to a review.
+- **N1 stays the maintainer's** (gate 6), also when the author replied. The hold's reason then says so: "the necessity question N1 is open
+  and the author has replied since (1 reply, the last in an item's thread at …)".
+- **The maintainer's own pull requests stay out** (`loop.author`, `route.includeAuthor: false`, §15.8): a reply there asks for nothing.
+- The judge is as strict as before. Its assignment also names the author: only their replies answer an item.
+
+**One check per batch.**
+
+- The quiet period runs from the later of the last commit and the last reply.
+- The subject names the newest reply: `…@<head12>-rereview-<reviewedHead12>-reply-<c|t><comment id>…` (`c` for the conversation, `t` for a
+  thread). The same batch is the same subject, which the loop starts once; a later reply is another one, and is judged again.
+- The label write's idempotency key also names the review that was answered
+  (`rereview-<head12>-<stage>-r<review id>`), so the second round on one head is a write of its own.
+
+**The loop's reads.** `list-pull-states` with `authorActivity: true` says of each pull request when its author last commented, and when each listed
+review was submitted and how its body opens. From that alone the hook sees whether the author may have replied, so a pull
+request with no new comment costs nothing more. For the chosen ones, one `list-pull-activity` read beside the listing's re-read returns the
+ids and times of the authors' comments. A round stays within eight reads: three pull requests a tick (two when the merge queue's history is read too).
+Should that read fail, nothing is listed, since the subject could not name the reply; the next tick tries again.
+
+The listing cannot show whether an inline item is N1, so such a pull request gets one short run per batch, which ends in the hold
+without a judge.
+
+**The review that follows.** The label is set on a head that was already reviewed. The review loops start one new review for it
+([triage loop §2](design-pr-triage-loop.md#a-trigger-label-set-again-on-a-reviewed-head)), and the review graphs read the
+replies ([intake review §7.1](design-pr-intake-review.md#71-the-authors-replies-0210), [PR review §9.3](design-pr-review-graph.md#93-re-checking-earlier-findings)).
+Deploy those versions before turning `onReply` on. With older ones the label stays and no review starts.
+
+**Limits.** An edited comment is not a new reply. The text of a review the author submits is not one either; the thread replies in it are.
+
+**Tests** (`test/onreply.test.ts`, `apps/graphloom/test/pr-maintain-contributor.test.ts`, `loop-hook-read-ids.test.ts`): off, unchanged; a thread reply and a
+conversation comment; by someone else, by the maintainer, older than the review, empty; N1 held; the maintainer's own pull request; the quiet period; a batch once and a later reply again;
+the cap; an answer the judge does not accept.
 
 ## 17. The review pipeline: CI first, intake, code review, ready for approval (decided 2026-12-28, built in 0.17.0)
 
@@ -1886,7 +1943,7 @@ One state per pull request head. A new head is a new subject and starts again at
 | **Code review** | `gl:code-review` | `pr-review` run, which consumes the label | clean (`Review passed`): **Code passed**. Open items: **Code answered?** |
 | **Code passed** | none, a clean code review of this head | Advance: `gl:review-passed`, and it stops | **Ready for approval** |
 | **Ready for approval** | `gl:review-passed` | the maintainer approves; GraphLoom **never submits an approving review** (but for §14.6). Merge (§14) merges by its own rules | merged |
-| **Intake / code answered?** | `gl:awaiting-author` (set by the review) | the author replies or pushes; Re-review (§16) judges the answer | answered: the label of **the stage that raised the items** (`gl:intake-review` or `gl:code-review`), so the review of that stage runs again. Not answered: waits. Round cap: below |
+| **Intake / code answered?** | `gl:awaiting-author` (set by the review) | the author pushes, or replies (alone only with `route.reReview.onReply`, §16.6); Re-review (§16) judges the answer | answered: the label of **the stage that raised the items** (`gl:intake-review` or `gl:code-review`), so the review of that stage runs again. Not answered: waits. Round cap: below |
 | **Round cap** | `gl:awaiting-author` | a hold comment, then the maintainer | the maintainer adds the next label by hand |
 
 **The stage that raised the items comes back.** Before 0.17.0 an answered intake review went on to

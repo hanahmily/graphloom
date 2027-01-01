@@ -56,6 +56,8 @@ export interface PriorItem {
   inline?: boolean;
   /** Why a `moved` or `superseded` item was closed by the v1 migration (design-pr-review-split §5.4). */
   reason?: string;
+  /** A `fixed` item the author's reply closed (design §7.1), not a change, which the posted review then says. */
+  settledBy?: "reply";
   /** The head whose posted review listed this closed item in its Earlier items; it is listed once and never again (§5.4). */
   listed?: string;
   /** Each head's status of it, oldest first. */
@@ -127,6 +129,7 @@ export function registryOf(ledger: unknown): PriorRegistry {
       ...(typeof gh.inline === "boolean" ? { inline: gh.inline } : {}),
       history,
       ...(str(raw.reason) !== undefined ? { reason: str(raw.reason)! } : {}),
+      ...(status === "fixed" && raw.settledBy === "reply" ? { settledBy: "reply" as const } : {}),
       ...(str(raw.listed) !== undefined ? { listed: str(raw.listed)! } : {}),
     };
     items.set(id, item);
@@ -147,6 +150,13 @@ export function registryFromEvidence(evidence: readonly EvidenceRecord[]): Prior
   const prior = priorState(evidence, oldValue(read.ledger));
   return prior.state === "read" ? { ...registryOf(prior.value), designDir: prior.layout === "v2" ? "design/" : "" } : EMPTY_REGISTRY;
 }
+
+/**
+ * The round-1 items whose author's replies this run reads (design §7.1): the open ones, and the closed ones, whose question is asked
+ * again on every review. A reply may be why it was closed (the answer checker said so, or the answerer found the answer with its
+ * help), and a review that no longer sees the reply would raise the question again.
+ */
+export const answerableItems = (registry: Pick<PriorRegistry, "items">): PriorItem[] => registry.items.filter((i) => i.origin === "round1" && (i.status === "open" || i.status === "fixed"));
 
 // ---- stable keys and ids ----
 

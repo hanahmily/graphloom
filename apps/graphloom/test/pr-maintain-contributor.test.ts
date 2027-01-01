@@ -505,6 +505,36 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
       expect(agentJobs).toEqual([]);
       expect(stageOf(github)).toEqual([]);
     }, 120_000);
+
+    describe("onReply: the author answered without a commit (§16.6)", () => {
+      // The review is of this very head, its one item is in its body, and the author answered in the conversation.
+      const ofHead = (id: string): FakeReview[] => [{ id: 1, user: "maintainer", state: "COMMENTED", commitId: HEAD, submittedAt: "2026-09-07T00:00:00Z", comments: [], body: `Changes requested: 1 open\n<!-- graphloom-intake-review: ${HEAD} 42 -->\n\nIs the old behavior intended?\n\n<!-- graphloom-finding: ${id} -->` }];
+      const said = (author: string) => (github: FakeGitHub): void => void github.comments.set(7, [{ id: 701, author, body: "Yes: the old behavior stays, for the callers of v1.", createdAt: "2026-09-08T00:00:00Z" }]);
+      const replied = { ...base, reviews: ofHead("B2"), reviewComments: [], setup: said("contributor"), classifier: { items: [{ id: "B2", status: "answered", evidence: "the author says it stays" }], summary: "s" } };
+
+      it("a conversation comment asks for the review that raised the item; off, or by someone else, it does not", async () => {
+        const { report, github, agentJobs } = await run("prc-reply", { ...replied, route: reReview({ onReply: true }) });
+        expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+        expect(report.outcome).toMatchObject({ label: "re-review-requested" });
+        expect(stageOf(github)).toEqual(["gl:intake-review"]);
+        expect(JSON.stringify(agentJobs[0])).toContain("the old behavior stays");
+        for (const [id, c] of [["prc-reply-off", { ...replied, route: reReview() }], ["prc-reply-other", { ...replied, setup: said("maintainer"), route: reReview({ onReply: true }) }]] as const) {
+          const waits = await run(id, c);
+          expect(waits.report.outcome).toMatchObject({ label: "re-review-waiting" });
+          expect(waits.report.blocker).toContain("no commit by the author since");
+          expect(waits.agentJobs).toEqual([]);
+          expect(stageOf(waits.github)).toEqual([]);
+        }
+      }, 300_000);
+
+      it("the necessity question stays with the maintainer, and the reason says the author replied", async () => {
+        const { report, github, agentJobs } = await run("prc-reply-n1", { ...replied, reviews: ofHead("N1"), route: reReview({ onReply: true }) });
+        expect(report.outcome).toMatchObject({ label: "re-review-waiting" });
+        expect(report.blocker).toContain("necessity question N1 is open and the author has replied since (1 reply");
+        expect(agentJobs).toEqual([]);
+        expect(stageOf(github)).toEqual([]);
+      }, 120_000);
+    });
   });
 
   it("a failed classifier adds nothing, and the run still succeeds", async () => {

@@ -117,7 +117,8 @@ export interface AdvanceConfig {
  * loop only, off unless `enabled`. `dryRun` judges and records "would add gl:code-review" without writing. `quietMinutes`: the
  * loop lists a pull request only this long after the author's last commit (default 60). `maxCodeReviews`: no request once
  * GraphLoom posted this many code reviews on the pull request, however started (default 3). `allowOpen`: items the judge may
- * call not addressed and still route (default 0: every open item addressed or answered). `reviewer`: the login GraphLoom's
+ * call not addressed and still route (default 0: every open item addressed or answered). `onReply` (0.28.0, §16.6): the author's replies
+ * since the review count as a response too, without a commit; off, the default, only commits do. `reviewer`: the login GraphLoom's
  * reviews are posted as (default `loop.author`). `judge`: the read-only agent that judges each open item (harness default the
  * issue-fix profile's `harnesses.reviewer`).
  */
@@ -129,6 +130,8 @@ export interface ReReviewConfig {
   /** 0.17.0 (§17.4): the round cap of the intake stage, beside `maxCodeReviews` (default 3). */
   maxIntakeReviews: number;
   allowOpen: number;
+  /** 0.28.0 (§16.6): true only when the profile asks for it. */
+  onReply?: true;
   reviewer?: string;
   judge: { harness?: string; model?: string; effort?: string; timeoutMs?: number; maxPatchBytes: number };
 }
@@ -401,11 +404,12 @@ function routing(s: Record<string, unknown>, out: MaintainSection): void {
 /** `route.reReview` (§16), checked. */
 function reReviewing(raw: unknown, out: MaintainSection): ReReviewConfig {
   const w = (f: string): string => where(`route.reReview${f === "" ? "" : `.${f}`}`);
-  need(isObject(raw), `${w("")} must be { "enabled": true, "dryRun": true } (and optionally quietMinutes, maxCodeReviews, allowOpen, reviewer, judge)`);
+  need(isObject(raw), `${w("")} must be { "enabled": true, "dryRun": true } (and optionally quietMinutes, maxCodeReviews, maxIntakeReviews, allowOpen, onReply, reviewer, judge)`);
   const r = raw as Record<string, unknown>;
-  onlyKeys(r, w(""), ["enabled", "dryRun", "quietMinutes", "maxCodeReviews", "maxIntakeReviews", "allowOpen", "reviewer", "judge"]);
+  onlyKeys(r, w(""), ["enabled", "dryRun", "quietMinutes", "maxCodeReviews", "maxIntakeReviews", "allowOpen", "onReply", "reviewer", "judge"]);
   need(r.enabled === undefined || typeof r.enabled === "boolean", `${w("enabled")} must be true or false (false, the default: no re-review is ever asked for)`);
   need(r.dryRun === undefined || typeof r.dryRun === "boolean", `${w("dryRun")} must be true or false (true: judge and record "would add gl:code-review", write nothing)`);
+  need(r.onReply === undefined || typeof r.onReply === "boolean", `${w("onReply")} must be true or false (false, the default: only the author's commits ask for a re-review; true: the author's replies to the latest review do too)`);
   const int = (key: string, min: number, max: number, def: number, what: string): number => {
     const v = r[key];
     need(v === undefined || (Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max), `${w(key)} must be a whole number from ${min} to ${max} (${what})`);
@@ -434,7 +438,7 @@ function reReviewing(raw: unknown, out: MaintainSection): ReReviewConfig {
       maxPatchBytes: (j.maxPatchBytes as number | undefined) ?? 24_000,
     };
   }
-  return { enabled: r.enabled === true, dryRun: r.dryRun === true, quietMinutes, maxCodeReviews, maxIntakeReviews, allowOpen, ...(r.reviewer !== undefined ? { reviewer: r.reviewer as string } : {}), judge };
+  return { enabled: r.enabled === true, dryRun: r.dryRun === true, quietMinutes, maxCodeReviews, maxIntakeReviews, allowOpen, ...(r.onReply === true ? { onReply: true as const } : {}), ...(r.reviewer !== undefined ? { reviewer: r.reviewer as string } : {}), judge };
 }
 
 /**

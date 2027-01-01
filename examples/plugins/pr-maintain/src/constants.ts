@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.27.0";
+export const GRAPH_VERSION = "0.28.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -56,6 +56,8 @@ export const MERGE_PULL_REQUEST: ExecutorPin = { id: "graphloom.github/merge-pul
 /** The merge queue (§19), for `merge.via: "queue"` only: the write that adds a pull request, and its queue history. */
 export const ENQUEUE_PULL_REQUEST: ExecutorPin = { id: "graphloom.github/enqueue-pull-request", version: "1" };
 export const LIST_QUEUE_HISTORY: ExecutorPin = { id: "graphloom.github/list-queue-history", version: "1" };
+/** When the pull requests' authors last commented, by comment (§16.6), for the loop hook with `route.reReview.onReply` only. */
+export const LIST_PULL_ACTIVITY: ExecutorPin = { id: "graphloom.github/list-pull-activity", version: "1" };
 export const APPROVE_PULL: ExecutorPin = { id: "graphloom.github/approve-pull", version: "1" };
 export const LIST_REVIEW_DISMISSALS: ExecutorPin = { id: "graphloom.github/list-review-dismissals", version: "1" };
 export const COMPARE_COMMITS: ExecutorPin = { id: "graphloom.github/compare-commits", version: "1" };

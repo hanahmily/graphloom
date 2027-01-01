@@ -8,7 +8,7 @@ export {
 export { approving, type Approving } from "./approve.js";
 export { approvalGate, branchState, closingIssue, describing, holdComment, holding, holdMarker, updatedPull, updating, type NextJob } from "./contributor.js";
 export { ciState, routing, routeHoldComment, routeHoldMarker, type Routing, type RouteOutcome } from "./route.js";
-export { authorResponse, graphloomReviews, judgeAssignment, judgmentText, NECESSITY_ITEM, openItemsOf, parseJudgment, pullCommits, REREVIEW_CONTRACT, reReviewFrom, rereviewing, reviewerOf, type ItemJudgment, type OpenItem, type PostedReview, type ReReviewing, type ReReviewOutcome } from "./rereview.js";
+export { authorReplies, authorResponse, graphloomReviews, judgeAssignment, judgmentText, listedReplies, NECESSITY_ITEM, openItemsOf, parseJudgment, pullCommits, REREVIEW_CONTRACT, reReviewFrom, rereviewing, reviewerOf, type AuthorReply, type ItemJudgment, type OpenItem, type PostedReview, type ReReviewing, type ReReviewOutcome } from "./rereview.js";
 export { dismissalsOf, filesOf, reapproving, REAPPROVAL_MARKER_PREFIX, reviewsOf, sameChange, standingApproval, type ChangedFile, type Dismissal, type Reapproving, type ReapproveOutcome, type Review, type Sameness, type Standing } from "./reapprove.js";
 export { triaging, rerunMarker, type Triaging, type TriageOutcome } from "./triage.js";
 export { classify, classifyJob, SIGNATURES, type Classification, type FailedJob, type JobVerdict, type PullFiles, type RowId } from "./triage-classify.js";

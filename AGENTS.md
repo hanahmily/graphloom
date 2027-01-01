@@ -75,7 +75,7 @@ are **maintainer-triggered**: the maintainer's `gl:intake-review` or `gl:code-re
 (each in its own loop, `pr-review`'s since 1.4.0; the loop limits one live review per pull request with the candidates' `group` and `limits.maxLivePerGroup: 1`, and no loop waits for another, [triage loop §6.3](docs/design-pr-triage-loop.md#63-several-loops-on-one-pull-request)), nothing sets those labels
 automatically (Route stays dry run for them, no review sets the next trigger) except
 pr-maintain's opt-in re-review (0.15.0, `route.reReview`: `gl:code-review` once the author
-answered a review's open items; [design §16](docs/design-pr-maintain.md)), and the run
+answered a review's open items, and with `onReply`, 0.28.0, off by default, also when they answered by a reply alone; [design §16](docs/design-pr-maintain.md)), and the run
 removes its trigger label once its review is posted (`stageLabels.consume`)
 ([triage loop](docs/design-pr-triage-loop.md)). A review pins
 the commit it started on and finishes it whatever happens to the head (no lock between the loops: `pr-maintain`'s

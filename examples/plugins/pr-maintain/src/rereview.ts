@@ -13,6 +13,8 @@
  * CI green on the head (§15.3's reading; not read with `route.ci: "ignore"`, §21); every open item found and none is the necessity question N1, which is the
  * maintainer's. Then one read-only agent, the judge, says per open item whether it is addressed, answered or not addressed;
  * when no more than `allowOpen` are not addressed, one guarded `transition-stage-label` bound to the head adds the label.
+ * With `onReply` (§16.6, 0.28.0) what the author wrote since that review counts as a response too: a reply in the thread of an open
+ * item, or a comment in the conversation, where an item of the review's body can only be answered. Every other gate stays.
  * The quiet period is the loop hook's gate (the hook has the clock; the run's request pins the head, so a later push is
  * `superseded`). Pure: the graph and the validator replay it from the evidence alone.
  */
@@ -223,6 +225,51 @@ export function authorResponse(commits: readonly PullCommit[], reviewedHead: str
   return { commits: own, last, rebased: at < 0 };
 }
 
+/** A reply of the pull request's author since a review (§16.6): in the conversation, or in a review thread. */
+export interface AuthorReply {
+  id: number;
+  kind: "conversation" | "thread";
+  at: string;
+}
+
+/** Newest last. */
+const byTime = (a: AuthorReply, b: AuthorReply): number => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id;
+const byAuthor = (login: unknown, author: string | null): boolean => typeof login === "string" && author !== null && lower(login) === lower(author);
+/** A text that can answer something: not empty, and not one GraphLoom wrote. */
+const isReplyText = (body: unknown): boolean => typeof body === "string" && body.trim() !== "" && !GRAPHLOOM_TEXT.test(body);
+
+/** The author's replies since `review`, oldest first: in the threads of its open items, and in the conversation. */
+export function authorReplies(review: PostedReview, open: readonly OpenItem[], reviewComments: readonly unknown[], issueComments: readonly unknown[], author: string | null): AuthorReply[] {
+  const roots = new Set(open.flatMap((i) => (i.commentId !== undefined ? [i.commentId] : [])));
+  const of = (kind: AuthorReply["kind"], c: unknown, by: unknown): AuthorReply[] =>
+    isObj(c) && typeof c.id === "number" && typeof c.createdAt === "string" && byAuthor(by, author) && isReplyText(c.body) && later(c.createdAt, review.submittedAt) ? [{ id: c.id, kind, at: c.createdAt }] : [];
+  return [
+    ...reviewComments.flatMap((c) => (isObj(c) && typeof c.inReplyTo === "number" && roots.has(c.inReplyTo) ? of("thread", c, c.user) : [])),
+    ...issueComments.flatMap((c) => (isObj(c) ? of("conversation", c, c.author) : [])),
+  ].sort(byTime);
+}
+
+/**
+ * The same from `list-pull-activity`'s comments, which name no item: a thread counts when the review opened it, or its body links to
+ * the thread as that of an earlier item still open. The run reads the items themselves and decides.
+ */
+export function listedReplies(review: PostedReview, comments: readonly unknown[]): AuthorReply[] {
+  return comments
+    .flatMap((c): AuthorReply[] => {
+      if (!isObj(c) || typeof c.id !== "number" || typeof c.at !== "string" || !later(c.at, review.submittedAt)) return [];
+      if (c.kind === "conversation") return [{ id: c.id, kind: "conversation", at: c.at }];
+      const asked = c.kind === "thread" && (c.reviewId === review.id || (typeof c.rootId === "number" && review.body.includes(`#discussion_r${c.rootId})`)));
+      return asked ? [{ id: c.id, kind: "thread", at: c.at }] : [];
+    })
+    .sort(byTime);
+}
+
+/** "the author has replied since (2 replies, the last in the conversation at ...)". */
+export const repliedText = (replies: readonly AuthorReply[]): string => {
+  const last = replies.at(-1);
+  return last === undefined ? "" : `the author has replied since (${replies.length} repl${replies.length === 1 ? "y" : "ies"}, the last ${last.kind === "thread" ? "in an item's thread" : "in the conversation"} at ${last.at})`;
+};
+
 /** The stage label a re-review moves from (`""` or `gl:awaiting-author`), or why none: one that blocks, a pending review. */
 export function reReviewFrom(labels: readonly string[], maintain: MaintainSection): { from: string } | { wait: string } {
   // The review triggers always mean a review is queued or running; `update.skipWhileLabels` adds the operator's own labels (none by default since 0.16.0).
@@ -285,6 +332,8 @@ export interface JudgeAssignment {
   conversation: Reply[];
   commits: PullCommit[];
   diff: string;
+  /** Who the pull request's author is, when a reply alone may ask for the re-review (§16.6). */
+  author?: string;
 }
 
 const replyLines = (rs: readonly Reply[]): string[] => rs.map((r) => `  - ${r.by}${r.at !== null ? ` at ${r.at}` : ""}: ${clip(oneLine(r.text), 800)}`);
@@ -328,6 +377,7 @@ export function judgeAssignment(a: JudgeAssignment): string {
   ].join("\n"));
   return [
     `You check whether the author of pull request #${a.number} of ${a.project} answered the open items of GraphLoom's ${graphName(a.review)} of ${short(a.review.head)}. You read only; you change nothing and run nothing.`,
+    ...(a.author !== undefined ? [`The author is ${clip(oneLine(a.author), 60)}: only their replies answer an item.`] : []),
     "",
     ...INSTRUCTIONS,
     "",
@@ -363,6 +413,8 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
   const advanceOn = advance !== undefined && advance.enabled;
   const head12 = short(p.headSha);
   const refs: string[] = [];
+  /** A record two gates read is cited once. */
+  const cite = (r: JobResult): void => { if (!refs.includes(r.record.ref)) refs.push(r.record.ref); };
   const read = (executorId: string, input: Record<string, unknown>, summary: string): ReReviewing => ({ kind: "job", job: { stageId: REREVIEW_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return" } });
   const waiting = (reason: string, judgment?: ItemJudgment[]): ReReviewing => ({ kind: "done", outcome: "re-review-waiting", reason: `not asked for: ${reason}`, refs, ...(judgment !== undefined ? { judgment } : {}) });
   if (!reOn && !advanceOn) return waiting("neither route.reReview nor route.advance is enabled in the profile");
@@ -406,7 +458,19 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
   const commitItems = itemsOf(commitsRead);
   if (commitItems === undefined || !complete(commitsRead)) return waiting(commitItems === undefined ? `the commits could not be read (${clip(commitsRead.failure ?? "no items", 300)})` : "the commits were not all read");
   const response = authorResponse(pullCommits(commitItems), last.head, last.submittedAt);
-  if (response.commits.length === 0) return waiting(`no commit by the author since the ${graphName(last)} of ${short(last.head)}${response.rebased ? " (the history was rewritten; no commit was authored after the review)" : ""}: merges of the base and rebases do not count`);
+  const onReply = config.onReply === true;
+  const noCommit = `no commit by the author since the ${graphName(last)} of ${short(last.head)}${response.rebased ? " (the history was rewritten; no commit was authored after the review)" : ""}`;
+  if (response.commits.length === 0 && !onReply) return waiting(`${noCommit}: merges of the base and rebases do not count`);
+  // (3a) With `onReply` (§16.6): what the author wrote since, on an open item's thread or in the conversation. It stands for a commit.
+  let replies: AuthorReply[] = [];
+  if (onReply) {
+    const items = openItems();
+    if ("end" in items) return items.end;
+    const said = conversationOf();
+    if ("end" in said) return said.end;
+    replies = authorReplies(last, items.open, items.reviewComments, said.issueComments, p.author);
+    if (response.commits.length === 0 && replies.length === 0) return waiting(`${noCommit}, and no reply by the author to an open item or in the conversation`);
+  }
 
   // (3b) The round cap of the stage that raised the items (§17.4): the author answered, and the next round is the maintainer's.
   const rounds = posted.filter((r) => r.graph === last.graph).length;
@@ -419,22 +483,16 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
   if (ciHeld !== undefined) return ciHeld;
 
   // (5) The review's items and their threads.
-  const threadsRead = latestOf(evidence, LIST_PULL_REVIEW_COMMENTS.id, stale);
-  if (threadsRead === undefined) return read(LIST_PULL_REVIEW_COMMENTS.id, { number: p.number, perPage: 100, maxPages: 10 }, `read the review comments of pull request #${p.number}: the review's items and the replies on their threads`);
-  refs.push(threadsRead.record.ref);
-  const reviewComments = itemsOf(threadsRead);
-  if (reviewComments === undefined || !complete(threadsRead)) return waiting(reviewComments === undefined ? `the review comments could not be read (${clip(threadsRead.failure ?? "no items", 300)})` : "the review comments were not all read");
-  const open = openItemsOf(last, reviewComments, posted.slice(0, -1).map((r) => r.id));
-  if ("problem" in open) return waiting(open.problem);
-  if (open.items.some((i) => i.id === NECESSITY_ITEM)) return waiting(`the intake review's necessity question ${NECESSITY_ITEM} is open: whether the change is needed is the maintainer's decision; label it ${STAGE_CODE_REVIEW} yourself once you accept it`);
+  const items = openItems();
+  if ("end" in items) return items.end;
+  const { open, reviewComments } = items;
+  if (open.some((i) => i.id === NECESSITY_ITEM)) return waiting(`the intake review's necessity question ${NECESSITY_ITEM} is open${replies.length > 0 ? ` and ${repliedText(replies)}` : ""}: whether the change is needed is the maintainer's decision; label it ${STAGE_CODE_REVIEW} yourself once you accept it`);
 
   // (6) The conversation since the review. A gl:awaiting-author from Route's red-CI hold (§15.5) does not stop it: CI is green
   // now (gate 4) or plays no part (§21), so the hold's cause is gone, and the review's open items are what the author still owes.
-  const commentsRead = latestOf(evidence, LIST_ISSUE_COMMENTS.id, stale);
-  if (commentsRead === undefined) return read(LIST_ISSUE_COMMENTS.id, { number: p.number, perPage: 100, maxPages: 10 }, `read the conversation of pull request #${p.number} since the review`);
-  refs.push(commentsRead.record.ref);
-  const issueComments = itemsOf(commentsRead);
-  if (issueComments === undefined) return waiting(`the conversation could not be read (${clip(commentsRead.failure ?? "no items", 300)})`);
+  const said = conversationOf();
+  if ("end" in said) return said.end;
+  const { issueComments } = said;
 
   // (7) The files, for the judge's diff (a failed read leaves the judge the commits and the replies).
   const filesRead = latestOf(evidence, LIST_PULL_FILES.id, stale);
@@ -442,26 +500,26 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
   refs.push(filesRead.record.ref);
 
   // (8) The judge.
-  const ids = open.items.map((i) => i.id);
+  const ids = open.map((i) => i.id);
   const judgeResult = jobResults(evidence, CODING_AGENT.id, REREVIEW_STAGE, true).filter((r) => !(r.failure !== undefined && stale(r.record))).at(-1);
   if (judgeResult === undefined) {
     const judge = config.judge;
     const harnessOptions = judge.model !== undefined || judge.effort !== undefined ? { ...(judge.model !== undefined ? { model: judge.model } : {}), ...(judge.effort !== undefined ? { effort: judge.effort } : {}) } : undefined;
     const threads = new Map<string, Reply[]>();
-    for (const item of open.items) {
+    for (const item of open) {
       if (item.commentId === undefined) continue;
       threads.set(item.id, reviewComments.flatMap((c) => (isObj(c) && c.inReplyTo === item.commentId && typeof c.body === "string" && !GRAPHLOOM_TEXT.test(c.body) ? [{ by: typeof c.user === "string" ? c.user : "someone", at: typeof c.createdAt === "string" ? c.createdAt : null, text: c.body }] : [])));
     }
     const conversation = issueComments.flatMap((c) => (isObj(c) && typeof c.body === "string" && !GRAPHLOOM_TEXT.test(c.body) && later(typeof c.createdAt === "string" ? c.createdAt : null, last.submittedAt) ? [{ by: typeof c.author === "string" ? c.author : "someone", at: c.createdAt as string, text: c.body }] : []));
     const files = filesOf(filesRead);
-    const cited = new Set(open.items.flatMap((i) => (i.where !== undefined ? [i.where.replace(/:\d+$/, "")] : [])));
+    const cited = new Set(open.flatMap((i) => (i.where !== undefined ? [i.where.replace(/:\d+$/, "")] : [])));
     const ordered = [...files.filter((f) => cited.has(f.path)), ...files.filter((f) => !cited.has(f.path))];
     const diff = files.length > 0 ? diffText(ordered, judge.maxPatchBytes) : `(the files could not be read: ${clip(filesRead.failure ?? "no items", 200)})`;
     return {
       kind: "judge",
       request: {
         stageId: REREVIEW_STAGE,
-        assignment: judgeAssignment({ project: `${owner}/${repo}`, number: p.number, title: p.title, review: last, items: open.items, threads, conversation, commits: response.commits, diff }),
+        assignment: judgeAssignment({ project: `${owner}/${repo}`, number: p.number, title: p.title, review: last, items: open, threads, conversation, commits: response.commits, diff, ...(onReply && p.author !== null ? { author: p.author } : {}) }),
         harness: judge.harness ?? profile.fix.roles.reviewer,
         ...(harnessOptions !== undefined ? { harnessOptions } : {}),
         ...(judge.timeoutMs !== undefined ? { timeoutMs: judge.timeoutMs } : {}),
@@ -479,16 +537,38 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
 
   // (9) The write: one guarded transition, bound to the head, to the label of the stage that raised the items (§17.1).
   const target = last.graph === "intake" ? STAGE_INTAKE_REVIEW : STAGE_CODE_REVIEW;
-  const why = `the author answered the ${graphName(last)} of ${short(last.head)} with ${response.commits.length} commit${response.commits.length === 1 ? "" : "s"} since: ${judged}`;
+  const counted = (n: number, one: string, many: string): string[] => (n === 0 ? [] : [`${n} ${n === 1 ? one : many}`]);
+  const answeredWith = [...counted(response.commits.length, "commit", "commits"), ...counted(replies.length, "reply", "replies")].join(" and ");
+  const why = `the author answered the ${graphName(last)} of ${short(last.head)} with ${answeredWith} since: ${judged}`;
   if (config.dryRun) return { kind: "done", outcome: "re-review-dry-run", refs, judgment: answer.items, reason: `would move pull request #${p.number} at ${head12} from ${stage.from || "no stage label"} to ${target}: ${why}; route.reReview.dryRun is on, nothing was written` };
   const move = latestOf(evidence, TRANSITION_STAGE_LABEL.id, stale);
-  if (move === undefined) return { kind: "job", job: { stageId: REREVIEW_STAGE, executorId: TRANSITION_STAGE_LABEL.id, effect: "write", input: { owner, repo, number: p.number, from: stage.from, to: target, expectedHead: p.headSha, idempotencyKey: `rereview-${head12}-${target.slice(3)}` }, summary: `ask for a re-review of pull request #${p.number}: move it from ${stage.from || "no stage label"} to ${target}`, onFailure: "return" } };
+  if (move === undefined) return { kind: "job", job: { stageId: REREVIEW_STAGE, executorId: TRANSITION_STAGE_LABEL.id, effect: "write", input: { owner, repo, number: p.number, from: stage.from, to: target, expectedHead: p.headSha, idempotencyKey: `rereview-${head12}-${target.slice(3)}${onReply ? `-r${last.id}` : ""}` }, summary: `ask for a re-review of pull request #${p.number}: move it from ${stage.from || "no stage label"} to ${target}`, onFailure: "return" } };
   refs.push(move.record.ref);
   const outcome = typeof move.github?.outcome === "string" ? move.github.outcome : undefined;
   if (outcome === "stale") return { kind: "done", outcome: "superseded", refs, judgment: answer.items, reason: `pull request #${p.number} moved past ${head12} while asking for the re-review: its label was left alone` };
   if (outcome === "moved") return { kind: "done", outcome: "route-moved", refs, judgment: answer.items, reason: `pull request #${p.number}'s stage label was changed by someone else meanwhile (it carries ${String((move.github?.stageLabels as unknown[] | undefined)?.join(", ") || "none")}): left as it is` };
   if (outcome !== "updated" && outcome !== "reconciled") return { kind: "failed", refs, reason: `adding ${target} to pull request #${p.number} ended ${outcome ?? "without an outcome"}: ${clip(move.failure ?? "no outcome", 300)}` };
   return { kind: "done", outcome: "re-review-requested", refs, judgment: answer.items, reason: `${outcome === "reconciled" ? "found" : "moved"} pull request #${p.number} at ${head12} ${outcome === "reconciled" ? "already at" : "to"} ${target}: ${why}` };
+
+  /** The latest review's open items and every review comment: a job to read them, or the end when they cannot be read whole. */
+  function openItems(): { open: OpenItem[]; reviewComments: unknown[] } | { end: ReReviewing } {
+    const threadsRead = latestOf(evidence, LIST_PULL_REVIEW_COMMENTS.id, stale);
+    if (threadsRead === undefined) return { end: read(LIST_PULL_REVIEW_COMMENTS.id, { number: p.number, perPage: 100, maxPages: 10 }, `read the review comments of pull request #${p.number}: the review's items and the replies on their threads`) };
+    cite(threadsRead);
+    const reviewComments = itemsOf(threadsRead);
+    if (reviewComments === undefined || !complete(threadsRead)) return { end: waiting(reviewComments === undefined ? `the review comments could not be read (${clip(threadsRead.failure ?? "no items", 300)})` : "the review comments were not all read") };
+    const open = openItemsOf(posted.at(-1)!, reviewComments, posted.slice(0, -1).map((r) => r.id));
+    return "problem" in open ? { end: waiting(open.problem) } : { open: open.items, reviewComments };
+  }
+
+  /** The pull request's conversation: a job to read it, or the end when it cannot be read. */
+  function conversationOf(): { issueComments: unknown[] } | { end: ReReviewing } {
+    const commentsRead = latestOf(evidence, LIST_ISSUE_COMMENTS.id, stale);
+    if (commentsRead === undefined) return { end: read(LIST_ISSUE_COMMENTS.id, { number: p.number, perPage: 100, maxPages: 10 }, `read the conversation of pull request #${p.number} since the review`) };
+    cite(commentsRead);
+    const issueComments = itemsOf(commentsRead);
+    return issueComments === undefined ? { end: waiting(`the conversation could not be read (${clip(commentsRead.failure ?? "no items", 300)})`) } : { issueComments };
+  }
 
   /** The CI gate (§15.3's reading): a job to read it, a waiting end, or undefined when the head's CI is green, or plays no part (§21). */
   function ciGate(): ReReviewing | undefined {

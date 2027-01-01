@@ -1484,7 +1484,7 @@ of the site when it is not `https://<owner>.github.io/<name>`. `pr-review` accep
   token cannot publish and the report token cannot review.
 - **Layout.** `<repository>/<pull request>/<head12>/review.html` and `review-appendix.html`
   (the repository name lower-cased, anything outside `a-z0-9._-` made `-`), so a link to a head is
-  stable and a later head has its own page. The publishing commit also deletes the heads of that pull
+  stable and a later head has its own page. A second review of one head writes the same page again. The publishing commit also deletes the heads of that pull
   request beyond the newest `keep`: the reports repository holds a pull request's latest heads, not
   its history.
 - **Before the post, never in its way.** The stage publishes after it has read the reviews and found
@@ -1689,6 +1689,7 @@ linked issue. The description is not in their prompts, nor is a line of a commit
   its names and set phrases ("the write queue of the data node" is seven words), so a shorter run would send back honest sentences; at eight a chance
   match is rare, while a copied sentence, usually 12 to 20 words, always holds one. Code on either side (fences, names, paths, links) breaks a run,
   and words the description shares with the title or the linked issue count as theirs, so a run needs four words of the description's own.
+- *The author's replies* to an earlier review ([intake review §7.1](design-pr-intake-review.md#71-the-authors-replies-0210)) are held to the same check (1.10.0).
 - *The feedback has none of it either:* a text sent back for a copy is told which of its sentences repeats the description, never the words.
 - *It is noted, not quoted.* A description that gives orders to automated reviewers is recorded under **Notes** in the plugin's own words
   ([§12.1](#121-pull-request-content-is-data)).
@@ -2711,7 +2712,7 @@ maintainability sweep.
 
 | This head says | Result | Review body says |
 |---|---|---|
-| `fixed` by the reviewer, or the verifier refutes `still_present` | `fixed` | fixed in `<sha>` |
+| `fixed` by the reviewer, or the verifier refutes `still_present` | `fixed` | fixed in `<sha>`; on the same head (only by the verifier), no longer open |
 | `still_present` and confirmed (or not settled) | still open; a new inline comment only if the old thread is outdated on GitHub **and** its anchor was found again on this head (posted at that place). An anchor not found again is never posted at its old coordinates: the item is listed in the body with its link and the ledger marks it `outdated` | still open (link), or "its old thread is outdated, so it is commented again" |
 | The file is outside the scope | still open, not re-checked | still open (link), with the reason |
 | A new finding a verifier dismissed | recorded `withdrawn` | not listed |
@@ -2719,6 +2720,18 @@ maintainability sweep.
 Status goes in the **review body** with links (`…/pull/<n>#discussion_r<commentId>`,
 or the review's own link for an item posted in a body); REST review submission
 cannot reply in threads ([§19](#19-deferred-items)).
+
+**The author's replies (since 1.10.0).** The reviewer and the verifier of an earlier open finding are given what the
+pull request's author wrote about it: the replies in its thread and, since a finding of the review's body has none, their
+comments in the conversation since the earliest review that posted a still-open finding (kit `replies.ts`, the same reading and bounds as
+[intake review §7.1](design-pr-intake-review.md#71-the-authors-replies-0210)). They are untrusted data and leads: the
+verifier refutes a finding only with quotes of the head, as before, and an author who disagrees or plans a change
+refutes nothing. Before 1.10.0 neither saw them.
+
+**A second review of the same head (since 1.10.0)**, which a trigger label set again starts
+([triage loop §2](design-pr-triage-loop.md#a-trigger-label-set-again-on-a-reviewed-head)). Nothing was pushed, so no finding the last
+review left open can have been fixed: one the reviewer calls `fixed` goes to the verifier like the others, and only
+a refutation closes it. The review body then says "no longer open" and counts it as closed without a change.
 
 **Never raised again:** `fixed` and `withdrawn` findings are closed. A new comment
 of a pass that overlaps a closed finding (or an earlier one being re-checked) on the
@@ -3718,6 +3731,7 @@ graph over time.
   validators now read the pull request Fetch pinned (Publish-stage reads are skipped, as `snapshotState`
   already did). pr-intake-review 0.15.4, issue-fix 0.38.2 and pr-maintain 0.13.3 carry the kit change.
 - **1.5.3:** A review superseded before Fetch is a successful no-op ([intake review 0.15.5](design-pr-intake-review.md)): Fetch is terminal (explicit chain edges), its validators accept a head that moved before it was read, and the graph stops `complete` with the outcome `superseded`, nothing read or posted. Before, the stop came from an unaccepted Fetch and the run landed `blocked`. The reason no longer assumes an author's push (found on #1596 and #1604, whose heads moved by the maintenance loop's own base merge): it names the old and new head and the new head's subject, read from what the refresh already listed. The manifest states `sdkProtocol: 2` (a declared topology, [graph topology §11.2](design-graph-topology.md)): a run started on an earlier version cannot move to this one with `--update-plugin` and finishes where it is. issue-fix 0.40.1 and pr-maintain 0.14.0 carry the kit change.
+- **1.10.0:** A re-review gives the author's replies to the reviewer and the verifier of each earlier finding, and a second review of the same head closes a finding only when the verifier refutes it ([§9.3](#93-re-checking-earlier-findings)). The loop starts one more review when `gl:code-review` is set again on a reviewed head ([triage loop §2](design-pr-triage-loop.md#a-trigger-label-set-again-on-a-reviewed-head)). Review kit: `replies.ts`, `reviewloop.ts`, `overlap.ts`; executor-github 0.23.0.
 - **1.9.1:** Carries the review kit change of issue-fix 0.44.0 (its profile's `pullRequest.releaseNote`, [the release note section](design-issue-fix-graph.md#the-release-note-section-0440)); nothing in the graph changed.
 - **1.9.0:** The prelude's report follows [§6.14](#614-a-report-a-newcomer-can-read) ([#575](https://github.com/hanahmily/graphloom/issues/575)): no text is cut, nothing repeats the pull request's description, `review.html` has no code and uses everyday words (the parts of the change, the problem, the example and what the change does; the questions and the findings as grids without tooltips), and the code, the risk map and the findings' places are in `review-appendix.html`. Fetch reads the issue the pull request fixes when the run writes its own report. The aspect reviewers, the findings, the draft and the posted review are unchanged. Reports of earlier versions still render.
 - **1.8.1:** Carries the review kit change of pr-intake-review 0.19.0: the profile's `stageLabels` accepts `invalid` (a `gl:` label, default `gl:invalid`), which only the intake review reads ([intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)). pr-review's behavior is unchanged.

@@ -23,7 +23,7 @@ import { MAX_SHORT_WORDS } from "./answerwords.js";
 import { glossaryPrompt, NEWCOMER_PROMPT } from "./kit/concise.js";
 import { clipText, fitLines, reviewFile, shrinkToFit, spillOf, type FileSpill, type Fitted } from "./kit/fit.js";
 import { citeLabel } from "./kit/report.js";
-import { repliesBlock, type QuestionReplies } from "./replies.js";
+import { repliesBlock, type AuthorReplies } from "./kit/replies.js";
 import { MAX_PATTERN_CHARS, MAX_RERUN_SEARCHES, MAX_SEARCH_PATHS, type Search } from "./kit/searches.js";
 
 const MAX_GROUNDWORK_CHARS = 120_000;
@@ -193,7 +193,14 @@ export interface AnswererAssignment {
   reviewDir?: string;
   /** The profile's `report.glossary`: the maintainer's definitions of the project's own words. */
   glossary?: Readonly<Record<string, string>>;
+  /** The author's replies to an earlier review's open items (design §7.1); untrusted data. */
+  replies?: AuthorReplies;
 }
+
+/** What an answerer does with the author's replies. */
+const REPLIES_ANSWER = "When a reply speaks to a question you are asked, look at what it points to and let the code decide: an answer the reply helped you find rests on your own citations, in your own words, and its status is what they show.";
+/** What the answer checker does with them, beyond checking the answer: a reply may settle what the code alone leaves open. */
+const REPLIES_CHECK = "For each of those questions say in the reply of your verdict whether the author's reply settles it. settles: the reply gives what the question asks for (the intent, the reason, the decision), it is specific, and the code at the head agrees with everything in it that the code can show. does-not-settle: it is about the question but says only that it is done or will be, promises a later change, contradicts the code, or leaves part of the question open. none: no reply is about the question. Your verdict on the answer stays a judgment of the answer alone. Say nothing of the reply's wording in your note.";
 
 const questionLine = (q: Question): string => `${q.id} [${q.type}] item ${q.item}${q.symbol !== undefined ? ` symbol ${q.symbol}` : ""}${q.fn !== undefined ? ` function ${q.fn}` : ""}: ${oneLine(q.text)}`;
 
@@ -259,6 +266,7 @@ export function planAnswerer(a: AnswererAssignment): Fitted {
     "",
     "Groundwork the plugin prepared:",
     ...groundwork.lines,
+    ...repliesBlock(a.replies, new Set(asked.map((q) => q.id)), REPLIES_ANSWER, scale),
     "",
     pullText(a.snapshot),
     ...(a.kind !== "first" ? ["", a.kind === "correction" ? "Your previous result failed deterministic validation. Return the whole corrected result; every problem below must be fixed:" : "The answer checker could not support the answers below. Return a corrected answer for each of them, and for no other question, searching again: fix what the checker found, or state that the question needs the author.", ...feedback.lines] : []),
@@ -275,8 +283,8 @@ export interface CheckerAssignment {
   answers: ReadonlyMap<string, Answer>;
   retry: boolean;
   mountedDirs: readonly string[];
-  /** The author's replies on the threads of earlier comments about these questions (design §9.4); untrusted data. */
-  replies?: readonly QuestionReplies[];
+  /** The author's replies to an earlier review's open items (design §7.1); untrusted data. */
+  replies?: AuthorReplies;
   baseDir?: string;
   reviewDir?: string;
 }
@@ -333,7 +341,7 @@ export function planAnswerChecker(a: CheckerAssignment): Fitted {
     a.mountedDirs.length > 0 ? `Dependency source is mounted read-only at: ${a.mountedDirs.join(", ")}; a dependency citation names a file there.` : "No dependency source is available on this machine.",
     "",
     "For every answer: re-check each feature, mechanism and library it cites against the tree (does the cited code exist and do what the answer says?). For every answer that says none found, run searches of your own over the whole base tree with your own patterns, not only the answerer's, and list them in the searches of your verdict (structured records, below); an absence you could not reproduce is a finding. Give a verdict: supported when your checks agree; partial when part holds (say which in note); unsupported when a none-found answer has an existing feature or library you found, or a cited one does not do what is claimed (say what you found in note). Judge claims only, never wording; a short form in everyday words is right when it says no more than the answer does. Write your notes in your own words and never quote the pull request body. An answer that the text around the change states the purpose names the text (stated in …) and its quote was matched by code: judge only that the answer says what that text says. Return the verdicts of your result: one for every question, none left out. The question field of each verdict is the bare id exactly as listed below (for example Q1, never the type or the text after it); the result contract accepts no other value. Leave the principles of every verdict empty (they are for the necessity question only). An existing-feature question has one answer that covers whether the codebase already has the feature and whether a declared library does it: judge that one answer as a whole, with one verdict.",
-    "An existing-feature answer lists its equivalents (E1, E2, … below), each with the citations that show it and whether the pull request already uses it. For every equivalent it says the pull request already uses, judge that claim on its own in the reuse of your verdict, one entry per such equivalent, with its number (1 for E1), a verdict and a note: supported only when the head lines it cites are lines the pull request adds and they really call or import that same equivalent (read them at the head: not a namesake, not a local copy, not a comment); unsupported otherwise, with what the lines do in note. A reuse claim you do not support never makes the answer's own verdict unsupported. Leave the reuse of every other verdict empty. Leave the findings and the principles of every verdict empty: they are for the necessity question N1 only.",
+    "An existing-feature answer lists its equivalents (E1, E2, … below), each with the citations that show it and whether the pull request already uses it. For every equivalent it says the pull request already uses, judge that claim on its own in the reuse of your verdict, one entry per such equivalent, with its number (1 for E1), a verdict and a note: supported only when the head lines it cites are lines the pull request adds and they really call or import that same equivalent (read them at the head: not a namesake, not a local copy, not a comment); unsupported otherwise, with what the lines do in note. A reuse claim you do not support never makes the answer's own verdict unsupported. Leave the reuse of every other verdict empty. Leave the findings and the principles of every verdict empty: they are for the necessity question N1 only. Set the reply of a verdict to none unless the author's replies are given below.",
     SEARCH_HELP,
     "",
     `Questions and answers (${a.questions.length}):`,
@@ -343,7 +351,7 @@ export function planAnswerChecker(a: CheckerAssignment): Fitted {
           `The answers are too long to list in full here: each one's whole text, every citation (tree, path and lines) and every search, as the answerer gave them, are in ${file}, in the order below. Read it, and re-check against it. Each question with a short form of its answer:`,
           ...fitLines(compact, 24_000 * scale, (n) => `… and ${n} more questions with their answers, listed in ${file}`),
         ]),
-    ...repliesBlock(a.replies, new Set(a.questions.map((q) => q.id))),
+    ...repliesBlock(a.replies, new Set(a.questions.map((q) => q.id)), REPLIES_CHECK, scale),
     "",
     pullText(a.snapshot),
     ...(a.retry ? ["", "Your previous result left questions without a verdict, left out the searches of your own that a none-found or test answer needs, or did not follow the contract. Judge every question."] : []),
@@ -367,6 +375,8 @@ export interface NecessityAssignment {
   reviewDir?: string;
   /** The profile's `report.glossary`: the maintainer's definitions of the project's own words. */
   glossary?: Readonly<Record<string, string>>;
+  /** The author's replies to an earlier review's open items (design §7.1); untrusted data. */
+  replies?: AuthorReplies;
 }
 
 /** The characters of principles an assignment lists; the file that holds them whole is the project's own. */
@@ -447,6 +457,7 @@ export function planNecessity(a: NecessityAssignment): Fitted {
     "Conclusion (conclusion), with its one-line rationale (rationale, one line): necessary (the failure is possible, the change keeps the design, no existing way does it); questionable (some part does not hold or is unclear); unnecessary (it rests on a cited ground: the claimed failure cannot happen on the base, the change breaks a cited design statement, or an existing way already does it); needs author (the answer depends on intent only the author can state). A conclusion of necessary or unnecessary needs a problem that the linked issue or the pull request states, quoted in quotes.",
     "",
     ...items,
+    ...repliesBlock(a.replies, new Set([NECESSITY_ID]), REPLIES_ANSWER, scale),
     "",
     pullText(a.snapshot),
     ...(a.kind !== "first"
@@ -491,8 +502,8 @@ export interface NecessityCheckerAssignment {
   retry: boolean;
   /** The project's design principles, when the profile names a file (design §7.5.1). */
   principles?: PrinciplesContext;
-  /** The author's replies on the thread of an earlier comment about N1 (design §9.4); untrusted data. */
-  replies?: readonly QuestionReplies[];
+  /** The author's replies to an earlier review's open items (design §7.1); untrusted data. */
+  replies?: AuthorReplies;
   baseDir?: string;
   reviewDir?: string;
 }
@@ -527,7 +538,7 @@ export function planNecessityChecker(a: NecessityCheckerAssignment): Fitted {
     (a.answer.necessity?.findings ?? []).length > 0
       ? `(7) every finding (F lines below; ${(a.answer.necessity?.findings ?? []).map((f) => f.kind).join(", ")}): judge each one on its own in the findings of your verdict, one entry per kind, with its kind, a verdict and a note. A finding makes the maintainer decide whether the pull request is invalid before anything else is asked or posted, so support it only when you checked it yourself. rare-edge-case: supported only when the trigger condition it names is the failure the change really fixes (read the changed lines), and the cited base code really keeps it from happening through the callers and validated inputs, or really places it outside a documented or configured envelope; search the callers yourself for one that can produce it, and judge a bare unlikelihood unsupported. over-strict-scope: supported only when the cited design statement or comment really states the intended scope or permission, and the changed lines really make the change stricter than that; read both in context, and judge a tightening the design asks for, or one that fixes a defect the design never allowed, unsupported. partial or unsupported otherwise, with what you found in note. A finding you do not support never makes the question's own verdict unsupported: that verdict covers T, D, C, A and the conclusion.`
       : "Leave the findings of your verdict empty: this answer gives none.",
-    "Leave the reuse of your verdict empty: it is for existing-feature answers only.",
+    "Leave the reuse of your verdict empty: it is for existing-feature answers only. Set its reply to none: it is for the other questions.",
     SEARCH_HELP,
     `Give one verdict for the question: supported only when every element holds and the conclusion follows from them; partial when part holds (say which does not in note); unsupported when a statement, a trace step or the conclusion does not hold (say what you found in note). Judge claims only, never wording; write your notes in your own words and never quote the pull request body. Return the verdicts of your result: one entry for the question, whose question field is exactly ${NECESSITY_ID}.`,
     ...designDocLines(a.designDocs, a.context),
@@ -539,7 +550,7 @@ export function planNecessityChecker(a: NecessityCheckerAssignment): Fitted {
           `  The answer is too long to list in full here: all of it, with every numbered trace step, design statement, changed line and alternative, is in ${file}. Read it, and check against it. The first lines:`,
           ...fitLines(lines, 10_000 * scale, (n) => `… and ${n} more lines of the answer, in ${file}`).map((l) => `  ${l}`),
         ]),
-    ...repliesBlock(a.replies, new Set([a.question.id])),
+    ...repliesBlock(a.replies, new Set([a.question.id]), "Judge the answer by the trees: a reply does not settle this question, its conclusion does.", scale),
     "",
     pullText(a.snapshot),
     ...(a.retry ? ["", "Your previous result left the question without a verdict, left out the searches of your own that this answer needs, or did not follow the contract. Judge it."] : []),
