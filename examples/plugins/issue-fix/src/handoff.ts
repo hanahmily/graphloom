@@ -28,6 +28,8 @@ export interface Handoff {
   request?: string;
   /** The base commit the change sits on, when a check recorded it. */
   base?: string;
+  /** The change's diff as a file, for a read-only job, which cannot run Git. */
+  diff?: string;
   /** The files the change touches against the base, from the newest candidate checkout. */
   changed: readonly string[];
   /** Whether `changed` is of the current candidate (false: of an earlier one; the worktree has moved on). */
@@ -106,8 +108,8 @@ export function handoffLines(h: Handoff, scale?: number): FittedHandoff {
   const lines = [
     `You start a fresh session: GraphLoom ended the implementer's session (${h.why}), so that a long, compacted context cannot lose the run's constraints. Nothing of that session carries over but this hand-off, the rest of this assignment and the worktree. Rebuild your context from them before you change anything:`,
     `- The worktree holds the run's candidate change, not committed, on top of the base commit${h.base !== undefined ? ` ${h.base.slice(0, 12)}` : ""}. ${files0}`,
-    ...list(h.changed, (left) => `… and ${left} more; \`git status --short\` lists every one`),
-    "  Run `git status --short` and `git diff HEAD` first and read the change: build on it and keep what already passes, rather than starting over.",
+    ...list(h.changed, (left) => h.diff !== undefined ? `… and ${left} more, all in ${h.diff}` : `… and ${left} more; \`git status --short\` lists every one`),
+    `  ${h.diff !== undefined ? `Read ${h.diff}, its diff, first` : "Run `git status --short` and `git diff HEAD` first and read the change"}: build on it and keep what already passes, rather than starting over.`,
     ...(report !== undefined && report !== "" ? [`- Your predecessor's last report: ${report}`] : []),
     ...(h.ended !== undefined ? [`- Its last turn ended without a result (${clipText(h.ended, 600)}): its unfinished edits, if any, are in the worktree; check what is done before you go on.`] : []),
     ...(h.pinned.length > 0

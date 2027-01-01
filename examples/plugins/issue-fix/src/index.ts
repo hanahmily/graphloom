@@ -70,7 +70,6 @@ export {
   type FollowUp,
   toVerify,
   verificationInstruction,
-  MAX_VERIFIER_ISSUE_CHARS,
   type Finding,
   type FindingLedger,
   type FindingState,
@@ -118,7 +117,6 @@ export {
   blockingComments,
   codeReviewInstruction,
   parseCodeReview,
-  reviewBackground,
   reviewComplete,
   WHOLE_CHANGE_CHECK,
   DEDUPE_RULE,
@@ -227,4 +225,7 @@ export { ACCEPTANCE_CONTRACT, ACCEPTANCE_SCHEMA, DELIVERY_CHECK, MAX_ACCEPTANCE_
 export { MAX_NOTE_LINE_CHARS, MAX_NOTE_LINES, NO_NOTE, parseReleaseNote, readSection, renderSection, sameNote, type ReleaseNote } from "./release-note.js";
 export { DELIVERED_OUTCOME } from "./constants.js";
 export { DEFAULT_FRESH_SESSION, chainDescription, freshNote, freshSessionPolicy, implementerChain, implementerSessionChoice, type FreshSessionPolicy, type SessionChain, type SessionChoice } from "./fresh-session.js";
+export { INLINE_ISSUE_CHARS, reviewBackground, type ContextPart } from "./run-context.js";
+export { acceptanceInstruction } from "./delivery-acceptance.js";
+export { CHANGE_DIFF, changeDiffCommand, writtenDiff, type ChangeDiff } from "./change-diff.js";
 export { HANDOFF_SNAPSHOT_CHARS, handoffLines, type FittedHandoff, type Handoff } from "./handoff.js";

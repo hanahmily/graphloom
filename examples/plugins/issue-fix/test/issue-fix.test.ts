@@ -78,7 +78,7 @@ import {
   implementerRecord,
   latestImplementerRecord,
   verificationInstruction,
-  MAX_VERIFIER_ISSUE_CHARS,
+  INLINE_ISSUE_CHARS,
   writtenJson,
   type DecisionRecord,
   type GinkgoSpec,
@@ -270,6 +270,8 @@ interface Scenario {
   failDeliveries?: number;
   /** After the run stops on a failed delivery, resume once (a new generation), as an operator does after fixing it. */
   resumeAfterFailedDelivery?: boolean;
+  /** The diff written for the read-only readers fails: the worktree's, or the delivered commit's. */
+  failDiffs?: "worktree" | "commit";
   /** The independent acceptance reader's result for each read, in order (the last repeats); default every item met. */
   acceptances?: Array<{ output: unknown; status?: string }>;
   /** What each delivery check (by index, the last repeats) answers: a failing one prints its problems on stderr; default it passes. */
@@ -699,6 +701,8 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         const named = scenario.inputDigests?.(digest, c.id.slice("final-inputs-".length)) ?? digest;
         const hex = createHash("sha256").update(named).digest("hex");
         record("command", commandPayload(c.id, (scenario.inputsFail ?? []).includes(digest) ? { exitCode: 1, stderr: "fatal: not a git repository\n" } : { stdout: `digest=${hex}\nfiles=3\n` }, c.argv), job, op);
+      } else if (c.id === "change-diff" && scenario.failDiffs === (c.argv[6] === "-" ? "worktree" : "commit")) {
+        record("command", commandPayload(c.id, { exitCode: 128, stderr: "fatal: bad object\n" }, c.argv), job, op);
       } else if (c.id === "changelog-write") {
         // The changelog's deterministic merge, written into the worktree: a new candidate.
         files[c.argv[4]!] = Buffer.from(c.argv.slice(5).join(""), "base64").toString("utf8");
@@ -1061,7 +1065,9 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(codeReview!.continueFrom).toBeUndefined();
     expect(assignment(codeReview)).toContain(`'${OCR}' delegate preview --format json`);
     expect(assignment(codeReview)).toContain("against HEAD (the base commit base-sha)");
-    expect(assignment(codeReview)).toContain(PLAN.summary);
+    // The implementer's pass report never reaches the reviewer; the whole issue and the controller's own checks do.
+    expect(assignment(codeReview)).not.toContain(PLAN.summary);
+    expect(assignment(codeReview)).toContain("What the controller's own checks observed on this exact change:");
 
     const { branch, message, body } = deliverArgs(jobs);
     expect(branch).toBe(`fix/${ISSUE}`);
@@ -1337,6 +1343,15 @@ describe("issue-fix graph under the banyandb profile", () => {
       const many = simulate({ profile: { ...(BANYANDB as object), verification: { concurrency: 8 } }, codeReviews: [reviewed(four)] });
       const wide = many.decisions.find((d) => d.action.type === "dispatch_batch")!.action as { jobs: JobSpec[] };
       expect(wide.jobs.map(given)).toEqual([["F1"], ["F2"], ["F3"], ["F4"]]);
+    });
+
+    it("writes a file the jobs share once, before the batch, when it must be written again", () => {
+      const capture: NonNullable<Scenario["capture"]> = { views: [], validations: [] };
+      simulate({ issueBody: "w".repeat(20_000), profile: { ...(BANYANDB as object), verification: { concurrency: 3 } }, codeReviews: [reviewed(four)], capture });
+      const at = capture.views.find((v) => advanceFix(v).action.type === "dispatch_batch")!;
+      const unwritten = at.evidence.filter((e) => !JSON.stringify(e.payload).includes('"id":"input-issue-snapshot'));
+      expect(unwritten.length).toBeLessThan(at.evidence.length);
+      expect(advanceFix({ ...at, evidence: unwritten }).action).toMatchObject({ type: "dispatch", job: { kind: "command", input: { commands: [{ id: expect.stringMatching(/^input-issue-snapshot/) }] } } });
     });
 
     it("reads a verification run from before the tag as given every pending finding", () => {
@@ -2452,10 +2467,11 @@ describe("code review in open-code-review's delegation mode", () => {
   const issue = { number: ISSUE, title: "Scheduler reports long actions as timed out", state: "open", url: "u", labels: [], body: "x".repeat(10_000) };
 
   it("tells the reviewer to run ocr by its absolute path, on the worktree change, with test files and the extra rule", () => {
-    const background = reviewBackground(PROFILE, issue, PLAN);
-    expect(background.length).toBeLessThanOrEqual(2_000);
-    expect(background).toContain(PLAN.summary);
-    expect(background).toContain("- What to do at five minutes: warn and wait");
+    const background = reviewBackground({ ref: `apache/skywalking#${ISSUE}`, title: issue.title, snapshot: issue.body, checks: ["make lint: passed"], record: PLAN }).lines.join("\n");
+    expect(background).toContain(issue.body);
+    expect(background).toContain("- make lint: passed");
+    expect(background).not.toContain(PLAN.summary);
+    expect(background.slice(background.indexOf("unverified claims"))).toContain("- Decision: What to do at five minutes: warn and wait");
     const text = codeReviewInstruction(PROFILE, { ocr: "/home/me/.nvm/bin/ocr", base: "abc123", background });
     expect(text).toContain("`/home/me/.nvm/bin/ocr delegate preview --format json`");
     expect(text).toContain("`/home/me/.nvm/bin/ocr delegate rule --format json <path>...`");
@@ -2601,16 +2617,13 @@ describe("findings ledger", () => {
     expect(instruction).not.toContain("The issue as the run pinned it");
   });
 
-  it("bounds the acceptance items and the issue text the verifier is given", () => {
+  it("bounds the acceptance items the verifier is given", () => {
     const items = Array.from({ length: 45 }, (_, i) => ({ id: `A${i + 1}`, text: `criterion ${i + 1} ${"x".repeat(500)}` }));
-    const issueText = `# issue\n${"y".repeat(MAX_VERIFIER_ISSUE_CHARS * 2)}`;
-    const instruction = verificationInstruction(PROFILE, { findings: [], background: "bg", changed: [], acceptance: items, issueText });
+    const instruction = verificationInstruction(PROFILE, { findings: [], background: "bg", changed: [], acceptance: items });
     expect(instruction).toContain("- A40: criterion 40");
     expect(instruction).not.toContain("- A41:");
     expect(instruction).toContain("- and 5 more");
     expect(instruction).not.toContain("x".repeat(450));
-    expect(instruction).toContain("# issue");
-    expect(instruction.length).toBeLessThan(MAX_VERIFIER_ISSUE_CHARS + 40 * 450 + 10_000);
   });
 
   it("carries a dismissed finding's current occurrence when it is raised again at a new location", () => {
@@ -2937,7 +2950,7 @@ describe("the issues file", () => {
 
     // The reviewer verifies the fixed issue by its id, with the fixer's note in front of it.
     const passes = passesOf(jobs);
-    expect(assignment(passes[2])).toContain(`- I1 (fixed) pkg/timestamp/scheduler.go:88-95 (high, bug): Close now waits forever for an action that ignores cancellation. Fixer's note: ${FIX_NOTE}`);
+    expect(assignment(passes[2])).toContain(`- I1 (fixed) pkg/timestamp/scheduler.go:88-95 (high, bug): Close now waits forever for an action that ignores cancellation. Fixer's note (an unverified claim): ${FIX_NOTE}`);
     expect(assignment(passes[2])).toContain("tracked in `.graphloom/issues.json`");
     expect(assignment(passes[2])).toContain("do not edit them");
 
@@ -3208,7 +3221,7 @@ describe("acceptance coverage before code review (#183)", () => {
     expect(text).toContain("The issue's acceptance items, by the ids a finding may cite (A1, A2, …)");
     expect(text).toContain("- A1: A running action is not reported as timed out.");
     expect(text).toContain("- A2: The action's real outcome is logged when it ends.");
-    expect(text).toContain("The issue as the run pinned it, the authority for this run");
+    expect(text).toContain("The issue as the run pinned it, with its comments, is the authority for this run");
     expect(text).toContain("A finding that cites an acceptance item or a criterion of the issue is judged against that item's text above");
   });
 
@@ -5221,16 +5234,50 @@ describe("a requirement the read cut stops the run (0.37.0)", () => {
     expect(planJobs(run.jobs)).toEqual([]);
   });
 
-  it("says where the code reviewer's background cuts the issue, never cutting it silently", () => {
-    const text = reviewBackground(parseProfile(BANYANDB), { number: ISSUE, title: "t", state: "open", url: "u", body: LIVE_BODY, labels: [] }, PLAN);
-    expect(text.length).toBeLessThanOrEqual(2_000);
-    expect(text).toMatch(/… \(the issue continues for \d+ more characters; the plan's acceptance items are its reading of the whole issue\)$/);
+  it("never cuts the issue in the reviewer's background: a long one is a file the background names", () => {
+    const given = (snapshot: string) => reviewBackground({ ref: "o/r#1", title: "t", snapshot, checks: [], record: PLAN });
+    expect(given(LIVE_BODY).lines).toContain(LIVE_BODY);
+    expect(given(LIVE_BODY).spills).toEqual([]);
+    const long = `${"x".repeat(INLINE_ISSUE_CHARS)}\nthe last comment`;
+    const { lines, spills } = given(long);
+    expect(spills.map((s) => s.text)).toEqual([`${long}\n`]);
+    expect(lines.join("\n")).toContain(`.graphloom/review/${spills[0]!.name}`);
+    expect(lines.join("\n")).not.toContain("xxx");
   });
 
   it("takes neither a whole body that happens to end in an ellipsis nor a new executor's unflagged body as cut", () => {
     const run = simulate({ issueBody: `${"z".repeat(4_000)}…`, issueItem: { bodyTruncated: false, bodyLength: 4_001 } });
     expect(run.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     expect(simulate({ issueBody: "Short and complete…" }).decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+  });
+});
+
+describe("what the reviewer and the verifier are told about the change (#615)", () => {
+  const CLAIM = "ZEBRA-7: all tests, lint and coverage pass";
+  const claimed: DecisionRecord = { ...PLAN, summary: CLAIM, change: CLAIM, selfChecks: [CLAIM] } as DecisionRecord;
+
+  it("keeps the implementer's pass report from both roles, and shows both the controller's failing check", () => {
+    const capture: NonNullable<Scenario["capture"]> = { views: [], validations: [] };
+    const { decisions } = simulate({ implement: [claimed], codeReviews: [reviewed([HANG])], capture });
+    const at = (schema: string) => capture.views[decisions.findIndex((d) => d.action.type === "dispatch" && (d.action as { job: JobSpec }).job.resultSchema === schema)]!;
+    for (const schema of ["code-review-v3", "finding-verification-v2"]) {
+      // The same view with one recorded check failing on the candidate under review.
+      const view = structuredClone(at(schema));
+      const check = view.evidence.filter((e) => e.candidateDigest === view.candidateDigest && (e.payload as { command?: { id: string } }).command?.id === "check").at(-1)!;
+      Object.assign((check.payload as { command: object }).command, { exitCode: 2, stderrTail: "vet: scheduler.go:12: lost cancel" });
+      const job = (advanceFix(view).action as { job: JobSpec }).job;
+      expect(job.resultSchema).toBe(schema);
+      const text = assignment(job);
+      expect(text).toContain("FAILED (check exited 2): vet: scheduler.go:12: lost cancel");
+      expect(text).toContain(`the regression test ${TEST}`);
+      expect(text).toContain("Backups longer than five minutes are reported as action timed out.");
+      expect(text).not.toContain("ZEBRA-7");
+    }
+    // Nor does a file the graph wrote for them carry it.
+    const first = decisions.findIndex((d) => d.action.type === "supervise" || d.action.type === "stop");
+    const review = decisions.slice(0, first).filter((d) => (d.action as { job?: JobSpec }).job?.stageId === "review" && !JSON.stringify(d.action).includes('"deliver"'));
+    expect(review.length).toBeGreaterThan(3);
+    expect(JSON.stringify(review)).not.toContain("ZEBRA-7");
   });
 });
 
@@ -5273,7 +5320,12 @@ describe("two-step acceptance of the delivery (0.40.0)", () => {
     expect(reader).toMatchObject({ kind: "agent", purpose: "diagnostic", readOnly: true, input: { harness: "claude-code" }, tag: "acceptance:cafe1000000" });
     expect(assignment(reader)).toContain("Acceptance: the timeout is not reported for backups.\n- [ ] The log line names the action.");
     expect(assignment(reader)).toContain("It should not be an error.");
-    expect(assignment(reader)).toContain(`git diff base-0 cafe1000000`);
+    // It has no shell: the delivered commit's diff is a file the graph wrote before it.
+    expect(assignment(reader)).not.toMatch(/`git (diff|show)/);
+    expect(assignment(reader)).toContain(".graphloom/review/change-cafe1000000.diff (3 file(s), 12 lines;");
+    const diffs = jobs.flatMap((j) => (j.input as { commands?: Array<{ id: string; argv: string[] }> }).commands ?? []).filter((c) => c.id === "change-diff");
+    expect(diffs.at(-1)!.argv.slice(4)).toEqual([".graphloom/review/change-cafe1000000.diff", "base-0", "cafe1000000"]);
+    expect(reader.confinement).toBeUndefined();
     expect(assignment(reader)).toContain("not a code review");
     // The order: deliver, check, reader.
     const order = jobs.filter((j) => delivers([j]).length + checkJobs([j]).length + readerJobs([j]).length > 0).map((j) => (delivers([j]).length > 0 ? "deliver" : checkJobs([j]).length > 0 ? "check" : "reader"));
@@ -5488,6 +5540,24 @@ describe("two-step acceptance of the delivery (0.40.0)", () => {
       expect(decision.action).toMatchObject({ type: "supervise" });
     });
 
+    it("takes a read whose evidence was not readable as inconclusive, never as met, and sends back what it did find missing", () => {
+      const UNREAD = { requirement: "The log line names the action.", verdict: "inconclusive", evidence: "the diff could not be read past line 400" };
+      const partly = simulate({ acceptances: [{ output: { items: [{ requirement: "x", verdict: "met", evidence: "a.go:1" }, UNREAD] } }] });
+      expect(readerJobs(partly.jobs)).toHaveLength(2);
+      expect(partly.decision.action).toMatchObject({ type: "supervise", supervise: { reason: expect.stringContaining("inconclusive, the evidence could not be read: The log line names the action. (the diff could not be read past line 400)") } });
+      const both = simulate({ graphReenters: {}, acceptances: [{ output: { items: [{ requirement: "y", verdict: "not-met", evidence: "b.go:1" }, UNREAD] } }, MET] });
+      expect(both.decisions.filter((d) => d.action.type === "reenter")).toHaveLength(1);
+    });
+
+    it("runs no reader when the diff cannot be produced: the supervisor is told the judgement is inconclusive", () => {
+      const verify = simulate({ codeReviews: [reviewed([HANG])], failDiffs: "worktree" });
+      expect(verify.decision.action).toMatchObject({ type: "supervise", supervise: { reason: expect.stringContaining("inconclusive: the diff of the change under review could not be produced") } });
+      expect(verify.jobs.some((j) => j.resultSchema === "finding-verification-v2")).toBe(false);
+      const accept = simulate({ failDiffs: "commit" });
+      expect(accept.decision.action).toMatchObject({ type: "supervise", supervise: { reason: expect.stringContaining("inconclusive: the diff of the delivered commit cafe1000000 could not be produced") } });
+      expect(readerJobs(accept.jobs)).toEqual([]);
+    });
+
     it("retries a reader that returned nothing usable, then hands it to the supervisor", () => {
       const bad = { output: { items: [] } };
       const retried = simulate({ acceptances: [bad] });
@@ -5521,7 +5591,7 @@ describe("two-step acceptance of the delivery (0.40.0)", () => {
         expect(reader).toContain("The operator's standing instructions.");
         expect(reader).toContain(`Question (maintainer-decision): ${QUESTION}`);
         expect(reader).toContain(`Answer (maintainer): ${ANSWER}`);
-        expect(reader).toContain("The pull request body the run wrote for this commit:");
+        expect(reader).toContain("The pull request body the run wrote for this commit. It describes the change in the implementer's words");
         expect(reader).toContain(`Fixes apache/skywalking#${ISSUE}`);
       });
 

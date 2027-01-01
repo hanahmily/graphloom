@@ -8,6 +8,7 @@ import { pinApproval, type PinApproval } from "./pin-conflict.js";
 import { ASPECTS, type Aspect } from "./kit/aspects.js";
 import { fixedP0Lead, parseLeadStatuses, type Lead } from "./kit/leads.js";
 import { givenLeads, recordedLeads } from "./review-aspects.js";
+import { diffLines, READ_ONLY_TOOLS, type ChangeDiff } from "./change-diff.js";
 import { contextPrompt, type ContextDocument } from "./context.js";
 import { integratedCandidates } from "./integrate.js";
 import type { Profile } from "./profile.js";
@@ -757,7 +758,7 @@ export function knownFindings(ledger: FindingLedger, aspect: PassAspect = "all")
     const issue = issueById(ledger.issues, issueIdOf(f.id));
     const fixer = issue !== undefined && issue.status === "fixed" ? fixerNote(issue) : undefined;
     const state = f.state === "pending" ? "awaiting verification" : (issue?.status ?? f.state);
-    return { id: issueIdOf(f.id), state, description: `${describeComment(f.comment)}${fixer !== undefined ? ` Fixer's note: ${clip(fixer.note, 800)}` : ""}` };
+    return { id: issueIdOf(f.id), state, description: `${describeComment(f.comment)}${fixer !== undefined ? ` Fixer's note (an unverified claim): ${clip(fixer.note, 800)}` : ""}` };
   };
   const rulings = holdingRulings(ledger);
   const open = ledger.findings.filter(isOpen);
@@ -1281,37 +1282,32 @@ function dispute(f: Finding, digest: string, why: string): void {
 /** Most acceptance items the verifier's assignment lists, and how much of each it keeps. */
 const MAX_VERIFIER_ACCEPTANCE_ITEMS = 40;
 const MAX_VERIFIER_ACCEPTANCE_CHARS = 400;
-/** How much of the pinned issue text the verifier's assignment carries. */
-export const MAX_VERIFIER_ISSUE_CHARS = 12_000;
 
 /** The verifier's assignment: judge each finding against the current code, with its own evidence. */
 export function verificationInstruction(
   profile: Profile,
-  args: { findings: Finding[]; background: string; changed: string[]; context?: ContextDocument[]; rulings?: string[]; acceptance?: AcceptanceItem[]; issueText?: string },
+  args: { findings: Finding[]; background: string; changed: string[]; diff?: ChangeDiff; context?: ContextDocument[]; rulings?: string[]; acceptance?: AcceptanceItem[] },
 ): string {
   const rulings = args.rulings ?? [];
   const acceptance = args.acceptance ?? [];
   const shown = acceptance.slice(0, MAX_VERIFIER_ACCEPTANCE_ITEMS);
-  const issueText = args.issueText?.trim() ?? "";
   return [
-    `You are an independent verifier of code review findings on the uncommitted change in this worktree (${profile.project}). You did not write the change or the review. Do not modify any file. Read the code with your file tools; you cannot run commands.`,
+    `You are an independent verifier of code review findings on the uncommitted change in this worktree (${profile.project}). You did not write the change or the review. ${READ_ONLY_TOOLS}`,
     "",
     "What the change is for:",
     args.background,
     ...(shown.length > 0
       ? [
           "",
-          "The issue's acceptance items, by the ids a finding may cite (A1, A2, …), as the plan took them from the issue:",
+          "The issue's acceptance items, by the ids a finding may cite (A1, A2, …), as the plan took them from the issue (the issue above decides when they differ):",
           ...shown.map((i) => `- ${i.id}: ${clip(i.text, MAX_VERIFIER_ACCEPTANCE_CHARS)}`),
           ...(acceptance.length > shown.length ? [`- and ${acceptance.length - shown.length} more`] : []),
         ]
       : []),
-    ...(issueText !== ""
-      ? ["", "The issue as the run pinned it, the authority for this run (its acceptance criteria are what the change must meet):", clip(issueText, MAX_VERIFIER_ISSUE_CHARS)]
-      : []),
     ...contextPrompt(args.context),
     "",
     ...(args.changed.length > 0 ? ["Changed files:", ...args.changed.map((p) => `- ${p}`), ""] : []),
+    ...(args.diff !== undefined ? [...diffLines(args.diff, "the verdict is `uncertain` and `reason` names what could not be read"), ""] : []),
     "Findings to verify:",
     ...args.findings.flatMap((f) => [
       `- ${f.id} ${describeComment(f.comment)}`,
@@ -1320,7 +1316,7 @@ export function verificationInstruction(
     ]),
     "",
     "Judge whether each defect exists in the current code, not how severe it is. For each finding return one verdict:",
-    "- `confirmed`: the defect is real. In `quotes`, give your own witness, the call path or the steps that trigger it, each step a line of the current code; do not restate the reviewer's argument.",
+    "- `confirmed`: the defect is real. In `quotes`, give your own witness, the call path or the steps that trigger it, each step a line of the current code (for a defect made by removing code, quote a current line beside it and put the removed line, from the diff, in `reason`); do not restate the reviewer's argument.",
     `- \`refuted\`: the claim is false. In \`quotes\`, give at most ${MAX_REFUTATION_QUOTES} lines of the current code that disprove it, such as the lock that is held, the caller that does not exist, or the check that covers the path. A refutation counts only if every quote matches the file.`,
     "- `uncertain`: you cannot decide. Give the argument for and against in `reason`.",
     "",

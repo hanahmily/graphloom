@@ -22,7 +22,8 @@ import type { CommandRun } from "./evidence.js";
 import { succeeded } from "./evidence.js";
 import { issueRef, type Profile } from "./profile.js";
 import { ISSUES_DIR } from "./issues.js";
-import type { StandingAnswer } from "./answers.js";
+import { answersLines, type StandingAnswer } from "./answers.js";
+import { diffLines, READ_ONLY_TOOLS, type ChangeDiff } from "./change-diff.js";
 import { REPO_FULL_NAME } from "./publish.js";
 import { givenBody } from "./prompts.js";
 import { NO_NOTE, readSection, sameNote, type ReleaseNote } from "./release-note.js";
@@ -210,7 +211,8 @@ export function taggedCommit(tag: string | undefined): string | undefined {
   return tag?.startsWith(ACCEPTANCE_TAG) === true ? tag.slice(ACCEPTANCE_TAG.length) : undefined;
 }
 
-export const ACCEPTANCE_VERDICTS = ["met", "not-met", "out-of-scope"] as const;
+/** `inconclusive`: the evidence the item needs could not be read, so the reader judged nothing; the read is not usable. */
+export const ACCEPTANCE_VERDICTS = ["met", "not-met", "out-of-scope", "inconclusive"] as const;
 export type AcceptanceVerdict = (typeof ACCEPTANCE_VERDICTS)[number];
 
 /** What a not-met item is about: the delivered change, or only the words of the pull request body (the default is the change). */
@@ -268,6 +270,9 @@ export function parseAcceptance(output: unknown): { items: AcceptanceItem[] } | 
 /** The items the delivered change does not meet. */
 export const unmet = (items: readonly AcceptanceItem[]): AcceptanceItem[] => items.filter((i) => i.verdict === "not-met");
 
+/** The items the reader could not judge: the evidence they need was not readable. */
+export const inconclusive = (items: readonly AcceptanceItem[]): AcceptanceItem[] => items.filter((i) => i.verdict === "inconclusive");
+
 /**
  * Whether the delivered change itself is whole and only the body's words fall short: every not-met item is about the body.
  * Such a miss goes back as a body-only correction, which spends no reentry and no correction.
@@ -311,6 +316,8 @@ export function acceptanceInstruction(args: {
   branch: string;
   commit: string;
   base: string;
+  /** The delivered commit against the base, as a file. */
+  diff: ChangeDiff;
   /** The operator's answers to the run's questions, standing instructions for the delivery. */
   answers?: readonly StandingAnswer[];
   /** The pull request body the run wrote (the deliver command's report; whole). */
@@ -318,7 +325,7 @@ export function acceptanceInstruction(args: {
 }): string {
   const answers = args.answers ?? [];
   return [
-    `You are an independent acceptance reader for ${args.ref}. You did not write the change, and you change nothing: read only.`,
+    `You are an independent acceptance reader for ${args.ref}. You did not write the change, and you change nothing. ${READ_ONLY_TOOLS}`,
     answers.length > 0 || args.body !== undefined
       ? "Judge the delivered change and its pull request body against the issue's own words and the operator's answers. This is a scope check against what the issue and the answers ask for, not a code review: a separate review judged correctness, style and design, so do not raise those."
       : "Judge the delivered change against the issue's own words. This is a scope check against what the issue asks for, not a code review: a separate review judged correctness, style and design, so do not raise those.",
@@ -329,26 +336,26 @@ export function acceptanceInstruction(args: {
     "",
     ...(answers.length > 0
       ? [
-          "The operator's standing instructions. The operator answered these questions the run asked; each answer is binding for this run and is judged like the issue's own words (a later answer over an earlier text):",
-          ...answers.flatMap((a, i) => [`${i + 1}. Question (${a.questionId}): ${a.question.trim()}`, `   Answer (${a.operator}): ${a.answer.trim()}`]),
+          ...answersLines(answers),
           "",
         ]
       : []),
     ...(args.body !== undefined
       ? [
-          "The pull request body the run wrote for this commit:",
+          "The pull request body the run wrote for this commit. It describes the change in the implementer's words: what it claims is not evidence that the change does it:",
           "```",
           args.body.text.replace(/\n$/, ""),
           "```",
           "",
         ]
       : []),
-    `The delivered change is the commit ${args.commit} on the local branch ${args.branch} of this repository, on the integrated base ${args.base}. Read it with \`git diff ${args.base} ${args.commit}\` and \`git show --stat ${args.commit}\`; read a file as delivered with \`git show ${args.commit}:<path>\`.`,
+    `The delivered change is the commit ${args.commit} on the local branch ${args.branch} of this repository, on the integrated base ${args.base}. The worktree holds the same files as that commit: read a file there as delivered.`,
+    ...diffLines(args.diff, "the item's verdict is `inconclusive`"),
     "",
     "Your result is `items`: one entry for each acceptance criterion, checkbox, expected result and required scope item the issue and its comments state, each with:",
     "- `requirement`: the item as the issue words it, quoted;",
-    "- `verdict`: met when the delivered change does it; not-met when the change does not, or does it only in part; out-of-scope only when the issue itself (a quoted sentence of the issue or a comment) places the item outside this change;",
-    "- `evidence`: for met, the file and line of the change that does it, or the test that shows it; for not-met, what is missing and the file and line where it should be; for out-of-scope, the issue's own sentence that excludes it.",
+    "- `verdict`: met when the delivered change does it; not-met when the change does not, or does it only in part; out-of-scope only when the issue itself (a quoted sentence of the issue or a comment) places the item outside this change; inconclusive only when the evidence the item needs could not be read;",
+    "- `evidence`: for met, the file and line of the change that does it, or the test that shows it; for not-met, what is missing and the file and line where it should be; for out-of-scope, the issue's own sentence that excludes it; for inconclusive, what could not be read.",
     ...(answers.length > 0 || args.body !== undefined
       ? [
           "- `about` (optional, only for a not-met item): `body` when the change is right and only the pull request body's words fall short, so rewording the body alone would meet the item (for example an answer that asks the body to state something); omit it, or `change`, when a file must change.",

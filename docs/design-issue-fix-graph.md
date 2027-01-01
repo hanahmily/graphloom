@@ -119,6 +119,8 @@ Version 0.45.0, 2027-01-01, lets the profile set [the model and effort of each r
 
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
+Version 0.46.0, 2027-01-01, gives [the read-only readers](#what-a-read-only-reader-can-see-0460) the exact change as a file the controller writes, and the code reviewer and the verifier the whole issue and the controller's own check results instead of the implementer's pass report. A judgement whose evidence could not be read is `inconclusive`, never a pass. A 0.45 run moves onto it with `--update-plugin`.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
@@ -785,9 +787,9 @@ A long issue that the read returned whole is not cut anywhere on the way to an
 agent: the snapshot (at most 200,000 characters, else the existing "incompatible
 task" stop) goes into the plan's assignment, which, past the coding agent's bound,
 is [fitted whole](#every-assignment-fits-the-executors-bound-0290) into
-`.graphloom/review/assignment-<digest>.md`. The code reviewer's background, which
-open-code-review bounds to 2,000 characters, says where it cuts the issue and that
-the plan's acceptance items are the planner's reading of the whole issue.
+`.graphloom/review/assignment-<digest>.md`. The code reviewer's and the verifier's
+background carries it whole too, past 12,000 characters as a file of its own
+(`.graphloom/review/issue-snapshot-<digest>.md`, since 0.46.0).
 
 ### A decision record follows a supervisor's repair (0.38.1)
 
@@ -1155,8 +1157,8 @@ each finding it returns:
 Since 0.21.0 the verifier's assignment also carries the plan's acceptance
 items (`A1`, `A2`, …, at most 40, each clipped to 400 characters), the ids a
 finding may cite, and the issue as the run pinned it, with its comments when
-the run has them all (clipped to 12,000 characters): the texts the arbiter
-reads. A finding that cites a criterion is judged against that criterion's
+the run has them all (whole since 0.46.0, in the background): the texts the
+arbiter reads. A finding that cites a criterion is judged against that criterion's
 text, a question about the code, not about the design. Before, the verifier saw
 only the first 2,000 characters of the issue's body in the background, could
 not read what `A6` said, and kept a finding citing it design-level.
@@ -1189,6 +1191,34 @@ Only confirmed findings return to Fix, each with the verifier's witness.
 Dismissed findings never reach the planner or the implementer. The pull request
 body lists each dismissed P0 or P1 with its refutation, so a human can overrule
 a wrong dismissal.
+
+### What a read-only reader can see (0.46.0)
+
+The verifier, the reproduction job and the acceptance reader are `readOnly` agent
+jobs. A read-only Claude Code session gets Read, Grep and Glob, no subagents, and the
+shell only when the job runs in the bwrap sandbox, and the runner says so only for a job that
+declares `confinement: { kind: "bwrap" }`. None of these jobs declares it, so their
+shell was never there: it was no sandbox failure. The acceptance assignment told its
+reader to run `git diff` all the same, and a removed line was visible to nobody.
+
+The permissions stay as they are. Before such a job the graph runs the read-only
+command `change-diff`, which writes the exact change to
+`.graphloom/review/change-<id>.diff`: the base against the worktree (untracked files
+included) for the verifier and the reproduction, the base against the delivered
+commit for the acceptance reader; additions, deletions and renames. The assignment
+names the file, its size and the files Git shows no content for (binary ones), and
+says that the session has no shell. Without a diff the job does not run, and the
+supervisor gets the reason as inconclusive. A reader that cannot read what a
+judgement needs answers `uncertain` (verifier), `cannot-reproduce` (reproduction) or
+`inconclusive` (acceptance); an inconclusive acceptance read is asked once more, then
+goes to the supervisor.
+
+The background of the code reviewer and the verifier is built from the pinned issue
+with its comments, the operator's answers and one line per pinned check, as the
+controller observed it on the current candidate (passed, failed with the output's
+end, or not run). The implementer's `summary` and `selfChecks` are not in it. What the
+record states as its test, decisions and open questions stays, labelled as
+unverified claims, and so does a fixer's note on an earlier finding.
 
 ### Verifying findings in parallel (0.38.0)
 
@@ -2984,12 +3014,13 @@ the profile says so), diagnostic, `readOnly`, with the result contract
 `issue-acceptance-v1`. Its assignment holds the issue as Triage and Fix fetched it
 (the issue and its comments, the same text the planner got, whole: an assignment
 past the executor's bound is fitted by `fit-assignment.ts` to a file, never cut)
-and the commit to read with `git diff <base> <commit>`. It returns one item per
+and the delivered commit's diff as [a file](#what-a-read-only-reader-can-see-0460). It returns one item per
 acceptance criterion, checkbox, expected result and required scope item the issue
-states: `requirement` (quoted), `verdict` (`met`, `not-met`, `out-of-scope`) and
+states: `requirement` (quoted), `verdict` (`met`, `not-met`, `out-of-scope`, and since
+0.46.0 `inconclusive`: the evidence it needs could not be read) and
 `evidence`: file and line for `met` and `not-met`, and for `out-of-scope` the
 issue's own sentence that excludes the item. An item without evidence, no item at
-all, or an unknown verdict makes the result unusable: the graph asks once more,
+all, an unknown verdict, or an `inconclusive` item when none is `not-met` makes the result unusable: the graph asks once more,
 then hands it to the supervisor.
 
 Any `not-met` goes back to Fix as that run's task, with the reader's evidence and
@@ -3773,15 +3804,15 @@ the reentry, the graph:
 1. **Asks for the tests.** It dispatches one read-only `verify` job on the
    implementer's harness, continuing its session (job key `implementer`),
    with the findings and their witnesses. The worktree stays the reviewed
-   change. The implementer may try tests in the run's scratch directory and
-   returns `finding-reproduction-v1`:
+   change, whose diff it gets as a file. It has no shell, so it runs no test
+   itself (0.46.0), and returns `finding-reproduction-v1`:
 
    ```text
    reproductions: [{ finding: "I3",
                      outcome: "reproduced" | "cannot-reproduce",
                      test: { path, name, content },   the tried test for cannot-reproduce; empty strings when none
                      attempt,                          what the test shows, or what it tried
-                     observed }]                       what the test reported when it ran it
+                     observed }]                       the assertion it expects to fail, read from the code
    ```
 
    `path` is a new file at a test path the change does not touch, and `name`

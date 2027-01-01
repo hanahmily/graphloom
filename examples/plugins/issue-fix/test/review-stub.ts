@@ -53,6 +53,7 @@ export const wholeHunk = (text: string): string => {
 /** The answer to one groundwork command, or undefined when it is not one. `read` gives a path's observed bytes. */
 export function groundworkAnswer(c: { id: string; argv: string[] }, read: (p: string) => string | undefined, listing: () => string): StubResult | undefined {
   if (c.id === "change-files") return { report: listing() };
+  if (c.id === "change-diff") return { stdout: "lines=12\nfiles=3\nopaque=0\n" };
   if (c.id.startsWith("change-text-")) {
     // tail -c +<start> <path> | head -c <length>
     const [start, p, length] = [Number(c.argv[4]), c.argv[5]!, Number(c.argv[6])];

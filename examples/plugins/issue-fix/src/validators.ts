@@ -12,6 +12,7 @@ import {
   latestCheckoutRun,
   latestFile,
   latestRevertedCheckoutRun,
+  outputTail,
   patchPaths,
   sameCheckoutJob,
   succeeded,
@@ -27,8 +28,9 @@ import { describeTest, regressionState } from "./test-first.js";
 import { isUnsettled, issueIdOf } from "./issues.js";
 import { describeCoverage, isBlocking, reviewComplete } from "./ocr.js";
 import { recordedLeads } from "./review-aspects.js";
+import { clip } from "./review-common.js";
 import { triageOf, triageOverride } from "./triage.js";
-import { commandsFor, finalCommands, isTestPath, issueRef, parseProfile, requestedIssue, ProfileError, type Profile, type ProfileCommand } from "./profile.js";
+import { commandsFor, commandSummary, finalCommands, isTestPath, issueRef, parseProfile, requestedIssue, ProfileError, type Profile, type ProfileCommand } from "./profile.js";
 import { changelogSettledStep, integratedBase, refreshes } from "./integrate.js";
 import { namesRevertPatchFile, REVERT_PATCH_FILE, revertPatchState } from "./revert-patch.js";
 
@@ -181,6 +183,28 @@ export function verifiedChecks(evidence: EvidenceRecord[], profile: Profile, dig
   // The final tier's commands ran in their own checkout of the same candidate, after review.
   const final = finalCommands(profile).filter((c) => finalRunProblem(resolvedFinalRun(profile, forIdentity(evidence, digest), evidence, c.id, digest).run, c.id) === undefined);
   return [...fix, ...final];
+}
+
+/**
+ * What the controller's own runs of the pinned checks say about the candidate `digest`, one line per check, passed or not:
+ * what a reviewer and a verifier are told instead of anyone's account of them.
+ */
+export function observedChecks(evidence: EvidenceRecord[], profile: Profile, digest: string | undefined, test: DecisionRecord["test"]): string[] {
+  const failure = (run: CommandRun, why: string): string => `FAILED (${why}): ${clip(outputTail(run.command, 1_500, profile.runner.reportOutput), 1_500) || "no output"}`;
+  const green = latestCheckoutRun(evidence, COMMAND.regression, "candidate", digest, test !== undefined ? profile.runner.argv(test) : undefined);
+  const outcome = green !== undefined && test !== undefined ? profile.runner.outcome(reportText(green), test) : undefined;
+  const greenProblem = green === undefined ? undefined : (cleanRun(green) ?? (succeeded(green.command) && (outcome === undefined || outcome === "passed") ? undefined : `${outcome !== undefined ? `${outcome}, ` : ""}${describeCommand(green.command)}`));
+  const lines = [`the regression test${test !== undefined ? ` ${profile.runner.label(test)}` : ""}: ${green === undefined ? "not run" : greenProblem === undefined ? "passed" : failure(green, greenProblem)}`];
+  for (const c of [...commandsFor(profile, "passes"), ...commandsFor(profile, "builds")]) {
+    const run = latestCheckoutRun(evidence, c.id, "candidate", digest);
+    const problem = run === undefined ? undefined : finalRunProblem(run, c.id);
+    lines.push(`${commandSummary(c)}: ${run === undefined ? "not run" : problem === undefined ? "passed" : failure(run, problem)}`);
+  }
+  for (const c of finalCommands(profile)) {
+    const { run } = resolvedFinalRun(profile, forIdentity(evidence, digest), evidence, c.id, digest);
+    lines.push(`${commandSummary(c)}: ${run === undefined ? "not run (it runs once code review passed)" : finalRunPasses(c, run) ? "passed" : failure(run, finalRunProblem(run, c.id) ?? "its benchmark report does not pass its gates")}`);
+  }
+  return lines;
 }
 
 export const reportText = (run: CommandRun): string => run.command.report?.text ?? run.command.stdoutTail;
