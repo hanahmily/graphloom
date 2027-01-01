@@ -331,6 +331,11 @@ export interface PriorFinding {
   /** The finding's text as it was posted (a drafted one's: its claim as it was drafted). */
   text: string;
   /**
+   * The last review that left it open was of this very head (design §9.3): no code changed since, so no change can have fixed it, and the
+   * verifier judges it whatever the reviewer says.
+   */
+  sameHead?: true;
+  /**
    * A finding an earlier run drafted and never posted (design §9.3): it was not raised, so when it still holds it is drafted again as
    * one of this head's findings, under its id, and when it does not it is recorded withdrawn. Absent for a posted finding.
    */
@@ -921,7 +926,7 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
       reproFor = raised.filter((f) => f.kind === "behavioral" && hasTest(f.repro));
       passRef = ev.run.record.ref;
       // The earlier findings are judged in the first pass only: a later pass verifies what it raised, and what was settled stays settled.
-      awaiting = [...raised.map((f) => f.id), ...(n === 1 ? priors.filter((f) => said.get(f.id)?.status === "still_present").map((f) => f.id) : [])];
+      awaiting = [...raised.map((f) => f.id), ...(n === 1 ? priors.filter((f, i) => said.get(f.id)?.status === "still_present" || given[i]!.sameHead === true).map((f) => f.id) : [])];
       verdicts = undefined;
       verifyRetries = 0;
       verifyFeedback = [];
@@ -957,7 +962,7 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
   const outcome = (f: Finding, i: number): PriorOutcome => {
     const at = { id: f.id, path: f.path, side: f.side, line: f.startLine, endLine: f.endLine, outdated: given[i]!.outdated };
     const s = said.get(f.id);
-    if (s?.status === "fixed") return { ...at, status: "fixed", how: "reviewer", reason: s.reason };
+    if (s?.status === "fixed" && given[i]!.sameHead !== true) return { ...at, status: "fixed", how: "reviewer", reason: s.reason };
     if (f.state === "dismissed") return { ...at, status: "fixed", how: "verifier", reason: f.verdict?.reason ?? s?.reason ?? "refuted" };
     return { ...at, status: "open", how: "verifier", reason: f.state === "confirmed" ? (f.verdict?.reason ?? s?.reason ?? "still present") : (f.notes[0] ?? s?.reason ?? "the verifier could not settle it, so it stays open") };
   };

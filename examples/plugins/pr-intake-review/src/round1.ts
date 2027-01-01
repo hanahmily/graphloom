@@ -95,6 +95,8 @@ export interface Round1Prior {
   /** `fixed`: the question with its key is no longer an open item on this head; `open`: it still is. */
   status: "fixed" | "open";
   reason: string;
+  /** `fixed` by what the author replied, not by a change (design §7.1). */
+  settledBy?: "reply";
 }
 
 export interface Round1Record {
@@ -177,7 +179,7 @@ interface QaQuestion {
   item: string;
   stable: string;
   text: string;
-  answer?: { finding?: { outcome: string; case: string; command: string; observed: string; statement: string }; answer: string; short?: string; status: string; none_found: boolean; reusable?: boolean; equivalents?: QaEquivalent[]; reuseChecks: Map<number, string>; citations: Array<{ path: string; start: number; end: number; tree: string }>; inventory: Array<{ name: string; version: string }>; proposal?: ProposalLike };
+  answer?: { finding?: { outcome: string; case: string; command: string; observed: string; statement: string }; answer: string; short?: string; status: string; none_found: boolean; reusable?: boolean; equivalents?: QaEquivalent[]; reuseChecks: Map<number, string>; settled?: true; citations: Array<{ path: string; start: number; end: number; tree: string }>; inventory: Array<{ name: string; version: string }>; proposal?: ProposalLike };
 }
 
 /** An equivalent an existing-feature answer names, as `qa.json` records it (design §5.4); absent in an answer recorded before 0.1.9. */
@@ -217,7 +219,7 @@ function qaOf(json: string): { questions: QaQuestion[] } | undefined {
       stable: str(q.stable),
       text: str(q.text),
       ...(a !== undefined && typeof a.status === "string"
-        ? { answer: { ...(isObj(a.finding) ? { finding: { outcome: str(a.finding.outcome), case: str(a.finding.case), command: str(a.finding.command), observed: str(a.finding.observed), statement: str(a.finding.statement) } } : {}), answer: str(a.answer), ...(typeof a.short === "string" ? { short: a.short } : {}), status: a.status, none_found: a.none_found === true, ...(typeof a.reusable === "boolean" ? { reusable: a.reusable } : {}), ...(equivalentsOf(a.equivalents) !== undefined ? { equivalents: equivalentsOf(a.equivalents)! } : {}), reuseChecks: reuseChecksOf(a.check), citations: (Array.isArray(a.citations) ? a.citations.filter(isObj) : []).map((c) => ({ path: str(c.path), start: Number(c.start) || 0, end: Number(c.end) || 0, tree: str(c.tree) })), inventory: (Array.isArray(a.inventory) ? a.inventory.filter(isObj) : []).map((d) => ({ name: str(d.name), version: str(d.version) })), ...(isObj(a.proposal) ? { proposal: a.proposal as ProposalLike } : {}) } }
+        ? { answer: { ...(isObj(a.finding) ? { finding: { outcome: str(a.finding.outcome), case: str(a.finding.case), command: str(a.finding.command), observed: str(a.finding.observed), statement: str(a.finding.statement) } } : {}), answer: str(a.answer), ...(typeof a.short === "string" ? { short: a.short } : {}), status: a.status, none_found: a.none_found === true, ...(typeof a.reusable === "boolean" ? { reusable: a.reusable } : {}), ...(equivalentsOf(a.equivalents) !== undefined ? { equivalents: equivalentsOf(a.equivalents)! } : {}), reuseChecks: reuseChecksOf(a.check), ...(isObj(a.check) && a.check.reply === "settles" ? { settled: true as const } : {}), citations: (Array.isArray(a.citations) ? a.citations.filter(isObj) : []).map((c) => ({ path: str(c.path), start: Number(c.start) || 0, end: Number(c.end) || 0, tree: str(c.tree) })), inventory: (Array.isArray(a.inventory) ? a.inventory.filter(isObj) : []).map((d) => ({ name: str(d.name), version: str(d.version) })), ...(isObj(a.proposal) ? { proposal: a.proposal as ProposalLike } : {}) } }
         : {}),
     };
   });
@@ -236,6 +238,8 @@ function findingText(type: string, f: { outcome: string; command: string; observ
 
 const NOTED_REASON = "the equivalent it names is the code this pull request changes";
 export const NOTED_NOT_RUN = "the reproduction was not run here, which is the environment's to settle, not the author's; the report has what was tried";
+/** A question an earlier review left open and the author's reply settled, as the answer checker judged it (design §7.1). */
+export const NOTED_REPLY = "the author's reply to the earlier review settles it, as the answer checker found";
 const NOTED_NONE = "the answer found no existing feature, mechanism or library the change could use";
 const NOTED_SEPARATE = "the answer shows a reason the pull request keeps its own";
 const NOTED_REUSED = "the pull request already reuses it";
@@ -467,6 +471,10 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
       else noted.push({ id: q.id, key: q.stable, note: NOTED_REASON });
     }
     if (kinds.length === 0) continue;
+    if (a.settled === true) {
+      if (!noted.some((n) => n.id === q.id)) noted.push({ id: q.id, key: q.stable, note: NOTED_REPLY });
+      continue;
+    }
     const evidence = evidenceAnchor(a.citations, i.files);
     const cite = i.itemCites[q.item];
     if (outside.length > 0) outsideOf.set(q.id, outside);
@@ -492,6 +500,7 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
     if (host !== undefined) return { id: p.id, key: p.key, status: "open", reason: `it is still an open item on this head, listed with ${host.id}` };
     if (p.id !== NECESSITY_ID && askedOnlyN1) return { id: p.id, key: p.key, status: "open", reason: "not re-checked: N1 was judged unnecessary, so the other questions were skipped" };
     const q = qa.questions.find((x) => x.stable === p.key);
+    if (q !== undefined && noted.some((n) => n.id === q.id && n.note === NOTED_REPLY)) return { id: p.id, key: p.key, status: "fixed", reason: NOTED_REPLY, settledBy: "reply" };
     return { id: p.id, key: p.key, status: "fixed", reason: p.id === NECESSITY_ID ? `N1 now concludes ${conclusion}` : q !== undefined ? `its question is now ${q.answer?.status ?? "answered"}, with no open kind` : "no question has its key on this head: its subject is no longer in the change" };
   });
   return { schema: ROUND1_SCHEMA, head: i.head, necessity: conclusion, issues, ...(open.length > 0 ? { prior } : {}), ...(noted.length > 0 ? { noted } : {}) };

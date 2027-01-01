@@ -90,7 +90,7 @@ export interface QaSpec {
   /** Changes an answer the answerer gives; the argument is the plugin's default for that question. */
   answer?: (q: Question, sym: SymbolDef | undefined, record: MetricsRecord | undefined, dflt: Answer) => Answer;
   /** The checker's verdict for a question, by round; a round it does not list judges everything supported. */
-  checks?: Array<(q: Question, a: Answer) => { verdict: "supported" | "partial" | "unsupported"; note: string; searches?: CheckVerdict["searches"]; reuse?: CheckVerdict["reuse"] } | undefined>;
+  checks?: Array<(q: Question, a: Answer) => { verdict: "supported" | "partial" | "unsupported"; note: string; searches?: CheckVerdict["searches"]; reuse?: CheckVerdict["reuse"]; reply?: CheckVerdict["reply"] } | undefined>;
   /** The corrected answers after the checker's first round. */
   revise?: (q: Question, sym: SymbolDef | undefined, prev: Answer) => Answer;
   /** Round 1 on a later head (design §9.3): only the questions this returns true for are asked; the others are carried, so the replies and canned checks leave them out. */
@@ -234,7 +234,7 @@ export function qaScenario(i: QaInput): QaScenario {
     const given = nChecks[round];
     const principles = n.principles.map((p) => ({ id: p.id, verdict: nspec.principles?.checks?.[p.id] ?? "supported", note: nspec.principles?.checks?.[p.id] === undefined ? "" : `the checker's note on ${p.id}` }));
     const findings = (n.findings ?? []).map((f) => ({ kind: f.kind, verdict: nspec.findings?.[f.kind] ?? "supported", note: nspec.findings?.[f.kind] === undefined ? "" : `the checker's note on ${f.kind}` }));
-    return [{ question: necessityQuestion().id, verdict: given?.verdict ?? "supported", note: given?.note ?? "", principles, findings, reuse: [], searches: [{ pattern: "design|flush|write path|acknowledg", tree: "base", paths: [], ignoreCase: false, hits: 4 }, { pattern: n.problem.trace[0]?.path ?? "path", tree: "base", paths: [], ignoreCase: false, hits: 1 }] }];
+    return [{ question: necessityQuestion().id, verdict: given?.verdict ?? "supported", note: given?.note ?? "", principles, findings, reuse: [], reply: "none", searches: [{ pattern: "design|flush|write path|acknowledg", tree: "base", paths: [], ignoreCase: false, hits: 4 }, { pattern: n.problem.trace[0]?.path ?? "path", tree: "base", paths: [], ignoreCase: false, hits: 1 }] }];
   };
   const n1Rounds = [n1Verdicts(0, n1First), ...(n1Revised !== undefined ? [n1Verdicts(1, n1Revised)] : [])];
   const lastN1 = nChecks[n1Rounds.length - 1];
@@ -246,7 +246,7 @@ export function qaScenario(i: QaInput): QaScenario {
       const given = spec.checks?.[round]?.(q, a);
       const searches = given?.searches ?? (needsOwnSearch(q, a) ? [{ pattern: `\\b${symOf(q)?.name ?? "x"}\\b|test`, tree: "base", paths: [], ignoreCase: false as const, hits: 0 }] : []);
       const reuse = given?.reuse ?? reuseClaims(a).map((equivalent) => ({ equivalent, verdict: "supported" as const, note: "" }));
-      return { question: q.id, verdict: given?.verdict ?? "supported", note: given?.note ?? "", searches, principles: [], findings: [], reuse };
+      return { question: q.id, verdict: given?.verdict ?? "supported", note: given?.note ?? "", searches, principles: [], findings: [], reuse, reply: given?.reply ?? "none" };
     });
   const rounds = revised.length > 0 || (spec.checks?.length ?? 0) > 1 ? [verdicts(0, first), verdicts(1, final)] : [verdicts(0, final)];
   // Large mode (design §7.6): the answerer takes the questions in batches, each checked in a fresh session; a scenario revises none.

@@ -29,6 +29,7 @@ import {
   MAX_SCAN_BYTES,
 } from "./job-log.js";
 import { GITHUB_CREDENTIAL } from "./package.js";
+import { MAX_ACTIVITY_PULLS, OPENING_CHARS, readPullActivity } from "./activity.js";
 import { MAX_QUEUE_PULLS, QUEUE_ENTRY_FIELDS, queueEntryItem, readQueuePulls, type RawQueueEntry } from "./queue.js";
 
 export const GITHUB_EXECUTOR_VERSION = "1";
@@ -2718,13 +2719,15 @@ interface PullStatesInput extends RepoInput {
   base?: string;
   /** Also name the workflow of each check suite that waits for approval, and read those workflow files from the base branches. */
   waitingWorkflows?: boolean;
+  /** Also say when each pull request's author last commented, and of each reviewer's latest review when it was submitted and how it opens. */
+  authorActivity?: boolean;
   perPage?: number;
   maxPages?: number;
   cursor?: string;
 }
 
 interface RawLatestReviews {
-  nodes?: ({ state?: string | null; authorAssociation?: string | null; author?: { login?: string } | null; commit?: { oid?: string } | null } | null)[];
+  nodes?: ({ submittedAt?: string | null; body?: string | null; state?: string | null; authorAssociation?: string | null; author?: { login?: string } | null; commit?: { oid?: string } | null } | null)[];
 }
 
 interface RawPullState {
@@ -2751,6 +2754,8 @@ interface RawPullState {
   mergeQueueEntry?: RawQueueEntry | null;
   latestReviews?: RawLatestReviews | null;
   latestOpinionatedReviews?: RawLatestReviews | null;
+  comments?: { nodes?: ({ createdAt?: string; author?: { login?: string } | null } | null)[] } | null;
+  ownReviews?: { nodes?: ({ submittedAt?: string | null; author?: { login?: string } | null } | null)[] } | null;
 }
 
 interface RawPullStatesPage {
@@ -2759,7 +2764,12 @@ interface RawPullStatesPage {
   } | null;
 }
 
-const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, $after: String, $base: String) {
+/** What `authorActivity` adds: who wrote the newest comments and reviews (a reply in a review thread is a review too), and when. */
+const AUTHOR_COMMENTED_FIELDS = `
+        comments(last: 50) { nodes { createdAt author { login } } }
+        ownReviews: reviews(last: 50) { nodes { submittedAt author { login } } }`;
+
+const pullStatesQuery = (activity: boolean): string => `query($owner: String!, $name: String!, $first: Int!, $after: String, $base: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: $first, after: $after, baseRefName: $base, orderBy: { field: CREATED_AT, direction: ASC }) {
       nodes {
@@ -2771,19 +2781,27 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
         mergeable mergeStateStatus maintainerCanModify
         files(first: 100) { totalCount nodes { path changeType } }
         commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { id status conclusion updatedAt app { slug } checkRuns { totalCount } } } statusCheckRollup { state } } } }
-        latestReviews(first: 20) { nodes { state authorAssociation author { login } commit { oid } } }
+        latestReviews(first: 20) { nodes { ${activity ? "submittedAt body " : ""}state authorAssociation author { login } commit { oid } } }
         latestOpinionatedReviews(first: 20) { nodes { state authorAssociation author { login } commit { oid } } }
-        isMergeQueueEnabled mergeQueueEntry { ${QUEUE_ENTRY_FIELDS} }
+        isMergeQueueEnabled mergeQueueEntry { ${QUEUE_ENTRY_FIELDS} }${activity ? AUTHOR_COMMENTED_FIELDS : ""}
       }
       pageInfo { hasNextPage endCursor }
     }
   }
 }`;
 
-function latestReviewItems(reviews: RawLatestReviews | null | undefined) {
+function latestReviewItems(reviews: RawLatestReviews | null | undefined, activity = false) {
   return (reviews?.nodes ?? []).flatMap((r) =>
-    r === null || r === undefined || typeof r.author?.login !== "string" ? [] : [{ user: r.author.login, state: typeof r.state === "string" ? r.state.toLowerCase() : null, commit: typeof r.commit?.oid === "string" ? r.commit.oid : null, association: typeof r.authorAssociation === "string" ? r.authorAssociation : null }],
+    r === null || r === undefined || typeof r.author?.login !== "string" ? [] : [{ user: r.author.login, state: typeof r.state === "string" ? r.state.toLowerCase() : null, commit: typeof r.commit?.oid === "string" ? r.commit.oid : null, association: typeof r.authorAssociation === "string" ? r.authorAssociation : null, ...(activity ? { submittedAt: typeof r.submittedAt === "string" ? r.submittedAt : null, opening: (r.body ?? "").slice(0, OPENING_CHARS) } : {}) }],
   );
+}
+
+/** When the pull request's author last wrote a comment: in the conversation, or in a review of their own (GitHub keeps a reply in a thread as one). Null when none is among the newest. */
+function authorCommentedAt(p: RawPullState): string | null {
+  const author = p.author?.login?.toLowerCase();
+  if (author === undefined) return null;
+  const times = [...(p.comments?.nodes ?? []).map((c) => ({ by: c?.author?.login, at: c?.createdAt })), ...(p.ownReviews?.nodes ?? []).map((r) => ({ by: r?.author?.login, at: r?.submittedAt }))];
+  return times.reduce<string | null>((last, { by, at }) => (by?.toLowerCase() === author && typeof at === "string" && !Number.isNaN(Date.parse(at)) && (last === null || Date.parse(at) > Date.parse(last)) ? at : last), null);
 }
 
 /** A waiting check suite's workflow: the event its run is for, and its file's path. */
@@ -2864,7 +2882,7 @@ async function waitingWorkflowsOf(client: GitHubClientOptions, input: RepoInput,
   return { suites, bases };
 }
 
-function pullStateItem(p: RawPullState, workflows?: ReadonlyMap<string, SuiteWorkflow>) {
+function pullStateItem(p: RawPullState, workflows?: ReadonlyMap<string, SuiteWorkflow>, activity = false) {
   const mergeable = p.mergeable === "MERGEABLE" ? "mergeable" : p.mergeable === "CONFLICTING" ? "conflicting" : "unknown";
   return {
     number: p.number ?? 0,
@@ -2892,7 +2910,8 @@ function pullStateItem(p: RawPullState, workflows?: ReadonlyMap<string, SuiteWor
     // Each reviewer's latest review of any kind (GitHub's `latestReviews`: at most one per reviewer, none for one whose review is
     // requested again): who, its state (`approved`, `changes_requested`, `commented`, `dismissed`) and the commit it was given on. A
     // comment takes the place of the reviewer's earlier approval here.
-    reviews: latestReviewItems(p.latestReviews),
+    reviews: latestReviewItems(p.latestReviews, activity),
+    ...(activity ? { authorCommentedAt: authorCommentedAt(p) } : {}),
     // Each reviewer's standing decision (GitHub's `latestOpinionatedReviews`): their latest `approved` or `changes_requested`, whatever
     // they commented since; none for one whose latest decision was dismissed. Null when GitHub did not say.
     opinionatedReviews: p.latestOpinionatedReviews === undefined || p.latestOpinionatedReviews === null ? null : latestReviewItems(p.latestOpinionatedReviews),
@@ -2917,7 +2936,9 @@ function pullStateItem(p: RawPullState, workflows?: ReadonlyMap<string, SuiteWor
  * `mergeStateStatus` lower-cased, `behind` when branch protection requires an up-to-date head it does not have, `dirty`
  * on a conflict). One GraphQL query per page of up to 100; cursors are GraphQL's opaque ones. With `waitingWorkflows` (0.22.0) a few
  * more: each check suite that waits for approval names its workflow (`workflow: { event, path }`, null when GitHub does not say), and
- * `bases` holds each of their base branches as it is now, its head, the object at `.github` and those workflow files.
+ * `bases` holds each of their base branches as it is now, its head, the object at `.github` and those workflow files. With
+ * `authorActivity` (0.23.0) each item says when its author last commented (`authorCommentedAt`), and each of its `reviews` when it was
+ * submitted and how its body opens (`submittedAt`, `opening`).
  */
 export const listPullStates = defineExecutor<PullStatesInput, JobOutput>({
   id: "graphloom.github/list-pull-states",
@@ -2932,6 +2953,7 @@ export const listPullStates = defineExecutor<PullStatesInput, JobOutput>({
       maxPages: PAGE_PROPERTIES.maxPages,
       cursor: { type: "string", pattern: THREAD_CURSOR_PATTERN, description: "The nextCursor of an earlier incomplete page." },
       waitingWorkflows: { type: "boolean", description: "Also name the workflow and event of each check suite that waits for approval (action_required), and return those workflow files as the pull requests' base branches have them now (bases)." },
+      authorActivity: { type: "boolean", description: "Also say when each pull request's author last commented (authorCommentedAt, null when not among the newest 50 comments and 50 reviews), and of each of its reviews when it was submitted and the first 300 characters of its body (submittedAt, opening)." },
     },
     { perPage: 100 },
   ),
@@ -2939,10 +2961,11 @@ export const listPullStates = defineExecutor<PullStatesInput, JobOutput>({
     isRepoInput(v) &&
     (field(v, "base") === undefined || (typeof field(v, "base") === "string" && /^[A-Za-z0-9_.\/-]{1,255}$/.test(field(v, "base") as string) && !(field(v, "base") as string).includes(".."))) &&
     (field(v, "waitingWorkflows") === undefined || typeof field(v, "waitingWorkflows") === "boolean") &&
+    (field(v, "authorActivity") === undefined || typeof field(v, "authorActivity") === "boolean") &&
     isPageInput({ perPage: field(v, "perPage"), maxPages: field(v, "maxPages") }) &&
     (field(v, "cursor") === undefined || (typeof field(v, "cursor") === "string" && new RegExp(THREAD_CURSOR_PATTERN).test(field(v, "cursor") as string))),
   async execute(input, ctx) {
-    const query = { owner: input.owner, repo: input.repo, perPage: input.perPage ?? 100, ...(input.base !== undefined ? { base: input.base } : {}), ...(input.waitingWorkflows === true ? { waitingWorkflows: true } : {}) };
+    const query = { owner: input.owner, repo: input.repo, perPage: input.perPage ?? 100, ...(input.base !== undefined ? { base: input.base } : {}), ...(input.waitingWorkflows === true ? { waitingWorkflows: true } : {}), ...(input.authorActivity === true ? { authorActivity: true } : {}) };
     return runRead(ctx, "list-pull-states", query, async (client) => {
       const maxPages = input.maxPages ?? 1;
       const items: ReturnType<typeof pullStateItem>[] = [];
@@ -2952,7 +2975,7 @@ export const listPullStates = defineExecutor<PullStatesInput, JobOutput>({
       let rateLimit: RateLimitSnapshot = {};
       let more = true;
       while (more && pagesFetched < maxPages) {
-        const res = await githubGraphql<RawPullStatesPage>(client, PULL_STATES_QUERY, {
+        const res = await githubGraphql<RawPullStatesPage>(client, pullStatesQuery(input.authorActivity === true), {
           owner: input.owner,
           name: input.repo,
           first: query.perPage,
@@ -2968,7 +2991,7 @@ export const listPullStates = defineExecutor<PullStatesInput, JobOutput>({
         cursor = pulls.pageInfo.endCursor;
       }
       const waiting = input.waitingWorkflows === true ? await waitingWorkflowsOf(client, input, raws) : undefined;
-      items.push(...raws.map((p) => pullStateItem(p, waiting?.suites)));
+      items.push(...raws.map((p) => pullStateItem(p, waiting?.suites, input.authorActivity === true)));
       const page = { startCursor: input.cursor ?? "start", nextCursor: more ? cursor : null, pagesFetched, perPage: query.perPage, complete: !more };
       return {
         summary: `listed ${items.length} open pull requests with their merge state; ${page.complete ? "complete" : `more after cursor ${page.nextCursor}`}`,
@@ -3434,6 +3457,51 @@ export const listBranchVersions = defineExecutor<BranchVersionsInput, JobOutput>
   },
 });
 
+interface PullActivityInput extends RepoInput {
+  numbers: number[];
+  label?: string;
+  authorComments?: boolean;
+}
+
+/**
+ * What happened on up to {@link MAX_ACTIVITY_PULLS} pull requests, in one GraphQL query (docs/design-executors.md). With `label`: when that
+ * label was last set on each (`labeledAt`), and the reviews posted on its current head, each with the opening of its body. With
+ * `authorComments`: the newest comments the pull request's own author wrote, in the conversation or in a review thread, by id and time,
+ * without their text; an empty one, and one GraphLoom wrote, is left out. At least one of the two is asked for.
+ */
+export const listPullActivity = defineExecutor<PullActivityInput, JobOutput>({
+  id: "graphloom.github/list-pull-activity",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    ["numbers"],
+    {
+      numbers: { type: "array", minItems: 1, maxItems: MAX_ACTIVITY_PULLS, uniqueItems: true, items: NUMBER },
+      label: { type: "string", minLength: 1, maxLength: 100, description: "Also say when this label was last set (labeledAt), and list the reviews posted on the current head (headReviews)." },
+      authorComments: { type: "boolean", description: "Also list the newest comments of the pull request's author, without their text." },
+    },
+    { numbers: [1, 2], label: "bug" },
+  ),
+  inputSchema: (v): v is PullActivityInput => {
+    if (!isRepoInput(v)) return false;
+    const label = field(v, "label");
+    if (label !== undefined && (typeof label !== "string" || label === "" || label.length > 100)) return false;
+    const comments = field(v, "authorComments");
+    if (comments !== undefined && typeof comments !== "boolean") return false;
+    if (label === undefined && comments !== true) return false;
+    const numbers = field(v, "numbers");
+    return Array.isArray(numbers) && numbers.length > 0 && numbers.length <= MAX_ACTIVITY_PULLS && numbers.every(isPositiveInt) && new Set(numbers).size === numbers.length;
+  },
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, numbers: [...input.numbers], ...(input.label !== undefined ? { label: input.label } : {}), ...(input.authorComments === true ? { authorComments: true } : {}) };
+    return runRead(ctx, "list-pull-activity", query, async (client) => {
+      const { items, rateLimit } = await readPullActivity(client, query);
+      return { summary: `read the activity of ${items.length} pull request(s)`, github: { items, page: { pagesFetched: 1, complete: true }, rateLimit } };
+    });
+  },
+});
+
 interface QueueHistoryInput extends RepoInput {
   numbers: number[];
   base?: string;
@@ -3534,6 +3602,7 @@ export const executors = [
   getCommit,
   listBranchVersions,
   listQueueHistory,
+  listPullActivity,
   createIssueComment,
   createPull,
   createPullReview,

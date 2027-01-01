@@ -14,6 +14,7 @@ import { feedbackBlock, pullText, UNTRUSTED_PREAMBLE } from "./kit/prompts.js";
 import type { ContextSource } from "./context.js";
 import { leadLine, MAX_LEADS, type Lead } from "./kit/leads.js";
 import { principlesFrom, type Principle, type PrinciplesContext } from "./kit/principles.js";
+import { repliesBlock, type AuthorReplies } from "./kit/replies.js";
 import type { PullRequest } from "./kit/request.js";
 import { documentName } from "./kit/projectreview.js";
 import type { ContextRef } from "./kit/profile.js";
@@ -120,6 +121,8 @@ export interface ReviewerAssignment {
   known: readonly Finding[];
   /** Findings an earlier head left open (design §9.3), re-anchored to this head: the first pass judges each one in `prior`. */
   prior?: readonly PriorFinding[];
+  /** What the author replied about them since (design §9.3); untrusted data. */
+  replies?: AuthorReplies | undefined;
   feedback: readonly string[];
   /** The project's design principles that apply to this scope (design §8.1), when the profile names a file and one applies. */
   principles?: PrinciplesContext | undefined;
@@ -170,7 +173,11 @@ const lineOf = (f: Finding): string => `${f.id} [${f.aspect}, ${f.kind}, ${f.sev
 
 const oneLine = (s: string): string => s.replace(/\s*\n\s*/g, " ").trim();
 
-const priorLine = (p: PriorFinding): string => `${p.id} [${p.kind}, ${p.severity}] ${p.path}:${p.startLine}-${p.endLine} (${p.side === "RIGHT" ? "head" : "base"})${p.drafted !== undefined ? " (drafted by an earlier review and not posted)" : ""}${p.outdated ? " (its place in the diff was not found again: look for the code in the file)" : ""}: ${clipText(oneLine(p.text), 400)}`;
+const priorLine = (p: PriorFinding): string => `${p.id} [${p.kind}, ${p.severity}] ${p.path}:${p.startLine}-${p.endLine} (${p.side === "RIGHT" ? "head" : "base"})${p.drafted !== undefined ? " (drafted by an earlier review and not posted)" : ""}${p.outdated ? " (its place in the diff was not found again: look for the code in the file)" : ""}${p.sameHead === true ? " (raised on this same head: no code changed since)" : ""}: ${clipText(oneLine(p.text), 400)}`;
+
+/** What a reviewer does with the author's replies, and its verifier. */
+const REPLIES_REVIEW = "For a finding a reply speaks to, go and read the code the reply points to. fixed is still only for a defect the code at this head no longer has. When the code shows the finding was wrong all along, set still_present and say in reason where the code shows it (path:line): the verifier then settles it. A reply that only says it is done, intended or planned changes nothing.";
+const REPLIES_VERIFY = "For a finding a reply speaks to, go and read the code the reply points to, and give the verdict the code supports: refute it only with quotes of lines of the head that disprove it, as for any other finding. That the author disagrees, intends the behavior or plans a change refutes nothing.";
 
 /** The earlier findings a first pass judges, as a block of its assignment (empty when it is given none). */
 function priorBlock(prior: readonly PriorFinding[] | undefined): string[] {
@@ -242,6 +249,7 @@ export function planReviewer(a: ReviewerAssignment): Fitted {
       `\`prior\` is the list of your judgments of the earlier findings listed below${a.prior !== undefined && a.prior.length > 0 ? "" : " (none are listed to you: return an empty list)"}. \`leads\` is the status of each lead listed below${a.leads !== undefined && a.leads.length > 0 ? "" : " (none are given to you: return an empty list)"}.`,
       `\`summary\` reports total_files (${a.files.length}), reviewed_files (the files you reviewed; it must equal total_files) and skipped (every file you did not review, with the reason; it must be empty). Return no comment for a file you found nothing in.`,
       ...priorBlock(a.prior),
+      ...repliesBlock(a.replies, new Set((a.prior ?? []).map((p) => p.id)), REPLIES_REVIEW, scale),
       ...leads.lines,
       ...(gaps.length > 0
         ? [
@@ -277,6 +285,8 @@ export interface VerifierAssignment {
   pass: number;
   findings: readonly Finding[];
   feedback: readonly string[];
+  /** What the author replied about the earlier findings among them (design §9.3); untrusted data. */
+  replies?: AuthorReplies | undefined;
   /** The design principles the findings may name, by id (design §8.1). */
   principles?: ReadonlyMap<string, Principle> | undefined;
   baseDir?: string | undefined;
@@ -346,6 +356,7 @@ export function planVerifier(a: VerifierAssignment): Fitted {
               (left) => `- … and ${left} more finding${left === 1 ? "" : "s"}, in the file only: ${a.findings.slice(a.findings.length - left).map((f) => f.id).join(", ")}. Each still gets a verdict.`,
             ),
           ]),
+      ...repliesBlock(a.replies, new Set(a.findings.filter((f) => f.prior === true).map((f) => f.id)), REPLIES_VERIFY, scale),
       "",
       pullText(reviewersText(a.snapshot)),
       ...(a.feedback.length > 0 ? ["", "Your previous result did not follow the contract; correct every problem:", ...fb.lines] : []),

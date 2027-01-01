@@ -41,6 +41,7 @@ import { analyze, reportFlowOf, type Analysis } from "./kit/analysis.js";
 import { checkoutCommand, GIT_ENV, GUARD_REFUSED, guardCommand, headTreeCommand, ledgerReadCommand, pinnedBase, reviewDirCommand } from "./kit/commands.js";
 import {
   GET_ISSUE,
+  LIST_ISSUE_COMMENTS,
   ANSWERER_JOB,
   ANSWERS_STAGE,
   CODING_AGENT,
@@ -93,6 +94,7 @@ import { COMMENTS_READ, REVIEWS_READ } from "./kit/post.js";
 import { requestedPull, type PullRequest } from "./kit/request.js";
 import { secretFindings } from "./kit/secrets.js";
 import { CATCHUP_JOB, CATCHUP_SCHEMA, CATCHUP_SCHEMA_NAME, planCatchUp, type HeadOutcome } from "./kit/catchup.js";
+import { nextConversationRead } from "./kit/replies.js";
 import { linkedIssueRefs, nextIssueRead, readableIssues } from "./kit/linkedissue.js";
 import { readInput, snapshotState, type PullFile, type ReadSpec } from "./kit/snapshot.js";
 import { appendixWriteCommands, htmlWriteCommands, partCommands, recordCommands, recordedAppendix, recordedHtml, reportWriteCommands } from "./kit/parts.js";
@@ -103,8 +105,7 @@ import { ledgerRead, oldValue, priorState, writtenLedger } from "./kit/ledger.js
 import { principlesReadCommand, type Principle } from "./kit/principles.js";
 import { round1Computed, round1Json, recordedRound1, ROUND1_DIR, ROUND1_RECORD_ID } from "./round1.js";
 import { incrementalReads } from "./incremental.js";
-import { registryFromEvidence } from "./prior.js";
-import { authorReplies } from "./replies.js";
+import { answerableItems, registryFromEvidence } from "./prior.js";
 import { createInput, publishFlow, publishPlan, type ReviewPlan } from "./publish.js";
 import { loopCandidates } from "./loop.js";
 import { prepareTask } from "./prepare.js";
@@ -217,7 +218,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_ROUND1,
-      statement: `The open-item gate, the last step of this stage, is decided by plugin code from necessity.json and qa.json, with no model and no human, and recorded in round1/round1.json (pr-intake-review-round1-v1). Its open items are: N1's conclusion when it is not necessary (a design principle the checker supports as broken included); every question whose answer needs the author or is partially answered; and every existing-feature answer that names an equivalent outside the code the pull request changes (a citation in a base or head file the pull request does not add, modify, rename or delete, or a declared library): a "none found" answer or one that says nothing is reusable is noted, never an item, an equivalent inside changed files is noted, an outside equivalent the pull request already reuses (the answer's equivalent says reusedByPullRequest, its sites are added lines of the diff naming it, and the checker supports the claim) is noted, not an item, and so is an equivalent the answer says the pull request keeps its own for a stated reason (its justification), while the answer stays an item for an outside equivalent the pull request neither uses nor justifies (a duplicate), and answers citing one outside equivalent merge into one item that covers the others. A reproduction that was not run is noted, never an item, and an answered question that asks nothing of the author is not an item. The kinds are necessity, needs-author, partial and existing; a missing test is not a round-1 item. An item is anchored where its answer's evidence lies in the diff: the first line inside a hunk at the head of the first head citation, in the answer's order, that has one; with no such citation, at the first head cite of the change it is about when that lies in a hunk, else it goes in the review body. Earlier open items are judged against this head by their stable key: fixed when no open item has that key, still open when one does. The record recomputes from the recorded Q&A and necessity files and must equal what was written.`,
+      statement: `The open-item gate, the last step of this stage, is decided by plugin code from necessity.json and qa.json, with no model and no human, and recorded in round1/round1.json (pr-intake-review-round1-v1). Its open items are: N1's conclusion when it is not necessary (a design principle the checker supports as broken included); every question whose answer needs the author or is partially answered; and every existing-feature answer that names an equivalent outside the code the pull request changes (a citation in a base or head file the pull request does not add, modify, rename or delete, or a declared library): a "none found" answer or one that says nothing is reusable is noted, never an item, an equivalent inside changed files is noted, an outside equivalent the pull request already reuses (the answer's equivalent says reusedByPullRequest, its sites are added lines of the diff naming it, and the checker supports the claim) is noted, not an item, and so is an equivalent the answer says the pull request keeps its own for a stated reason (its justification), while the answer stays an item for an outside equivalent the pull request neither uses nor justifies (a duplicate), and answers citing one outside equivalent merge into one item that covers the others. A reproduction that was not run is noted, never an item, and an answered question that asks nothing of the author is not an item. A question an earlier review left open, whose author has replied since, is noted and not an item when the answer checker found that the reply settles it; the necessity question is closed by its conclusion alone. The kinds are necessity, needs-author, partial and existing; a missing test is not a round-1 item. An item is anchored where its answer's evidence lies in the diff: the first line inside a hunk at the head of the first head citation, in the answer's order, that has one; with no such citation, at the first head cite of the change it is about when that lies in a hunk, else it goes in the review body. Earlier open items are judged against this head by their stable key: fixed when no open item has that key, still open when one does. The record recomputes from the recorded Q&A and necessity files and must equal what was written.`,
       evidenceSchema: "round1-v1",
     },
     {
@@ -544,6 +545,12 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
     // that cannot be made is not a stop: N1 is then asked again, with the reason recorded.
     const reads = incrementalReads(view.evidence, { ledger: ledgerValue.ledger.sha, registry: registryFromEvidence(view.evidence), enabled: profile.questions.incremental, head: pr.head, files: s.snapshot.files.map((f) => f.path), base: pinnedBase(view.evidence), node: process.execPath });
     if (reads.state === "run") return withPrivate(dispatch(commandJob(FETCH_STAGE, "Read the earlier Q&A and the delta since the last reviewed head (read-only git; no repository code)", { commands: reads.commands, continueOnFailure: true, env: { ...GIT_ENV } }), reads.why));
+    // An item of the review's body has no thread: its author answers in the conversation (design §7.1). Read only when an earlier item may have an answer; a read that fails is not a stop.
+    const conversation = answerableItems(registryFromEvidence(view.evidence)).length > 0 && view.executors?.some((e) => e.id === LIST_ISSUE_COMMENTS.id) !== false ? nextConversationRead(view.evidence, pr) : undefined;
+    if (conversation !== undefined) {
+      const job: JobSpec = { ...githubJob({ label: "pull request's conversation", pin: LIST_ISSUE_COMMENTS }, conversation), onFailure: "return" };
+      return withPrivate(dispatch(job, "read the pull request's conversation: an earlier review left items open, and the author may have answered there"));
+    }
   }
   // The project's design principles file, read from the profile's ref or the pinned base, never the head (design §7.5.1).
   const configured = profile.questions.principles;
@@ -987,7 +994,7 @@ function necessityPhase(ctx: Context, view: RunView): GraphDecision | undefined 
       return supervise({ reason: nf.reason, evidenceRefs: nf.refs }, "hand the unresolved necessity answer to the supervisor");
     case "answerer": {
       const baseDir = baseTreeDir(view, c.ctx.groundwork);
-      const planned = planNecessity({ glossary: c.ctx.glossary, pr, snapshot: c.ctx.analysis.snapshot, view: c.ctx.view, designDocs: c.ctx.designDocs, context: c.ctx.context, kind: nf.kind, feedback: nf.feedback, ...(c.ctx.principles !== undefined ? { principles: c.ctx.principles } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
+      const planned = planNecessity({ glossary: c.ctx.glossary, ...(c.ctx.replies !== undefined ? { replies: c.ctx.replies } : {}), pr, snapshot: c.ctx.analysis.snapshot, view: c.ctx.view, designDocs: c.ctx.designDocs, context: c.ctx.context, kind: nf.kind, feedback: nf.feedback, ...(c.ctx.principles !== undefined ? { principles: c.ctx.principles } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
       const assignment = planned.text;
       const written = writeSpills(view, ANSWERS_STAGE, planned.spills);
       if (written !== undefined) return written;
@@ -1003,7 +1010,7 @@ function necessityPhase(ctx: Context, view: RunView): GraphDecision | undefined 
     case "checker": {
       const answer = nf.answers.get(NECESSITY_ID)!;
       const baseDir = baseTreeDir(view, c.ctx.groundwork);
-      const planned = planNecessityChecker({ pr, snapshot: c.ctx.analysis.snapshot, question: necessityQuestion(), answer, replies: authorReplies(c.ctx.prior.items, c.ctx.analysis.snapshot.threads), designDocs: c.ctx.designDocs, context: c.ctx.context, retry: nf.retry, ...(c.ctx.principles !== undefined ? { principles: c.ctx.principles } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
+      const planned = planNecessityChecker({ pr, snapshot: c.ctx.analysis.snapshot, question: necessityQuestion(), answer, ...(c.ctx.replies !== undefined ? { replies: c.ctx.replies } : {}), designDocs: c.ctx.designDocs, context: c.ctx.context, retry: nf.retry, ...(c.ctx.principles !== undefined ? { principles: c.ctx.principles } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
       const assignment = planned.text;
       const written = writeSpills(view, ANSWERS_STAGE, planned.spills);
       if (written !== undefined) return written;
@@ -1101,7 +1108,7 @@ function answerStep(ctx: Context, view: RunView, c: QaContext, rest: readonly Qu
     case "answerer": {
       const mounted = sourceDirs(c.groundwork.inventory);
       const baseDir = baseTreeDir(view, c.groundwork);
-      const planned = planAnswerer({ glossary: c.glossary, pr, snapshot: c.analysis.snapshot, view: c.view, groundwork: c.groundwork, questions: rest, kind: flow.kind, feedback: flow.feedback, ...(flow.only !== undefined ? { only: flow.only } : {}), mountedDirs: mounted, ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
+      const planned = planAnswerer({ glossary: c.glossary, ...(c.replies !== undefined ? { replies: c.replies } : {}), pr, snapshot: c.analysis.snapshot, view: c.view, groundwork: c.groundwork, questions: rest, kind: flow.kind, feedback: flow.feedback, ...(flow.only !== undefined ? { only: flow.only } : {}), mountedDirs: mounted, ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
       const assignment = planned.text;
       const written = writeSpills(view, ANSWERS_STAGE, planned.spills);
       if (written !== undefined) return written;
@@ -1118,7 +1125,7 @@ function answerStep(ctx: Context, view: RunView, c: QaContext, rest: readonly Qu
     case "checker": {
       const mounted = sourceDirs(c.groundwork.inventory);
       const baseDir = baseTreeDir(view, c.groundwork);
-      const planned = planAnswerChecker({ pr, snapshot: c.analysis.snapshot, groundwork: c.groundwork, replies: authorReplies(c.prior.items, c.analysis.snapshot.threads), questions: rest, answers: flow.answers, retry: flow.retry, mountedDirs: mounted, ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
+      const planned = planAnswerChecker({ pr, snapshot: c.analysis.snapshot, groundwork: c.groundwork, ...(c.replies !== undefined ? { replies: c.replies } : {}), questions: rest, answers: flow.answers, retry: flow.retry, mountedDirs: mounted, ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
       const assignment = planned.text;
       const written = writeSpills(view, ANSWERS_STAGE, planned.spills);
       if (written !== undefined) return written;

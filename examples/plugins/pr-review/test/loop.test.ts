@@ -12,7 +12,7 @@ const { loop: _loop, stageLabels: _labels, ...PLAIN } = BANYANDB;
 const PROFILE = { ...PLAIN, loop: { author: "maint", documents: ["docs/design/**"] } };
 
 const pull = (number: number, fields: Record<string, unknown> = {}): Record<string, unknown> => ({ number, title: `PR ${number}`, author: "dev", draft: false, labels: ["gl:code-review"], headSha: sha(String(number % 10)), files: ["a.go"], fileTotal: 1, fileRenames: 0, ...fields });
-const round1 = (items: unknown[], profile: unknown = PROFILE): LoopCandidatesInput => ({ protocol: 1, profile, now: NOW, round: 1, results: [{ id: "pulls", ok: true, output: { github: { items, page: { complete: true } } } }] });
+const round1 = (items: unknown[], profile: unknown = PROFILE, activity: LoopCandidatesInput["results"] = []): LoopCandidatesInput => ({ protocol: 1, profile, now: NOW, round: 2, results: [{ id: "pulls-again", ok: true, output: { github: { items, page: { complete: true } } } }, ...activity] });
 
 describe("the PR review loop's selection: only the maintainer's gl:code-review label starts a review", () => {
   it("is registered on the plugin the host loads and reads the open pull requests in one read", () => {
@@ -54,5 +54,14 @@ describe("the PR review loop's selection: only the maintainer's gl:code-review l
 
   it("refuses a profile with no loop section, naming what to add", () => {
     expect(loopCandidates(round1([pull(1)], PLAIN))).toMatchObject({ refused: expect.stringContaining("has no loop") });
+  });
+});
+
+describe("the code-review label set again on a reviewed head", () => {
+  it("is a new subject that names the review it follows; the intake review of the same head does not count", () => {
+    const at = (graph: string): LoopCandidatesInput["results"] => [{ id: "activity-1", ok: true, output: { github: { items: [{ number: 1, headSha: sha("1"), author: "dev", labeledAt: "2026-12-20T05:00:00Z", headReviews: [{ id: 9, user: "maint", association: "MEMBER", submittedAt: "2026-12-19T10:00:00Z", opening: `Review passed\n<!-- graphloom-${graph}: ${sha("1")} n -->` }] }], page: { complete: true } } } }];
+    const key = (graph: string): string => (loopCandidates(round1([pull(1)], PROFILE, at(graph))) as { candidates: Array<{ key: string }> }).candidates[0]!.key;
+    expect(key("review")).toBe(`review:apache/skywalking-banyandb#1@${sha("1")}-r9`);
+    expect(key("intake-review")).toBe(`review:apache/skywalking-banyandb#1@${sha("1")}`);
   });
 });

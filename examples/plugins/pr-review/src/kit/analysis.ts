@@ -9,6 +9,7 @@ import { reportFlow, type ReportFlow } from "./flow.js";
 import { largeContext, largeReportFlow } from "./large.js";
 import { withRecordedClaimChecks } from "./claimrecord.js";
 import { addressesAutomation, copyCheck } from "./overlap.js";
+import { authorTexts } from "./replies.js";
 import { detectStateCandidates } from "./statecandidates.js";
 import { PUBLISH_STAGE } from "./constants.js";
 import { producer } from "./evidence.js";
@@ -50,12 +51,14 @@ export function evidencePull(evidence: readonly EvidenceRecord[], profile: Pick<
 
 /**
  * What the report's checks know of the pull request's description (design §6.14): the comparison no text may fail, which leaves out the
- * title's and the linked issues' words, and whether it gives orders to automated reviewers.
+ * title's and the linked issues' words and covers what the author replied to an earlier review, and whether the description gives orders
+ * to automated reviewers.
  */
-export function describedContext(s: Pick<Snapshot, "pull" | "issues">): Pick<ReportContext, "copies" | "addressed"> {
+export function describedContext(s: Pick<Snapshot, "pull" | "issues" | "reviews" | "threads" | "conversation">): Pick<ReportContext, "copies" | "addressed"> {
   const body = s.pull.body;
-  if (body.trim() === "") return {};
-  return { copies: copyCheck(body, [s.pull.title, ...s.issues.flatMap((i) => [i.title, i.body])]), ...(addressesAutomation(body) ? { addressed: true } : {}) };
+  const replies = authorTexts(s);
+  if (body.trim() === "" && replies.length === 0) return {};
+  return { copies: copyCheck(body, [s.pull.title, ...s.issues.flatMap((i) => [i.title, i.body])], replies), ...(addressesAutomation(body) ? { addressed: true } : {}) };
 }
 
 export type AnalysisResult = { state: "ready"; analysis: Analysis } | { state: "pending"; reason: string } | { state: "incompatible"; problem: string; refs: string[] };

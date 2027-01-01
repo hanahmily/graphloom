@@ -39,6 +39,7 @@ import {
 import { attemptEvidence, noteAttempt, readAttempts } from "./kit/attempt.js";
 import { commandJobProblem, fitJob } from "./kit/bounds.js";
 import { analyze, reportFlowOf, type Analysis } from "./kit/analysis.js";
+import { authorReplies, nextConversationRead } from "./kit/replies.js";
 import { linkedIssueRefs, nextIssueRead, readableIssues } from "./kit/linkedissue.js";
 import { STAGE_CODE_REVIEW, STAGE_LABELS, TRANSITION_STAGE_LABEL, transitionJob, transitionState } from "./kit/stagelabels.js";
 import { checkoutCommand, GIT_ENV, GUARD_REFUSED, guardCommand, headTreeCommand, ledgerReadCommand, pinnedBase, reviewDirCommand } from "./kit/commands.js";
@@ -54,6 +55,7 @@ import {
   ENV_WORKTREE,
   FETCH_STAGE,
   GET_ISSUE,
+  LIST_ISSUE_COMMENTS,
   GET_VIEWER,
   LEDGER_MOVED,
   PART_BASE,
@@ -113,7 +115,7 @@ import { aspectFlow, aspectRecordId, aspectRecordJson, ASPECT_RECORD_SCHEMA, rai
 import { chooseScope, FRESH_START_REASON, scopeRecordJson, SCOPE_RECORD_ID, SCOPE_SCHEMA, type ScopeRecord } from "./reviewscope.js";
 import { planReviewer, planVerifier, round1Verdicts } from "./reviewprompts.js";
 import { draftWrites, readingOrder, recordedAspect, recordedRules, recordedScope, ruleCommands } from "./reviewdraft.js";
-import { registryFromEvidence } from "./prior.js";
+import { openFindings, registryFromEvidence } from "./prior.js";
 import { aspectPrior } from "./priorreview.js";
 import { COMMENTS_READ, createInput, publishFlow, publishPlan, REVIEWS_READ } from "./publish.js";
 import { scopeLine, DRAFT_SCHEMA } from "./draft.js";
@@ -470,6 +472,12 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
       return withPrivate(dispatch(commandJob(FETCH_STAGE, "Read the prior ledger's sections", { commands, continueOnFailure: true, env: { ...GIT_ENV } }), "read the prior ledger's review and design sections, so this run continues its finding ids and lists round 1's open items"));
     }
     if (prior.state === "unreadable") return supervise({ reason: `the prior ledger cannot be read (${prior.reason}); the ledger is not overwritten`, evidenceRefs: [prior.run.record.ref] }, "escalate a prior ledger that cannot be read");
+    // A finding of the review's body has no thread: its author answers in the conversation (design §9.3). Read only when a posted finding is open; a read that fails is not a stop.
+    const conversation = openFindings(registryFromEvidence(view.evidence)).length > 0 && view.executors?.some((e) => e.id === LIST_ISSUE_COMMENTS.id) !== false ? nextConversationRead(view.evidence, pr) : undefined;
+    if (conversation !== undefined) {
+      const job: JobSpec = { ...githubJob({ label: "pull request's conversation", pin: LIST_ISSUE_COMMENTS }, conversation), onFailure: "return" };
+      return withPrivate(dispatch(job, "read the pull request's conversation: an earlier review left findings open, and the author may have answered there"));
+    }
   }
   // The design head's report, Q&A and necessity record, and the delta from it to this head (design-pr-review-split §4.2). A read
   // that cannot be made is not a stop: the context is then the next source, with the reason recorded.
@@ -1009,6 +1017,8 @@ function review(ctx: Context, view: RunView): GraphDecision {
   const records: AspectRecord[] = [];
   // What earlier heads left open (design §9.3): each aspect's sweep re-judges its own earlier findings and drops a new comment over one.
   const registry = registryFromEvidence(view.evidence);
+  // What the author replied about them since (kit/replies.ts): leads for the reviewer that re-judges them and for its verifier.
+  const replies = authorReplies(openFindings(registry), analysis.snapshot);
   let from = view.evidence.findIndex((e) => e.ref === scope.refs.at(-1));
   const mounted: string[] = [];
   for (const aspect of ASPECTS) {
@@ -1022,7 +1032,7 @@ function review(ctx: Context, view: RunView): GraphDecision {
       continue;
     }
     const earlier = raisedOf(records);
-    const ap = aspectPrior(registry, aspect, analysis.snapshot.files, files);
+    const ap = aspectPrior(registry, aspect, analysis.snapshot.files, files, pr.head);
     const mine = aspect === "maintainability" ? leads : [];
     const f = aspectFlow(view.evidence.slice(from + 1), { aspect, scope: files, principles: principleIds, earlier, firstId: registry.nextF, prior: ap.given, suppress: ap.suppress, base, head: pr.head, retryable: (r) => isStaleFailure(r.record, view), repro: reproEnv(view.evidence, profile, reproRunsIn(view.evidence.slice(0, from + 1))), leads: mine });
     const reviewDir = reviewDirOf(view);
@@ -1051,6 +1061,7 @@ function review(ctx: Context, view: RunView): GraphDecision {
           groups: rules.groups,
           known: f.known,
           prior: f.prior,
+          ...(replies !== undefined ? { replies } : {}),
           feedback: f.feedback,
           repro: profile.review.repro,
           source: context.source,
@@ -1073,7 +1084,7 @@ function review(ctx: Context, view: RunView): GraphDecision {
       }
       case "verify": {
         const role = verifierRole(aspect);
-        const planned = planVerifier({ pr, snapshot: analysis.snapshot, aspect, pass: f.n, findings: f.findings, feedback: f.feedback, ...(scoped !== undefined ? { principles: new Map(scoped.parsed.principles.map((p) => [p.id, p] as const)) } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDir !== undefined ? { reviewDir } : {}) });
+        const planned = planVerifier({ pr, snapshot: analysis.snapshot, aspect, pass: f.n, findings: f.findings, feedback: f.feedback, ...(replies !== undefined ? { replies } : {}), ...(scoped !== undefined ? { principles: new Map(scoped.parsed.principles.map((p) => [p.id, p] as const)) } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDir !== undefined ? { reviewDir } : {}) });
         const written = writeSpills(view, REVIEW_STAGE, planned.spills);
         if (written !== undefined) return written;
         const job = agentJob(ctx, view, { jobId: role, stageId: REVIEW_STAGE, purpose: "review", instruction: `Verify the ${aspect} pass ${f.n} findings`, schema: VERIFY_SCHEMA_NAME, harness: profile.roles[role], role, assignment: planned.text, readOnlyBinds: mounted, references: idRefs({ [VERIFY_REFERENCES[0]!]: idSet(f.findings.map((x) => x.id)) }) }, analysis.snapshot.files);

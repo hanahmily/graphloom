@@ -7,6 +7,7 @@ import { partitionAreas, type Partition } from "./areas.js";
 import { isObject, producer } from "./evidence.js";
 import { hardCapProblem, reportMode, type ReviewMode } from "./mode.js";
 import { parsePatch, type ParsedPatch } from "./patch.js";
+import { conversationOf, type Conversation } from "./replies.js";
 import type { Limits } from "./profile.js";
 import type { PullRequest } from "./request.js";
 import { textCut, type TextCut } from "./textcut.js";
@@ -60,6 +61,8 @@ export interface Snapshot {
   reviews: unknown[];
   reviewComments: unknown[];
   threads: unknown[];
+  /** The comments of the conversation, as Fetch read them; `none` when no earlier item was open (replies.ts). */
+  conversation: Conversation;
   checks: Array<{ name: string; status: string | null; conclusion: string | null }>;
   /** Standard, or large with the limits it passed (design §6.9). */
   mode: ReviewMode;
@@ -225,6 +228,7 @@ export function snapshotState(allEvidence: readonly EvidenceRecord[], pr: PullRe
       reviews: results.get("reviews")!.items,
       reviewComments: results.get("reviewComments")!.items,
       threads: results.get("threads")!.items,
+      conversation: conversationOf(evidence),
       checks: results.get("checks")!.items.flatMap((c) => (isObject(c) && typeof c.name === "string" ? [{ name: c.name, status: str(c.status), conclusion: str(c.conclusion) }] : [])),
       mode,
       ...(mode.mode === "large" ? { partition: partitionAreas(files, limits, excludeRoots) } : {}),

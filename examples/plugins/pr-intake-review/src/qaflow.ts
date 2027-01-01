@@ -18,7 +18,7 @@ import { COMMAND, QUESTION_BATCH_SIZE, REVIEW_DIR } from "./kit/constants.js";
 import { commandRuns, succeeded, type CommandRun } from "./kit/evidence.js";
 import { necessityDecision, necessityJson, necessityQuestion, parseNecessityRecord, type NecessityRecord, type ValidityDecision } from "./necessity.js";
 import { principlesContext, principlesReading, principlesRecord, type PrinciplesContext } from "./kit/principles.js";
-import { continueIds, questionKeys, registryFromEvidence, type PriorRegistry } from "./prior.js";
+import { answerableItems, continueIds, questionKeys, registryFromEvidence, type PriorRegistry } from "./prior.js";
 import { ledgerJson, ledgerMarkdown } from "./designledger.js";
 import { ledgerRead, ledgerWriteCommands, migrationOf, oldValue, priorState, readBaselines, type Migration, type PriorLedger } from "./kit/ledger.js";
 import { htmlPagesFrom } from "./html.js";
@@ -32,6 +32,7 @@ import { prKindOf, type PrKindReading } from "./kit/prkind.js";
 import { designLink, type DesignLink } from "./designlink.js";
 import { briefingQa, qaJson, renderNecessity, renderQa, type QaInput } from "./qa.js";
 import { finalQuestions, highLevelChanges, itemOfSymbol, pinnedTexts, requiredQuestions, type PinnedText, type PurposeRecord, type Question } from "./questions.js";
+import { authorReplies, repliedItems, type AuthorReplies } from "./kit/replies.js";
 import { reportView, type ReportView } from "./kit/reportview.js";
 import type { PullRequest } from "./kit/request.js";
 
@@ -55,6 +56,8 @@ export interface QaContext {
   prior: PriorRegistry;
   /** Round 1 on a later head (design §9.3): no earlier ledger, a full round 1 with its reason, or the earlier Q&A and the delta to plan the carrying with. */
   incremental: Exclude<IncrementalReads, { state: "run" }>;
+  /** What the author replied since an earlier review left items open (kit/replies.ts); absent when there is nothing. */
+  replies?: AuthorReplies;
   /** The profile names no answer checker: the answers stand unchecked (design §10.1). */
   unchecked?: boolean;
   /** Which question set this pull request gets, from its labels and the profile's `kind` lists (prkind.ts). */
@@ -109,8 +112,9 @@ export function qaContext(evidence: readonly EvidenceRecord[], profile: Profile,
         ? { state: "full", reason: "the ledger moved after Fetch read it, and the earlier Q&A of its new latest commit was not read" }
       : reads;
   const pinned = pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits, a.analysis.snapshot.issues);
+  const replies = authorReplies(answerableItems(registry), a.analysis.snapshot);
   const design = designLink({ paths: profile.design.paths, files: a.analysis.snapshot.files, pinned, repo: { owner: pr.owner, repo: pr.repo } });
-  return { state: "ready", ctx: { kind: prKindOf(a.analysis.snapshot.pull.labels, profile.kind), glossary: profile.glossary, ...(design !== undefined ? { design } : {}), analysis: a.analysis, mode, pr, base, view, groundwork, pinned, packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}) } };
+  return { state: "ready", ctx: { kind: prKindOf(a.analysis.snapshot.pull.labels, profile.kind), glossary: profile.glossary, ...(design !== undefined ? { design } : {}), analysis: a.analysis, mode, pr, base, view, groundwork, pinned, packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}), ...(replies !== undefined ? { replies } : {}) } };
 }
 
 export interface QuestionSet {
@@ -199,7 +203,7 @@ function continued(ctx: QaContext, questions: Question[]): Question[] {
   return questions.map((q) => ({ ...q, id: ids.get(q.id) ?? q.id, stable: keys.get(q.id) ?? "" }));
 }
 
-export const answerContext = (ctx: QaContext, questions: readonly Question[]): AnswerContext => ({ ...(ctx.unchecked ? { unchecked: true } : {}), questions, groundwork: ctx.groundwork, view: ctx.view, packs: ctx.packs, pinned: ctx.pinned, files: ctx.analysis.snapshot.files, glossary: ctx.glossary, ...(ctx.analysis.ctx.copies !== undefined ? { copies: ctx.analysis.ctx.copies } : {}), ...(ctx.askWording === true ? { askWording: true } : {}), ...(ctx.design !== undefined ? { design: ctx.design } : {}) });
+export const answerContext = (ctx: QaContext, questions: readonly Question[]): AnswerContext => ({ ...(ctx.unchecked ? { unchecked: true } : {}), questions, groundwork: ctx.groundwork, view: ctx.view, packs: ctx.packs, pinned: ctx.pinned, files: ctx.analysis.snapshot.files, glossary: ctx.glossary, ...(ctx.analysis.ctx.copies !== undefined ? { copies: ctx.analysis.ctx.copies } : {}), ...(ctx.askWording === true ? { askWording: true } : {}), ...(ctx.design !== undefined ? { design: ctx.design } : {}), ...(ctx.replies !== undefined ? { replied: repliedItems(ctx.replies) } : {}) });
 
 /** N1's own answer context: the principles that apply to the change must each be judged once. */
 export const necessityContext = (ctx: QaContext): AnswerContext => ({ ...answerContext(ctx, [necessityQuestion()]), principles: ctx.principles?.applicable ?? [] });

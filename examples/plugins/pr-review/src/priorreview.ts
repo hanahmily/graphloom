@@ -11,6 +11,8 @@
  * left the change or lies outside the scope, or it records no claim) is neither given nor settled: it was never raised, so nothing is
  * said of it, and it stays drafted in the ledger. One linked into another aspect's entry that was posted is covered by the posted one:
  * it only suppresses its place.
+ *
+ * One the last review of this same head (`head`) left open is marked so: nothing was pushed since, so it is never `fixed`, only kept open or refuted.
  */
 import { isAspect, type Aspect } from "./kit/aspects.js";
 import { LEAD_KINDS, type LeadKind } from "./kit/leads.js";
@@ -29,7 +31,7 @@ export interface AspectPrior {
 
 const at = (i: PriorItem): { path: string; side: "RIGHT" | "LEFT"; line: number; endLine: number } => ({ path: i.path ?? "", side: i.side ?? "RIGHT", line: i.line ?? 1, endLine: i.endLine ?? i.line ?? 1 });
 
-export function aspectPrior(registry: PriorRegistry, aspect: Aspect, files: readonly PullFile[], scope: ReadonlySet<string>): AspectPrior {
+export function aspectPrior(registry: PriorRegistry, aspect: Aspect, files: readonly PullFile[], scope: ReadonlySet<string>, head?: string): AspectPrior {
   const out: AspectPrior = { given: [], settled: [], suppress: [] };
   for (const item of registry.items) {
     if (item.origin !== "round2" || item.path === undefined) continue;
@@ -73,7 +75,7 @@ export function aspectPrior(registry: PriorRegistry, aspect: Aspect, files: read
     const line = where.state === "found" ? where.line : base.line;
     const endLine = where.state === "found" ? where.endLine : base.endLine;
     if (where.state === "found") out.suppress.push({ path: item.path, side: base.side, start: line, end: endLine });
-    out.given.push({ id: item.id, path: item.path, side: base.side, startLine: line, endLine, outdated: where.state === "outdated", severity: (item.severity as PriorFinding["severity"] | undefined) ?? "P2", kind: (item.kind as PriorFinding["kind"] | undefined) ?? "behavioral", text: item.text ?? "", ...(drafted ? { drafted: draftedPrior(item) } : {}) });
+    out.given.push({ id: item.id, path: item.path, side: base.side, startLine: line, endLine, outdated: where.state === "outdated", severity: (item.severity as PriorFinding["severity"] | undefined) ?? "P2", kind: (item.kind as PriorFinding["kind"] | undefined) ?? "behavioral", text: item.text ?? "", ...(!drafted && head !== undefined && item.history.at(-1)?.head === head ? { sameHead: true as const } : {}), ...(drafted ? { drafted: draftedPrior(item) } : {}) });
   }
   return out;
 }

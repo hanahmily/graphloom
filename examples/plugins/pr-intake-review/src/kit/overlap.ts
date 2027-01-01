@@ -45,8 +45,10 @@ const grams = (words: readonly string[], n: number): Array<{ at: number; key: st
 };
 
 export interface CopyCheck {
-  /** The run of words `text` shares with the description, or undefined. */
+  /** The run of words `text` shares with the description (or a reply of the author), or undefined. */
   run(text: string): string | undefined;
+  /** Whose words `text` repeats, for the feedback: the description's, unless only a reply holds the run. */
+  source(text: string): string;
   /** `text` without the sentences that hold a shared run, each dropped whole; line breaks and fenced code stay. */
   drop(text: string): string;
   /** The same check with more text that may be shared (what an answer cites, for one). */
@@ -79,20 +81,31 @@ function joinUnits(units: readonly Unit[]): string {
   return [...lines.values()].map((l) => l.join(" ")).join("\n");
 }
 
-/** The check against `description`; `allowed` is text that may be shared: the title and the linked issue. */
-export function copyCheck(description: string, allowed: readonly string[]): CopyCheck {
-  const body = copyWords(description);
+/** The runs of words that are `text`'s own: shared with none of `allowed`. */
+function ownRuns(text: string, allowed: readonly string[]): Set<string> {
+  const body = copyWords(text);
   const theirs = new Set(allowed.flatMap((t) => grams(copyWords(t), SHARED_RUN_WORDS).map((g) => g.key)));
   const shared = new Set<number>();
   for (const g of grams(body, SHARED_RUN_WORDS)) if (theirs.has(g.key)) for (let i = 0; i < SHARED_RUN_WORDS; i += 1) shared.add(g.at + i);
-  const own = new Set(
+  return new Set(
     grams(body, COPY_RUN_WORDS)
       .filter((g) => Array.from({ length: COPY_RUN_WORDS }, (_, i) => g.at + i).filter((i) => !shared.has(i)).length >= OWN_WORDS)
       .map((g) => g.key),
   );
-  const run = (text: string): string | undefined => (own.size === 0 ? undefined : grams(copyWords(text), COPY_RUN_WORDS).find((g) => own.has(g.key))?.key);
+}
+
+/**
+ * The check against `description`; `allowed` is text that may be shared: the title and the linked issue. `replies` are what the author
+ * wrote to an earlier review (replies.ts), which no text repeats either.
+ */
+export function copyCheck(description: string, allowed: readonly string[], replies: readonly string[] = []): CopyCheck {
+  const own = ownRuns(description, allowed);
+  const said = new Set(replies.flatMap((r) => [...ownRuns(r, allowed)]));
+  const runIn = (text: string, sets: ReadonlyArray<ReadonlySet<string>>): string | undefined => (sets.every((s) => s.size === 0) ? undefined : grams(copyWords(text), COPY_RUN_WORDS).find((g) => sets.some((s) => s.has(g.key)))?.key);
+  const run = (text: string): string | undefined => runIn(text, [own, said]);
   return {
     run,
+    source: (text) => (runIn(text, [own]) === undefined && runIn(text, [said]) !== undefined ? "what the pull request's author replied to an earlier review" : "the pull request's description"),
     drop(text) {
       if (run(text) === undefined) return text;
       let units = unitsOf(text).filter((u) => u.code || run(u.text) === undefined);
@@ -104,7 +117,7 @@ export function copyCheck(description: string, allowed: readonly string[]): Copy
         units = units.filter((_, i) => i !== last);
       }
     },
-    allowing: (more) => copyCheck(description, [...allowed, ...more]),
+    allowing: (more) => copyCheck(description, [...allowed, ...more], replies),
   };
 }
 
@@ -113,7 +126,7 @@ export function copyProblem(what: string, text: string, check: CopyCheck): strin
   const sentences = splitSentences(text);
   const n = sentences.findIndex((s) => check.run(s) !== undefined);
   const where = n < 0 ? " across two of its sentences" : sentences.length > 1 ? ` in its sentence ${n + 1} of ${sentences.length}` : "";
-  return `${what} repeats the pull request's description${where}: say it in your own words from what the code does, or leave it out`;
+  return `${what} repeats ${check.source(text)}${where}: say it in your own words from what the code does, or leave it out`;
 }
 
 /** The lines of commit messages a report's writer may be shown: a line copied from the description would bring its text back. */

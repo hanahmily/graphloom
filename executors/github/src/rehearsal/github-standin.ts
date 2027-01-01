@@ -65,6 +65,7 @@ const READ_EXECUTOR_IDS = [
   "graphloom.github/get-commit",
   "graphloom.github/list-branch-versions",
   "graphloom.github/list-queue-history",
+  "graphloom.github/list-pull-activity",
 ] as const;
 
 function readExecutor(id: string): ExecutorDefinition<unknown, unknown> {

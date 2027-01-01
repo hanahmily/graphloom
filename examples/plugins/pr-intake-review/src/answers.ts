@@ -167,6 +167,9 @@ export const ANSWERS_SCHEMA = {
   },
 } as const;
 
+/** The checker's judgment of what the author replied to an earlier review about a question left open (design §7.1). */
+export const REPLY_VERDICTS = ["none", "settles", "does-not-settle"] as const;
+
 export const ANSWER_CHECK_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -177,7 +180,7 @@ export const ANSWER_CHECK_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["question", "verdict", "note", "searches", "principles", "findings", "reuse"],
+        required: ["question", "verdict", "note", "searches", "principles", "findings", "reuse", "reply"],
         properties: {
           question: { type: "string" },
           verdict: { type: "string", enum: VERDICTS },
@@ -199,6 +202,8 @@ export const ANSWER_CHECK_SCHEMA = {
             type: "array",
             items: { type: "object", additionalProperties: false, required: ["equivalent", "verdict", "note"], properties: { equivalent: { type: "integer" }, verdict: { type: "string", enum: VERDICTS }, note: { type: "string" } } },
           },
+          // Whether the author's reply to an earlier review settles this question (design §7.1); `none` when no reply was given for it.
+          reply: { type: "string", enum: REPLY_VERDICTS },
         },
       },
     },
@@ -294,6 +299,8 @@ export interface CheckVerdict {
   findings?: FindingCheck[];
   /** Absent in a result recorded before 0.1.9. */
   reuse?: ReuseCheck[];
+  /** Absent in a result recorded before 0.21.0. */
+  reply?: (typeof REPLY_VERDICTS)[number];
 }
 
 export interface AnswerContext {
@@ -312,6 +319,8 @@ export interface AnswerContext {
   files?: ReadonlyArray<Pick<PullFile, "path"> & Partial<Pick<PullFile, "patch" | "parsed" | "status" | "additions">>>;
   /** No answer checker runs (the profile names none): every answer stands as the answerer gave it, marked `unchecked`. */
   unchecked?: boolean;
+  /** The questions an earlier review left open and the author replied to since (kit/replies.ts): the ones a reply may settle (design §7.1). */
+  replied?: ReadonlySet<string>;
   /** The design documents the pull request is linked to (designlink.ts): what D1 compares against and must cite. */
   design?: DesignLink;
   /** The check against the pull request's description, which no answer repeats (answerwords.ts). */
@@ -875,6 +884,8 @@ export interface AnswerReading {
   findings: Map<string, FindingCheck[]>;
   /** The checker's judgment of each reuse claim, on an existing-feature answer that makes one. */
   reuse: Map<string, ReuseCheck[]>;
+  /** Whether the author's reply settles the question, for each question the checker said so or not of (design §7.1). */
+  reply: Map<string, "settles" | "does-not-settle">;
   /** What was normalized in reading the verdicts' ids, by question id. */
   notes: Map<string, string[]>;
   /** Verdict ids that matched no question (unknown or ambiguous), which stay unjudged. */
@@ -886,17 +897,17 @@ export interface AnswerReading {
 /** The 1-based numbers of the equivalents an answer says the pull request already uses: the claims the checker judges. */
 export const reuseClaims = (a: Pick<Answer, "equivalents">): number[] => (a.equivalents ?? []).flatMap((e, i) => (e.reusedByPullRequest ? [i + 1] : []));
 
-/** A checker result whose verdicts lack `findings` (recorded before 0.19.0), with an empty one added to each. */
-function withFindings(output: unknown): unknown {
+/** A checker result whose verdicts lack `findings` (recorded before 0.19.0) or `reply` (before 0.21.0), with an empty one added to each. */
+function withLaterFields(output: unknown): unknown {
   const o = output as { verdicts?: unknown } | null;
   if (o === null || typeof o !== "object" || !Array.isArray(o.verdicts)) return output;
-  return { ...o, verdicts: o.verdicts.map((v) => (v !== null && typeof v === "object" && !Array.isArray(v) && !("findings" in v) ? { ...v, findings: [] } : v)) };
+  return { ...o, verdicts: o.verdicts.map((v) => (v !== null && typeof v === "object" && !Array.isArray(v) ? { findings: [], reply: "none", ...v } : v)) };
 }
 
 /** Reads a checker result against the answers it was asked about. */
 export function readAnswerCheck(raw: unknown, questions: readonly Question[], answers: ReadonlyMap<string, Answer>): AnswerReading | { problems: string[] } {
-  // A result recorded before 0.19.0 has no `findings` on its verdicts: it is read as one that judged none.
-  const output = withFindings(raw);
+  // An earlier version's result has no `findings` or `reply` on its verdicts: it is read as one that judged none.
+  const output = withLaterFields(raw);
   const shape = validateResultShape(output, ANSWER_CHECK_SCHEMA as unknown as Record<string, unknown>);
   if (shape.length > 0) return { problems: shape.slice(0, 10) };
   const list = (output as { verdicts: CheckVerdict[] }).verdicts;
@@ -904,6 +915,7 @@ export function readAnswerCheck(raw: unknown, questions: readonly Question[], an
   const listed = new Set(questions.map((q) => q.id));
   const notes = new Map<string, string[]>();
   const ignored: string[] = [];
+  const reply = new Map<string, "settles" | "does-not-settle">();
   for (const v of list) {
     // The contract's enum should have made the id exact; one that is not is read only when it begins with one listed id.
     const r = resolveId(v.question, listed);
@@ -912,11 +924,13 @@ export function readAnswerCheck(raw: unknown, questions: readonly Question[], an
       continue;
     }
     if (r.note !== undefined) notes.set(r.id, [...(notes.get(r.id) ?? []), `the checker's ${r.note}`]);
+    // A reply settles a question only when no verdict on that question says otherwise.
+    if (v.reply === "does-not-settle" || (v.reply === "settles" && !reply.has(r.id))) reply.set(r.id, v.reply);
     const earlier = byQuestion.get(r.id);
     // Two verdicts for one question: the weaker stands.
     if (earlier === undefined || VERDICTS.indexOf(v.verdict) > VERDICTS.indexOf(earlier.verdict)) byQuestion.set(r.id, v);
   }
-  const reading: AnswerReading = { unchecked: [], supported: new Set(), partial: new Map(), unsupported: new Map(), searches: new Map(), principles: new Map(), findings: new Map(), reuse: new Map(), notes, ignored };
+  const reading: AnswerReading = { unchecked: [], supported: new Set(), partial: new Map(), unsupported: new Map(), searches: new Map(), principles: new Map(), findings: new Map(), reuse: new Map(), reply, notes, ignored };
   for (const q of questions) {
     const a = answers.get(q.id);
     const v = byQuestion.get(q.id);
@@ -971,6 +985,8 @@ export interface FinalAnswer extends Answer {
     findings?: FindingCheck[];
     /** An existing-feature answer: the checker's judgment of each equivalent it says the pull request already uses (the gate reads it, design §8). */
     reuse?: ReuseCheck[];
+    /** A question an earlier review left open and the author replied to: whether the reply settles it, which closes its item (design §7.1). Never N1's. */
+    reply?: "settles" | "does-not-settle";
   };
   /** What was normalized in reading this answer's id and its verdict's, recorded and never silent. */
   notes: string[];
@@ -1090,7 +1106,7 @@ export function answersFlow(evidence: readonly EvidenceRecord[], ctx: AnswerCont
   if (outcome.state === "missing") return { state: "verify", commands: outcome.commands, answers: current };
   if (outcome.state === "failed") return { state: "supervise", reason: outcome.reason, refs: outcome.refs };
   // Without an answer checker the answers stand as the answerer gave them (their citations were still resolved against the trees above), marked unchecked.
-  if (reading === undefined && ctx.unchecked === true) reading = { unchecked: [], supported: new Set(), partial: new Map(), unsupported: new Map(), searches: new Map(), principles: new Map(), findings: new Map(), reuse: new Map(), notes: new Map(), ignored: [], skipped: true };
+  if (reading === undefined && ctx.unchecked === true) reading = { unchecked: [], supported: new Set(), partial: new Map(), unsupported: new Map(), searches: new Map(), principles: new Map(), findings: new Map(), reuse: new Map(), reply: new Map(), notes: new Map(), ignored: [], skipped: true };
   if (reading === undefined) {
     if (checkTries > MAX_ANSWER_CHECK_RETRIES) return { state: "supervise", reason: `the answer checker did not judge every answer after ${checkTries} tries${ignored.length > 0 ? `; verdict ids that matched no question: ${ignored.slice(0, 4).join(", ")}` : ""}`, refs: tail };
     return { state: "checker", answers: current, retry: checkTries > 0 };
@@ -1106,7 +1122,7 @@ export function answersFlow(evidence: readonly EvidenceRecord[], ctx: AnswerCont
   if (measured.state === "missing") return { state: "verify", commands: measured.commands, answers: current };
   if (measured.state === "failed") return { state: "supervise", reason: measured.reason, refs: measured.refs };
   const measure = searchMeasurer(evidence, [...verificationPlan([...current.values()], ctx, base, idPrefix), ...checkerPlan], dirs);
-  return { state: "done", final: assemble(ctx.questions, current, original ?? current, reading, revised, measure, withInventoryNotes(idNotes, ctx, current), wordsOf(ctx)), refs: tail };
+  return { state: "done", final: assemble(ctx.questions, current, original ?? current, reading, revised, measure, withInventoryNotes(idNotes, ctx, current), wordsOf(ctx), ctx.replied), refs: tail };
 }
 
 /**
@@ -1135,8 +1151,11 @@ function withInventoryNotes(idNotes: ReadonlyMap<string, string[]>, ctx: AnswerC
   return out;
 }
 
+/** What the report says of a question the author's reply settled: the fact, never the reply's words. */
+export const REPLY_SETTLES = "an earlier review left this question open; the author has replied since, and the answer checker found that the reply settles it";
+
 /** The answers as the Q&A holds them: what the checker did not support, after the one correction, is `needs author` with both statements. */
-export function assemble(questions: readonly Question[], current: ReadonlyMap<string, Answer>, original: ReadonlyMap<string, Answer>, reading: AnswerReading, revised: boolean, measure: SearchMeasurer = () => ({}), idNotes: ReadonlyMap<string, string[]> = new Map(), words: AnswerWords = {}): FinalAnswer[] {
+export function assemble(questions: readonly Question[], current: ReadonlyMap<string, Answer>, original: ReadonlyMap<string, Answer>, reading: AnswerReading, revised: boolean, measure: SearchMeasurer = () => ({}), idNotes: ReadonlyMap<string, string[]> = new Map(), words: AnswerWords = {}, replied: ReadonlySet<string> = new Set()): FinalAnswer[] {
   const out: FinalAnswer[] = [];
   const measured = (list: readonly Search[]): MeasuredSearch[] => list.map((s) => ({ ...s, ...measure(s) }));
   for (const q of questions) {
@@ -1145,12 +1164,14 @@ export function assemble(questions: readonly Question[], current: ReadonlyMap<st
     const first = original.get(q.id);
     const history = revised && first !== undefined && first !== a ? [{ answer: first.answer, status: first.status }, { answer: a.answer, status: a.status }] : [];
     const searches = measured(reading.searches.get(q.id) ?? []);
-    const notes = [...(idNotes.get(q.id) ?? []), ...(reading.notes.get(q.id) ?? [])];
+    // The author's reply is judged for a question an earlier review left open; the necessity question closes by its conclusion alone (design §7.1).
+    const reply = replied.has(q.id) && q.type !== "necessity" && !reading.unsupported.has(q.id) ? reading.reply.get(q.id) : undefined;
+    const notes = [...(idNotes.get(q.id) ?? []), ...(reading.notes.get(q.id) ?? []), ...(reply === "settles" ? [REPLY_SETTLES] : [])];
     const mine = { ...a, searches: measured(a.searches), notes };
     const principles = reading.principles.get(q.id);
     const findings = reading.findings.get(q.id);
     const reuse = reading.reuse.get(q.id);
-    const checked = (verdict: AnswerVerdict, note: string): FinalAnswer["check"] => ({ verdict, note, searches, ...(principles !== undefined ? { principles } : {}), ...(findings !== undefined ? { findings } : {}), ...(reuse !== undefined ? { reuse } : {}) });
+    const checked = (verdict: AnswerVerdict, note: string): FinalAnswer["check"] => ({ verdict, note, searches, ...(principles !== undefined ? { principles } : {}), ...(findings !== undefined ? { findings } : {}), ...(reuse !== undefined ? { reuse } : {}), ...(reply !== undefined ? { reply } : {}) });
     // A design principle the checker supports as broken makes N1 questionable, so its status says so (design §7.5.1).
     const settle = (f: FinalAnswer): FinalAnswer => (f.necessity !== undefined && effectiveConclusion(f) !== f.necessity.conclusion && f.check.verdict !== "downgraded" ? { ...f, status: statusOf(effectiveConclusion(f)) } : f);
     if (reading.unsupported.has(q.id)) {

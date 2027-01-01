@@ -301,15 +301,19 @@ function metaOf(x: PriorItem): ItemMeta {
   return { key: x.key, ...(x.aspect !== undefined ? { aspect: x.aspect } : {}), ...(x.severity !== undefined ? { severity: x.severity } : {}), ...(x.kind !== undefined ? { kind: x.kind } : {}), ...(x.side !== undefined ? { side: x.side } : {}), ...(x.endLine !== undefined ? { endLine: x.endLine } : {}), ...(x.anchorText !== undefined ? { anchorText: x.anchorText } : {}), ...(x.patchId !== undefined ? { patchId: x.patchId } : {}), ...(x.hunk !== undefined ? { hunk: x.hunk } : {}) };
 }
 
+/** Whether the finding was last seen open on this very head: a second review of it, where nothing was pushed that could have fixed it. */
+const sameHead = (l: PriorLine, head: string): boolean => (l.item.history.at(-1)?.head ?? l.item.head) === head;
+
 /** The review body's account of the earlier heads' findings: fixed in which commit, or still open with a link to the earlier comment. */
 function priorSection(priors: readonly PriorLine[], head: string): string {
   const lines = priors.map((l) => {
     const why = l.reason !== "" ? ` (${clip(oneLine(neutralize(l.reason)), 160)})` : "";
-    if (l.status === "fixed") return `- ${l.id}: fixed in ${head.slice(0, 7)}${why}`;
+    if (l.status === "fixed") return sameHead(l, head) ? `- ${l.id}: no longer open${why}` : `- ${l.id}: fixed in ${head.slice(0, 7)}${why}`;
     return `- ${l.id}: still open${l.repost ? "; its old thread is outdated, so it is commented again" : l.link !== undefined ? ` ([earlier comment](${l.link}))` : ""}${why}`;
   });
-  const fixed = priors.filter((l) => l.status === "fixed").length;
-  return [`Earlier items (${fixed} fixed, ${priors.length - fixed} still open):`, ...lines].join("\n");
+  const open = priors.filter((l) => l.status === "open").length;
+  const same = priors.filter((l) => l.status === "fixed" && sameHead(l, head)).length;
+  return [`Earlier items (${priors.length - open - same} fixed, ${same > 0 ? `${same} closed without a change, ` : ""}${open} still open):`, ...lines].join("\n");
 }
 
 /** The meta of a new finding the draft posts: the aspect that raised it, its place and what the file's patch shows there. */

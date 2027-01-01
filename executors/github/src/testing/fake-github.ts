@@ -30,6 +30,10 @@ export interface FakeIssue {
 export interface FakeComment {
   id: number;
   body: string;
+  /** The token's account when absent. */
+  author?: string;
+  /** "2026-09-03T00:00:00Z" when absent. */
+  createdAt?: string;
 }
 
 /** A timeline event as GitHub's REST API returns it (`event`, `created_at`, `source`, ...). */
@@ -70,15 +74,17 @@ export interface FakePull {
   mergeState?: string;
   /** Creation time; "2026-09-01T00:00:00Z" when absent. */
   createdAt?: string;
+  /** When labels were set, oldest first (GraphQL `LABELED_EVENT`). */
+  labeled?: { label: string; at: string }[];
   maintainerCanModify?: boolean;
   /** The head commit's check suites (`action_required`: workflow runs waiting for a maintainer's approval). */
   checkSuites?: { status: string; conclusion: string | null; updatedAt?: string; /** When the suite was created; the pull request's own creation time when absent. */ createdAt?: string; /** The branch it ran for; GitHub names none for a fork. */ branch?: string; /** Its app; `github-actions` when absent, null for one GitHub does not name. */ app?: string | null; /** How many check runs it has; 1 when absent, null when GitHub does not say. */ checkRuns?: number | null; /** The workflow run it is of (GraphQL `workflowRun`): its file and event; none when absent. */ workflow?: { path: string; event?: string } }[];
   /** The head commit's statuses (`GET .../commits/:sha/status`); the combined state is derived (failure/error > pending > success). */
   commitStatuses?: { context: string; state: "success" | "failure" | "error" | "pending" }[];
   /** Each reviewer's latest review, as list-pull-states returns them (GraphQL `latestReviews`). */
-  latestReviews?: { user: string; state: string; commit?: string; association?: string }[];
+  latestReviews?: { user: string; state: string; commit?: string; association?: string; submittedAt?: string; body?: string }[];
   /** Each reviewer's standing decision (GraphQL `latestOpinionatedReviews`): the approvals and requests for changes of `latestReviews` when absent, null for a GitHub that gives none. */
-  latestOpinionatedReviews?: { user: string; state: string; commit?: string; association?: string }[] | null;
+  latestOpinionatedReviews?: { user: string; state: string; commit?: string; association?: string; submittedAt?: string; body?: string }[] | null;
   /** GitHub's test merge of the open pull request into its base (`merge_commit_sha`): made of the base's head and the head when absent and it merges, null for none. */
   testMerge?: string | null;
   /** The repository dismisses stale approvals: an accepted update dismisses every approval, and the timeline names the new head. */
@@ -187,6 +193,10 @@ export interface FakeReviewComment {
   inReplyTo?: number;
   body: string;
   user?: string;
+  /** "2026-09-05T00:00:00Z" when absent. */
+  createdAt?: string;
+  /** The review it was posted with; 1 when absent. */
+  reviewId?: number;
 }
 
 export interface FakeThread {
@@ -195,7 +205,9 @@ export interface FakeThread {
   isOutdated: boolean;
   path: string;
   line?: number | null;
-  comments: { id: number; author: string; body: string }[];
+  comments: { id: number; author: string; body: string; createdAt?: string }[];
+  /** The review its first comment was posted with; 1 when absent. */
+  reviewId?: number;
 }
 
 export interface FakeCheckRun {
@@ -214,6 +226,8 @@ export interface FakeReview {
   body: string;
   state: "CHANGES_REQUESTED" | "COMMENTED" | "APPROVED" | "DISMISSED";
   commitId: string;
+  /** "2026-09-04T00:00:00Z" when absent. */
+  submittedAt?: string;
   comments: { path: string; line: number; side?: string; body: string }[];
 }
 
@@ -722,6 +736,34 @@ export async function startFakeGitHub(
   };
 
   /** The queue fields of one pull request (list-queue-history, and enqueue-pull-request's reads), its newest 100 events before `before`. */
+  const actorOf = (login: string): { login: string } => ({ login });
+  /** The comments and reviews of a pull request as the listing's `authorActivity` reads them. */
+  const said = (p: FakePull): Record<string, unknown> => {
+    const { comments: conversation, reviews: own } = rawActivity(p) as { comments: unknown; reviews: unknown };
+    return { comments: conversation, ownReviews: own };
+  };
+  /** A pull request as `list-pull-activity` reads it: a reply in a thread is a review of its own too, with an empty body, as GitHub has it. */
+  function rawActivity(p: FakePull): Record<string, unknown> {
+    const head = p.headSha ?? "abc123";
+    const flat = reviewComments.get(p.number) ?? [];
+    const threads: FakeThread[] = reviewThreads.get(p.number) ?? flat.filter((c) => c.inReplyTo === undefined).map((root) => ({
+      id: `T${root.id}`, isResolved: false, isOutdated: false, path: root.path, reviewId: root.reviewId ?? 1,
+      comments: [root, ...flat.filter((c) => c.inReplyTo === root.id)].map((c) => ({ id: c.id, author: c.user ?? FAKE_VIEWER, body: c.body, ...(c.createdAt !== undefined ? { createdAt: c.createdAt } : {}) })),
+    }));
+    const comment = (c: FakeThread["comments"][number]) => ({ databaseId: c.id, createdAt: c.createdAt ?? "2026-09-05T00:00:00Z", author: actorOf(c.author), body: c.body });
+    const replies = threads.flatMap((t) => t.comments.slice(1)).map((c) => ({ databaseId: 9_000_000 + c.id, submittedAt: c.createdAt ?? "2026-09-05T00:00:00Z", authorAssociation: "CONTRIBUTOR", author: actorOf(c.author), commit: { oid: head }, body: "" }));
+    const posted = (reviews.get(p.number) ?? []).map((r) => ({ databaseId: r.id, submittedAt: r.submittedAt ?? "2026-09-04T00:00:00Z", authorAssociation: r.association ?? "CONTRIBUTOR", author: actorOf(r.user ?? FAKE_VIEWER), commit: { oid: r.commitId }, body: r.body }));
+    return {
+      number: p.number,
+      headRefOid: head,
+      author: actorOf(p.author ?? "octo"),
+      timelineItems: { nodes: (p.labeled ?? []).map((e) => ({ createdAt: e.at, label: { name: e.label } })) },
+      reviews: { nodes: [...posted, ...replies].sort((a, b) => Date.parse(a.submittedAt) - Date.parse(b.submittedAt)) },
+      comments: { nodes: (comments.get(p.number) ?? []).map((c) => ({ databaseId: c.id, createdAt: c.createdAt ?? "2026-09-03T00:00:00Z", author: actorOf(c.author ?? FAKE_VIEWER), body: c.body })) },
+      reviewThreads: { nodes: threads.map((t) => ({ first: { nodes: t.comments.slice(0, 1).map((c) => ({ databaseId: c.id, pullRequestReview: { databaseId: t.reviewId ?? 1 } })) }, newest: { nodes: t.comments.slice(-20).map(comment) } })) },
+    };
+  }
+
   function rawQueuePull(p: FakePull, before?: unknown): Record<string, unknown> {
     const at = p.createdAt ?? "2026-09-01T00:00:00Z";
     const events = [
@@ -850,6 +892,17 @@ export async function startFakeGitHub(
         }
         return send(res, 200, { data: { repository }, ...(missing.length > 0 ? { errors: missing.map((n) => ({ type: "NOT_FOUND", message: `Could not resolve to a PullRequest with the number of ${n}.` })) } : {}) });
       }
+      if ((gq.query ?? "").includes("a0: pullRequest(")) {
+        // list-pull-activity: one aliased pull request a<k> per variable n<k>.
+        const repository: Record<string, unknown> = {};
+        const missing: number[] = [];
+        for (let k = 0; gq.variables?.[`n${k}`] !== undefined; k++) {
+          const pull = pulls.find((p) => p.number === Number(gq.variables![`n${k}`]));
+          repository[`a${k}`] = pull === undefined ? null : rawActivity(pull);
+          if (pull === undefined) missing.push(Number(gq.variables[`n${k}`]));
+        }
+        return send(res, 200, { data: { repository }, ...(missing.length > 0 ? { errors: missing.map((n) => ({ type: "NOT_FOUND", message: `Could not resolve to a PullRequest with the number of ${n}.` })) } : {}) });
+      }
       if ((gq.query ?? "").includes("object(expression: $")) {
         const repository = Object.fromEntries([...(gq.query ?? "").matchAll(/(\w+): object\(expression: \$(\w+)\)/g)].map(([, alias, name]) => [alias, objectAt(String(gq.variables?.[name!]))]));
         return send(res, 200, { data: { repository } });
@@ -861,7 +914,7 @@ export async function startFakeGitHub(
           return suites.has(id) ? { id, workflowRun: workflow === undefined ? null : { event: workflow.event ?? "pull_request", file: { path: workflow.path } } } : null;
         }) } });
       }
-      graphql(res, gq, pulls, reviewThreads, issues, closingPulls, milestones, pullFiles, (p) => ({ isMergeQueueEnabled: mergeQueues.has(p.base), mergeQueueEntry: queueEntryOf(p) }));
+      graphql(res, gq, pulls, reviewThreads, issues, closingPulls, milestones, pullFiles, (p) => ({ isMergeQueueEnabled: mergeQueues.has(p.base), mergeQueueEntry: queueEntryOf(p) }), said);
       return;
     }
 
@@ -1475,8 +1528,8 @@ function rawComment(owner: string, repo: string, issue: number, comment: FakeCom
     id: comment.id,
     html_url: `https://github.com/${owner}/${repo}/issues/${issue}#issuecomment-${comment.id}`,
     body: comment.body,
-    user: { login: FAKE_VIEWER },
-    created_at: "2026-09-03T00:00:00Z",
+    user: { login: comment.author ?? FAKE_VIEWER },
+    created_at: comment.createdAt ?? "2026-09-03T00:00:00Z",
   };
 }
 
@@ -1532,7 +1585,7 @@ function rawReview(owner: string, repo: string, pull: number, review: FakeReview
     author_association: review.association ?? "CONTRIBUTOR",
     html_url: `https://github.com/${owner}/${repo}/pull/${pull}#pullrequestreview-${review.id}`,
     user: { login: review.user ?? FAKE_VIEWER },
-    submitted_at: "2026-09-04T00:00:00Z",
+    submitted_at: review.submittedAt ?? "2026-09-04T00:00:00Z",
   };
 }
 
@@ -1581,7 +1634,7 @@ function rawCommit(owner: string, repo: string, c: FakeCommit) {
 function rawReviewComment(owner: string, repo: string, pull: number, c: FakeReviewComment) {
   return {
     id: c.id,
-    pull_request_review_id: 1,
+    pull_request_review_id: c.reviewId ?? 1,
     path: c.path,
     line: c.line === undefined ? c.originalLine ?? 1 : c.line,
     original_line: c.originalLine ?? c.line ?? 1,
@@ -1592,7 +1645,7 @@ function rawReviewComment(owner: string, repo: string, pull: number, c: FakeRevi
     ...(c.inReplyTo !== undefined ? { in_reply_to_id: c.inReplyTo } : {}),
     body: c.body,
     html_url: `https://github.com/${owner}/${repo}/pull/${pull}#discussion_r${c.id}`,
-    created_at: "2026-09-05T00:00:00Z",
+    created_at: c.createdAt ?? "2026-09-05T00:00:00Z",
     user: { login: c.user ?? FAKE_VIEWER },
   };
 }
@@ -1629,7 +1682,7 @@ function threadComment(c: FakeThread["comments"][number], thread: FakeThread) {
     databaseId: c.id,
     author: { login: c.author },
     body: c.body,
-    createdAt: "2026-09-05T00:00:00Z",
+    createdAt: c.createdAt ?? "2026-09-05T00:00:00Z",
     path: thread.path,
     outdated: thread.isOutdated,
     replyTo: null,
@@ -1659,6 +1712,7 @@ function graphql(
   milestones: FakeMilestone[] = [],
   pullFiles: Map<number, FakePullFile[]> = new Map(),
   queueFields: (p: FakePull) => Record<string, unknown> = () => ({ isMergeQueueEnabled: false, mergeQueueEntry: null }),
+  said: (p: FakePull) => Record<string, unknown> = () => ({}),
 ): void {
   const query = body.query ?? "";
   const vars = body.variables ?? {};
@@ -1696,13 +1750,14 @@ function graphql(
                 mergeStateStatus: p.mergeState ?? "UNKNOWN",
                 maintainerCanModify: p.maintainerCanModify ?? false,
                 ...queueFields(p),
+                ...(query.includes("ownReviews:") ? said(p) : {}),
                 milestone: (() => {
                   const m = p.milestone === undefined || p.milestone === null ? undefined : milestones.find((x) => x.number === p.milestone);
                   return m === undefined ? null : { number: m.number, title: m.title };
                 })(),
                 files: { totalCount: (pullFiles.get(p.number) ?? []).length, nodes: (pullFiles.get(p.number) ?? []).slice(0, 100).map((f) => ({ path: f.filename, changeType: (f.status ?? "modified").toUpperCase() })) },
                 ...(() => {
-                  const nodes = (reviews: FakePull["latestReviews"] = []) => ({ nodes: reviews.map((r) => ({ state: r.state.toUpperCase(), author: { login: r.user }, ...(r.association !== undefined ? { authorAssociation: r.association } : {}), commit: { oid: r.commit ?? p.headSha ?? "abc123" } })) });
+                  const nodes = (reviews: FakePull["latestReviews"] = []) => ({ nodes: reviews.map((r) => ({ state: r.state.toUpperCase(), author: { login: r.user }, ...(r.association !== undefined ? { authorAssociation: r.association } : {}), commit: { oid: r.commit ?? p.headSha ?? "abc123" }, ...(r.submittedAt !== undefined ? { submittedAt: r.submittedAt } : {}), ...(r.body !== undefined ? { body: r.body } : {}) })) });
                   const standing = p.latestOpinionatedReviews === undefined ? (p.latestReviews ?? []).filter((r) => ["approved", "changes_requested"].includes(r.state.toLowerCase())) : p.latestOpinionatedReviews;
                   return { latestReviews: nodes(p.latestReviews), latestOpinionatedReviews: standing === null ? null : nodes(standing) };
                 })(),

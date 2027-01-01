@@ -30,7 +30,8 @@
 > question N1 is not open (that one needs the maintainer), and a read-only judge finds every open item addressed or
 > answered. The write is one guarded `transition-stage-label` bound to the head. This is the only automatic setter of a
 > review trigger label. A finished review still sets no trigger, Route stays off or dry for the review stages, and
-> `gl:intake-review` is never set automatically ([pr-maintain §16](design-pr-maintain.md#16-re-review-asking-for-the-next-review-once-the-author-answered-decided-2026-12-28-built-in-0150)).
+> `gl:intake-review` is never set automatically (since pr-maintain 0.17.0 it is, for an intake review the author answered; since 0.28.0 an
+> answer may be a reply alone, with `onReply`) ([pr-maintain §16](design-pr-maintain.md#16-re-review-asking-for-the-next-review-once-the-author-answered-decided-2026-12-28-built-in-0150)).
 
 Status: proposal, revised after an independent review (§12). `pr-maintain` is built
 through 0.4.0: the first 0.2.0 slice ([#442](https://github.com/hanahmily/graphloom/pull/442)),
@@ -99,8 +100,9 @@ one), so the four never collide. The hub holds a subject for a live submission
 and for a succeeded one until it is archived (a failed or canceled one releases
 it), so a review key that did not name its stage would let a succeeded triage run
 block the intake review of the same head. With the stage in the key, one stage
-runs once per head: a retry of the same stage on the same head is the same
-subject (reserved, never run twice), and a new head is a new subject. The
+runs once per head and request: a retry of the same stage on the same head is the same
+subject (reserved, never run twice), and a new head is a new subject. So is a trigger label set
+again on a head that was reviewed ([below](#a-trigger-label-set-again-on-a-reviewed-head)). The
 200-character key limit holds for an owner and repository of up to 100 characters
 together; a longer pair is refused by the hook with a reason.
 
@@ -124,6 +126,40 @@ soft reset ([intake review §3.1](design-pr-intake-review.md#31-task)). The hook
 with a reason a draft, the maintainer's own, a documents-only one and one with more than one stage label.
 
 Limits are conservative at first (`maxLiveRuns: 1`, `maxStartsPerTick: 1`).
+
+#### A trigger label set again on a reviewed head
+
+*Decided 2027-01-01 (pr-review 1.10.0, pr-intake-review 0.21.0).* A subject per head made a second request on the same head a
+no-op: the label was set, and the loop said "already succeeded; not restarted". Such a request is ordinary: the author
+answered in words, or the maintainer wants the head looked at again. Now a trigger label set again on a reviewed
+head starts one new review, whoever set it.
+
+The subject then names the latest review **this graph** posted on that head: `<stage>:<owner>/<repo>#<N>@<head>-r<review id>`. The hook
+reads, for the labelled pull requests only, when the trigger label was last set and the reviews of the head
+(`list-pull-activity`, twenty pull requests a read), and decides:
+
+| What GitHub shows | Subject |
+|---|---|
+| No review of this head by this graph | `…@<head>`, as before |
+| The label was set after the head's latest review | `…@<head>-r<review id>`: one new review |
+| The label is no newer than that review | none, skipped with the reason: it is the label the review answered, which a failed removal left behind. Removing it and setting it again asks for another review |
+| The label's time or the reviews could not be read | `…@<head>`, which the loop starts at most once |
+
+- **Why the review's id and not the label event's.** The label may be set, removed and set again while one review is queued, running or blocked. Each
+  event would be a new subject beside that run. The review's id changes only when a review is posted, so until then every
+  label names the same subject, and the loop already knows it.
+- **A run that goes on.** A review still running on this head holds its subject. Between its post and its label removal, and for a newer
+  head, `maxLivePerGroup: 1` holds the second one ([§6.3](#63-several-loops-on-one-pull-request)).
+- **A run that stopped.** One blocked before it posted keeps its subject, and the operator resumes or releases it as before. One
+  blocked after it posted (it owes only the label's removal) has done its review: the label left behind starts nothing, and a newer one starts a review.
+- **Which reviews count.** Those whose second line is this graph's head marker, posted by `loop.author` or by an owner, member or
+  collaborator who is not the pull request's author. The marker is public text, so nobody else can hold back a review with one. A
+  review account with none of these roles (an app) is not recognized, and its pull requests keep one review per head.
+- **At the upgrade.** Nothing is converted. A labelled pull request whose head has no review keeps its subject. One whose label was
+  set again after a review of that head gets one review on the first tick. One with a label left behind is skipped with the reason.
+- **What the second review says.** It re-checks the open items with the author's replies
+  ([intake review §7.1](design-pr-intake-review.md#71-the-authors-replies-0210), [PR review §9.3](design-pr-review-graph.md#93-re-checking-earlier-findings)). The
+  published report page of a head has one address, so the new report takes the place of the earlier one.
 
 ## 3. Stage labels: the state machine
 
@@ -661,7 +697,7 @@ hold:
    (the `list-issue-timeline` read gains this event; membership in
    `requested_reviewers` alone is not used, since an old request would satisfy it
    after any later push);
-2. the head differs from the marker's reviewed head;
+2. the head differs from the marker's reviewed head (as built, pr-maintain's `route.reReview.onReply` also takes the author's reply on an unchanged head, [its §16.6](design-pr-maintain.md#166-an-answer-by-a-reply-alone-onreply-decided-2027-01-01-built-in-0280));
 3. the round is below the cap (three).
 
 Triage then makes one transition ([§6](#6-outcome-labels-and-transitions)):
