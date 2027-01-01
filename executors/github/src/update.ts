@@ -130,9 +130,10 @@ export const updatePullBranch = defineExecutor<UpdateInput, UpdateJobOutput>({
     const baseRef = pull.base?.ref ?? "";
     /**
      * A head other than `expectedHead`: this update's, or somebody else's. The update's holds the base's head, and for a
-     * merge also `expectedHead` (a rebase rewrites the commits); a head that cannot be compared stays unknown.
+     * merge also `expectedHead` (a rebase rewrites the commits); a head that cannot be compared stays unknown. `sent` (0.22.0): GitHub
+     * accepted this very job's request; without it an update that looks the same may be an earlier attempt's or another person's.
      */
-    const judge = async (newHead: string, how: string): Promise<UpdateJobOutput> => {
+    const judge = async (newHead: string, how: string, sent = false): Promise<UpdateJobOutput> => {
       let ours: boolean;
       try {
         ours = baseRef !== "" && (await contains(baseRef, newHead)) && (input.method !== "merge" || (await contains(input.expectedHead, newHead)));
@@ -140,7 +141,7 @@ export const updatePullBranch = defineExecutor<UpdateInput, UpdateJobOutput>({
         return out("failed", `pull request #${input.number} moved to ${short(newHead)}, and comparing it failed (${clip(message(err))}), so whether it is this update is unknown${how}; a retry reads the head first`, "ambiguous", { newHead });
       }
       return ours
-        ? out("ok", `updated pull request #${input.number} with ${baseRef} by ${input.method}: ${short(input.expectedHead)} → ${short(newHead)}${how}`, "updated", { newHead })
+        ? out("ok", `updated pull request #${input.number} with ${baseRef} by ${input.method}: ${short(input.expectedHead)} → ${short(newHead)}${how}`, "updated", { newHead, sent })
         : out("ok", `pull request #${input.number} moved to ${short(newHead)}, which is not this update of ${short(input.expectedHead)}${how}; nothing was written`, "superseded", { newHead });
     };
 
@@ -160,7 +161,7 @@ export const updatePullBranch = defineExecutor<UpdateInput, UpdateJobOutput>({
 
     const deadline = Date.now() + Math.min(UPDATE_WAIT_MS, ctx.timeoutMs !== undefined ? Math.floor((ctx.timeoutMs * 3) / 4) : UPDATE_WAIT_MS);
     const settle = async (immediate?: string): Promise<UpdateJobOutput> => {
-      if (immediate !== undefined && immediate !== input.expectedHead) return judge(immediate, "");
+      if (immediate !== undefined && immediate !== input.expectedHead) return judge(immediate, "", true);
       for (let first = true; first || Date.now() < deadline; first = false) {
         if (!first) await sleep(Math.min(POLL_MS, Math.max(0, deadline - Date.now())), ctx.signal);
         let head: string | undefined;
@@ -169,7 +170,7 @@ export const updatePullBranch = defineExecutor<UpdateInput, UpdateJobOutput>({
         } catch {
           head = undefined;
         }
-        if (head !== undefined && head !== input.expectedHead) return judge(head, "");
+        if (head !== undefined && head !== input.expectedHead) return judge(head, "", true);
       }
       return out("ok", `GitHub accepted the update of pull request #${input.number} by ${input.method}; its new head was not seen within ${Math.round(UPDATE_WAIT_MS / 1000)} s`, "requested");
     };

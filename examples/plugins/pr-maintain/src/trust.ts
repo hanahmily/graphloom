@@ -241,6 +241,26 @@ export function judgeWorkflow(parsed: Extract<ParsedWorkflow, { ok: true }>, cal
   return { ok: true, calls: parsed.calls.map((c) => c.path), scripts, localActions };
 }
 
+const PULL_REQUEST_TRIGGERS = ["pull_request", "pull_request_target"];
+
+/**
+ * Whether a workflow file runs for a pull request (`pull_request` or `pull_request_target` in its `on:`, in the string, list or map form):
+ * `no` only when its triggers were read and neither is among them; a file or an `on:` that cannot be read is `unknown`.
+ */
+export function pullRequestTrigger(text: string): "yes" | "no" | "unknown" {
+  let on: YamlValue | undefined;
+  try {
+    const doc = parseYaml(text);
+    on = isMap(doc) ? doc.on : undefined;
+  } catch (err) {
+    if (err instanceof YamlError) return "unknown";
+    throw err;
+  }
+  const events = typeof on === "string" ? [on] : Array.isArray(on) ? on : isMap(on) ? Object.keys(on) : [];
+  if (events.length === 0 || !events.every((e): e is string => typeof e === "string" && /^[A-Za-z_]+$/.test(e.trim()))) return "unknown";
+  return events.some((e) => PULL_REQUEST_TRIGGERS.includes(e.trim().toLowerCase())) ? "yes" : "no";
+}
+
 /** One workflow file, both phases: what it calls and runs, or the first reason it is not provably on GitHub-hosted runners. */
 export function readWorkflow(path: string, text: string, callers: readonly YamlMap[] = [Object.create(null) as YamlMap]): WorkflowReading {
   const parsed = parseWorkflow(path, text);

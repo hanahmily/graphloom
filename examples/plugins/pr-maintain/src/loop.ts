@@ -23,7 +23,8 @@ import { REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./cons
 import { approvesCiOnApproval, ignoresCi, KEPT_REASON, keptFromPipeline, kindLabels, parseMaintainProfile, pendingReviewLabel, ProfileError, type Profile } from "./profile.js";
 import { checksFailed, entryText, fullText, queuedBy, queueEntryOf, queueItemOf, queueMode, QUEUE_HISTORY_PAGES, removalStamp, removedText, standing, type QueueEntry, type QueueItem } from "./queue.js";
 import { authorResponse, graphloomReviews, NECESSITY_ITEM, pullCommits, reviewerOf } from "./rereview.js";
-import { countedSuites, passes, type Suite } from "./suites.js";
+import { awaitsApproval, countedSuites, passes, type Suite } from "./suites.js";
+import { leftover, type BaseWorkflow } from "./versions.js";
 import { REAPPROVAL_SUFFIX, REREVIEW_SUFFIX } from "./request.js";
 
 const PER_PAGE = 100;
@@ -51,8 +52,13 @@ interface PullState {
   fileTotal: number | null;
   /** Renames among the listed files, whose old paths the listing does not name. */
   fileRenames: number;
-  /** Whether a check suite of the head awaits a maintainer's approval (`action_required`). */
+  /** Whether a check suite of the head awaits a maintainer's approval (`action_required`), other than a leftover one's (§22.3). */
   awaitingApproval: boolean;
+  /** The suites of leftover waiting runs, which count for neither this nor `suitesPassed`. */
+  leftovers: number;
+  /** The object at `.github` on the base as the listing read it; null when it does not say. */
+  baseGithub: string | null;
+  maintainerCanModify: boolean;
   /** Whether the head has check suites that count (suites.ts) and every one of them completed passing (success, neutral or skipped). */
   suitesPassed: boolean;
   /** When the head's check suites last changed (the newest `updatedAt` among them), in whole seconds (base 36): a rerun of a job, a suite that finishes, changes it. Null when the listing did not say. */
@@ -114,8 +120,10 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
   }
   const loop = profile.maintain.loop;
   if (loop === undefined) return { refused: `profile ${clean(profile.fix.name)} has no graphs["pr-maintain"].loop: name the author the pull requests are opened as, { "author": "<login>" }` };
+  // What the waiting runs are of, and those workflow files and `.github` on the base (§22.3), for the contributor loop alone.
+  const waitingToo = profile.maintain.holds === "label" ? { waitingWorkflows: true } : {};
   if (input.round === 0) {
-    return { reads: [{ id: LISTING_ID, executor: LIST_PULL_STATES, input: { owner: profile.owner, repo: profile.repo, perPage: PER_PAGE, maxPages: MAX_PAGES, ...(loop.base !== undefined ? { base: loop.base } : {}) } }] };
+    return { reads: [{ id: LISTING_ID, executor: LIST_PULL_STATES, input: { owner: profile.owner, repo: profile.repo, perPage: PER_PAGE, maxPages: MAX_PAGES, ...(loop.base !== undefined ? { base: loop.base } : {}), ...waitingToo } }] };
   }
   const listed = listing(input.results);
   if (!listed.complete) return { refused: `more than ${PER_PAGE * MAX_PAGES} open pull requests in ${profile.owner}/${profile.repo}; graphs["pr-maintain"].loop.base narrows the listing` };
@@ -133,7 +141,7 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
     const chosen = rotate(first.plausible, input.now, MAX_REREVIEW_PULLS);
     return {
       reads: [
-        { id: LISTING_AGAIN_ID, executor: LIST_PULL_STATES, input: { owner: profile.owner, repo: profile.repo, perPage: PER_PAGE, maxPages: MAX_PAGES, ...(loop.base !== undefined ? { base: loop.base } : {}) } },
+        { id: LISTING_AGAIN_ID, executor: LIST_PULL_STATES, input: { owner: profile.owner, repo: profile.repo, perPage: PER_PAGE, maxPages: MAX_PAGES, ...(loop.base !== undefined ? { base: loop.base } : {}), ...waitingToo } },
         ...(first.queue.length > 0 ? [{ id: QUEUE_HISTORY_ID, executor: LIST_QUEUE_HISTORY.id, input: { owner: profile.owner, repo: profile.repo, numbers: rotate(first.queue, input.now, MAX_QUEUE_HISTORY), maxPages: QUEUE_HISTORY_PAGES } }] : []),
         ...chosen.flatMap((n) => [
           { id: `rr-reviews-${n}`, executor: LIST_PULL_REVIEWS.id, input: { owner: profile.owner, repo: profile.repo, number: n, perPage: 100, maxPages: 3 } },
@@ -199,10 +207,39 @@ function readItems(r: LoopReadResult | undefined): { items: unknown[]; complete:
 }
 
 /** Whether at least one of the head's check suites counts, and every one that does passed. */
-function suitesPass(suites: unknown): boolean {
-  if (!Array.isArray(suites) || suites.some((c) => c === null || typeof c !== "object")) return false;
+function suitesPass(suites: readonly unknown[] | undefined): boolean {
+  if (suites === undefined || suites.some((c) => c === null || typeof c !== "object")) return false;
   const { counted } = countedSuites(suites as Suite[]);
   return counted.length > 0 && counted.every(passes);
+}
+
+/** A base branch as the listing read it beside the pull requests (`waitingWorkflows`): its `.github`, and the waiting runs' workflow files. */
+interface ListedBase {
+  github: string | null;
+  workflow: (path: string) => BaseWorkflow;
+}
+
+function basesOf(raw: unknown): Map<string, ListedBase> {
+  const out = new Map<string, ListedBase>();
+  for (const b of Array.isArray(raw) ? (raw as Array<Record<string, unknown> | null>) : []) {
+    if (b === null || typeof b !== "object" || typeof b.ref !== "string" || b.problem !== undefined) continue;
+    const files = Array.isArray(b.workflows) ? (b.workflows as Array<{ path?: unknown; found?: unknown; text?: unknown }>) : [];
+    out.set(b.ref, {
+      github: typeof b.github === "string" ? b.github : null,
+      workflow: (path) => {
+        const f = files.find((x) => x?.path === path);
+        return f === undefined || typeof f.found !== "boolean" ? undefined : { found: f.found, text: typeof f.text === "string" ? f.text : null };
+      },
+    });
+  }
+  return out;
+}
+
+/** The head's check suites without those of leftover waiting runs; undefined when the listing has none. */
+function suitesThatMatter(suites: unknown, base: ListedBase | undefined): { suites: unknown[] | undefined; leftovers: number } {
+  if (!Array.isArray(suites)) return { suites: undefined, leftovers: 0 };
+  const kept = base === undefined ? suites : suites.filter((c) => !(c !== null && typeof c === "object" && awaitsApproval(c as Suite) && leftover((c as { workflow?: { event?: unknown; path?: unknown } | null }).workflow, base.workflow)));
+  return { suites: kept, leftovers: suites.length - kept.length };
 }
 
 /** The newest `updatedAt` among the head's check suites, as base-36 seconds; null when none says. */
@@ -222,12 +259,15 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
   if (result === undefined || others.length > 0) throw new Error(`expected the one pull request listing, got ${results.length} result(s)`);
   if (!result.ok) throw new Error(`listing pull requests failed: ${(result.error ?? "no reason given").slice(0, 300)}`);
   const payload = result.output as { github?: unknown } | undefined;
-  const output = (payload !== undefined && payload !== null && typeof payload === "object" && "github" in payload ? payload.github : payload) as { items?: unknown; page?: { complete?: unknown } } | undefined;
+  const output = (payload !== undefined && payload !== null && typeof payload === "object" && "github" in payload ? payload.github : payload) as { items?: unknown; bases?: unknown; page?: { complete?: unknown } } | undefined;
   if (output === undefined || output === null || typeof output !== "object" || !Array.isArray(output.items) || typeof output.page?.complete !== "boolean") throw new Error("listing pull requests returned no items and page");
   const items: PullState[] = [];
+  const bases = basesOf(output.bases);
   for (const raw of output.items as Record<string, unknown>[]) {
     if (raw === null || typeof raw !== "object" || !Number.isSafeInteger(raw.number) || typeof raw.headSha !== "string" || !/^[0-9a-f]{40,64}$/.test(raw.headSha)) continue;
     const reviews = reviewsOf(raw.reviews);
+    const base = typeof raw.baseRef === "string" ? bases.get(raw.baseRef) : undefined;
+    const { suites, leftovers } = suitesThatMatter(raw.checkSuites, base);
     items.push({
       number: raw.number as number,
       author: typeof raw.author === "string" ? raw.author : null,
@@ -249,11 +289,14 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       reviews,
       decisions: Array.isArray(raw.opinionatedReviews) ? [...reviewsOf(raw.opinionatedReviews), ...reviews.filter((r) => r.state === "dismissed")] : reviews,
       ciState: typeof raw.ciState === "string" ? raw.ciState.toLowerCase() : null,
-      suitesPassed: suitesPass(raw.checkSuites),
+      suitesPassed: suitesPass(suites),
       suiteStamp: suiteStampOf(raw.checkSuites),
       mergeQueueEnabled: raw.mergeQueueEnabled === true,
       queueEntry: queueEntryOf(raw.queueEntry),
-      awaitingApproval: Array.isArray(raw.checkSuites) && raw.checkSuites.some((c) => c !== null && typeof c === "object" && typeof (c as { conclusion?: unknown }).conclusion === "string" && (c as { conclusion: string }).conclusion.toLowerCase() === "action_required"),
+      leftovers,
+      baseGithub: base?.github ?? null,
+      maintainerCanModify: raw.maintainerCanModify === true,
+      awaitingApproval: suites !== undefined && suites.some((c) => c !== null && typeof c === "object" && typeof (c as { conclusion?: unknown }).conclusion === "string" && (c as { conclusion: string }).conclusion.toLowerCase() === "action_required"),
     });
   }
   return { items, complete: output.page.complete };
@@ -299,6 +342,26 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
   return skipped.length > 0 ? { candidates, skipped } : { candidates };
 }
 
+/** Eight hex digits that differ when `text` does (FNV-1a); the hook has no crypto to import. */
+function digest(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+}
+
+/**
+ * What a subject adds to the head when the run is to approve its waiting runs (§22.4): `-ci-approval`, the `.github` version of the base the
+ * waiting runs are checked against, and a digest of what else the answer depends on, the profile's approval policy and, with
+ * `ci.freshRun`, what a fresh run needs of the pull request. A listing without the version gives the subject it had before 0.27.0.
+ */
+function approvalSubject(profile: Profile, p: PullState, approved: boolean, pending: string | undefined): string {
+  const m = profile.maintain;
+  if (p.baseGithub === null) return approvesCiOnApproval(m) ? "-ci-approval" : "";
+  const ci = m.ci;
+  const policy = [ci?.autoApprove === true, ci?.trustedWorkflows ?? [], ci?.protectedPaths ?? profile.fix.protectedPaths, ...(ci?.freshRun === true ? ["fresh", m.merge?.reapproveBaseMerge === true, approved, p.decisions.some((d) => d.state === "changes_requested"), p.maintainerCanModify, pending ?? null] : [])];
+  return `-ci-approval-${p.baseGithub.slice(0, 12)}-${digest(JSON.stringify(policy))}`;
+}
+
 /** A pull request a run adds to the merge queue, or judges after the queue removed it (§19). `place`: it may take a place in the queue. */
 interface QueueOffer {
   number: number;
@@ -320,7 +383,7 @@ interface QueueOffer {
  * being brought up to date when behind (approved, or under `update.scope: "all"`); then it is not listed for routing.
  *
  * Subject keys: Describe or Approve work only is `…@<head12>`, looked at once per head (runs to approve under `ci.approveWhen:
- * "approved"` are `…@<head12>-ci-approval`, §21); branch work due is `…@<head12>-<base12>`, so a moved base lists it again.
+ * "approved"` are `…@<head12>-ci-approval`, §21; with the base's `.github` version and the policy, §22.4); branch work due is `…@<head12>-<base12>`, so a moved base lists it again.
  */
 function selectContributors(profile: Profile, items: PullState[], rr?: { now: string; reads: ReReviewReads | undefined }, history?: QueueHistory): { reply: LoopCandidatesReply; plausible: number[]; /** The pull requests whose queue history the next round reads, those that could be queued first. */ queue: number[] } {
   const plausible: number[] = [];
@@ -418,7 +481,8 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     if (pending !== undefined && updateWanted) pendingSkip = `not updated: a review is pending (${pending}); updated after it posts`;
     const approveRuns = p.awaitingApproval && (!documentsOnly || approved) && (ciOnApproval ? inForce : !scopeAll || inForce || m.ci?.approveBeforeReview === true);
     // Runs that await approval come before the review stages, whose run would end at Approve; with CI ignored, only where they are due.
-    const runsFirst = noCi ? approveRuns : p.awaitingApproval;
+    // Route and Re-review still read a leftover run's suite as CI that has not finished, so where they read CI they wait for it as before.
+    const runsFirst = noCi ? approveRuns : p.awaitingApproval || p.leftovers > 0;
     const reasons = [
       ...(mergeReady ? [`approved by ${loop.author}, clean and every check passed: ready to merge`] : []),
       ...(branchWork ? [conflicting ? "conflicts with its base" : scopeAll && !approved && !labels.includes(REVIEW_PASSED_LABEL) ? `behind its base (update.scope: all${inForce ? `, approved by ${loop.author}` : ", CI not approved without the maintainer's approval"})` : `behind its base and about to merge (${approved ? `approved by ${loop.author}` : REVIEW_PASSED_LABEL})`] : []),
@@ -498,7 +562,9 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // An approved head's triage is its own subject: a run that judged the same failure before the approval must not stand for it.
     const approvedKey = `${head}-triage-approved${p.suiteStamp !== null ? `-${p.suiteStamp}` : ""}${triage?.dryRun === true ? "-dry" : "-live"}`;
     // With `ci.approveWhen: "approved"` the runs wait for the approval, often after another run of this head (Describe's work): their approval is its own subject.
-    const plainKey = ciOnApproval && approveRuns ? `${head}-ci-approval` : head;
+    // What Approve decides depends on the base's workflow files and the profile's policy, which move without the head (§22.4): the subject names
+    // both, so a held pull request is looked at again once either changed, and not before.
+    const plainKey = approveRuns ? `${head}${approvalSubject(profile, p, approved, pending)}` : head;
     // Branch work paused by a pending review is its own subject: the run ends without the work, and the work is still due once the label is gone.
     const pausedConflict = conflicting && pending !== undefined;
     const key = approvedRed ? approvedKey : routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}${pausedConflict ? "-review-pending" : ""}` : plainKey;

@@ -14,12 +14,13 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { agentRuns } from "./kit/evidence.js";
 import { closingLines, coAuthorLines, composeCommit, parseCommitText, summarizeAssignment, COMMIT_MESSAGE_CONTRACT, type CommitText } from "./commitmsg.js";
-import { ADD_LABELS, CODING_AGENT, DESCRIBE_STAGE, ENQUEUE_PULL_REQUEST, GET_PULL, LIST_CHECK_SUITES, LIST_LABELS, LIST_PULL_COMMITS, LIST_PULL_FILES, LIST_PULL_REVIEWS, MERGE_PULL_REQUEST, MERGE_STAGE, REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS, TRANSITION_STAGE_LABEL } from "./constants.js";
+import { ADD_LABELS, CODING_AGENT, DESCRIBE_STAGE, ENQUEUE_PULL_REQUEST, GET_COMMIT, GET_PULL, LIST_CHECK_SUITES, LIST_LABELS, LIST_PULL_COMMITS, LIST_PULL_FILES, LIST_PULL_REVIEWS, LIST_WORKFLOW_RUNS, MERGE_PULL_REQUEST, MERGE_STAGE, REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS, TRANSITION_STAGE_LABEL } from "./constants.js";
 import { headApproved, maintainerApproves, type NextJob, type Stale } from "./contributor.js";
-import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
+import { answers, jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import type { Profile } from "./profile.js";
 import { checksFailed, entryText, fullText, queuedBy, queueEntryOf, queueMode, queueRead, queueReadJob, removalText, removedText, standing } from "./queue.js";
-import { countedSuites, ignoredText, passes, type Suite } from "./suites.js";
+import { awaitsApproval, countedSuites, ignoredText, passes, type Suite } from "./suites.js";
+import { baseWorkflow, commitOf, leftover, WORKFLOWS_DIRECTORY } from "./versions.js";
 
 const never: Stale = () => false;
 const lower = (s: string): string => s.toLowerCase();
@@ -55,13 +56,20 @@ const clipped = (text: string, max = 300): string => (text.length <= max ? text 
  * The reason of a run that left check suites out (suites.ts) says how many.
  */
 export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, stale: Stale = never, granted = false, again?: { removal: string }): Merging {
-  const left = { suites: 0 };
+  const left: LeftOut = { suites: 0 };
   const step = judging(evidence, p, profile, stale, granted, again, left);
-  return left.suites > 0 && (step.kind === "done" || step.kind === "failed") ? { ...step, reason: `${step.reason}; ${ignoredText(left.suites)}` } : step;
+  const said = [...(left.suites > 0 ? [ignoredText(left.suites)] : []), ...(left.runs !== undefined ? [left.runs] : [])];
+  return said.length > 0 && (step.kind === "done" || step.kind === "failed") ? { ...step, reason: [step.reason, ...said].join("; ") } : step;
 }
 
-/** `left.suites` is set to how many check suites did not count. */
-function judging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, stale: Stale, granted: boolean, again: { removal: string } | undefined, left: { suites: number }): Merging {
+/** What did not count: how many empty suites of other apps, and, in words, the leftover waiting runs (§22.3). */
+interface LeftOut {
+  suites: number;
+  runs?: string;
+}
+
+/** `left` is filled in with what did not count. */
+function judging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, stale: Stale, granted: boolean, again: { removal: string } | undefined, left: LeftOut): Merging {
   const { owner, repo } = profile;
   const config = profile.maintain.merge;
   const head12 = short(p.headSha);
@@ -111,9 +119,27 @@ function judging(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: 
   refs.push(suitesRead.record.ref);
   const listed = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) ? (suitesRead.github.items as Suite[]) : undefined;
   if (listed === undefined) return waiting(`not merged: the check suites could not be read (${clipped(suitesRead.failure ?? "no items")})`);
-  const { counted: suites, ignored } = countedSuites(listed);
+  const { counted, ignored } = countedSuites(listed);
   left.suites = ignored;
-  if (suites.length === 0) return waiting(`not merged: ${head12} has no check suite${ignored > 0 ? " that counts" : ""} yet`);
+  let suites = counted;
+  // The last thing in the way may be a run that waits for an approval nobody will give (§22.3): what it runs and the base's files tell.
+  const waitingSuites = suites.filter(awaitsApproval);
+  if (waitingSuites.length > 0 && suites.every((s) => passes(s) || awaitsApproval(s))) {
+    const runsRead = latest(evidence, LIST_WORKFLOW_RUNS.id, MERGE_STAGE, stale, since);
+    if (runsRead === undefined) return read(LIST_WORKFLOW_RUNS.id, { headSha: p.headSha, perPage: 100, maxPages: 10 }, `read the workflow runs of ${head12}: which workflows are the ${waitingSuites.length} suite(s) that await approval of?`);
+    const baseRead = latest(evidence, GET_COMMIT.id, MERGE_STAGE, stale, since);
+    if (baseRead === undefined) return read(GET_COMMIT.id, { branch: p.baseRef, directory: WORKFLOWS_DIRECTORY }, `read the workflow files of ${p.baseRef}: do those workflows still run for pull requests?`);
+    refs.push(runsRead.record.ref, baseRead.record.ref);
+    const runs = runsRead.failure === undefined && answers(runsRead, { owner, repo, headSha: p.headSha }) && Array.isArray(runsRead.github?.items) && (runsRead.github.page as { complete?: unknown } | undefined)?.complete === true ? (runsRead.github.items as Array<{ checkSuiteId?: unknown; event?: unknown; path?: unknown }>) : [];
+    const files = baseRead.failure === undefined && answers(baseRead, { owner, repo, branch: p.baseRef, directory: WORKFLOWS_DIRECTORY }) ? commitOf(baseRead.github)?.files : undefined;
+    const leftovers = waitingSuites.filter((s) => {
+      const of = runs.filter((r) => typeof s.id === "number" && r.checkSuiteId === s.id);
+      return of.length > 0 && of.every((r) => leftover(r, (path) => baseWorkflow(files, path)));
+    });
+    suites = suites.filter((s) => !leftovers.includes(s));
+    if (leftovers.length > 0) left.runs = `${leftovers.length} waiting run(s) ignored, whose workflow ${p.baseRef} no longer runs for pull requests`;
+  }
+  if (suites.length === 0) return waiting(`not merged: ${head12} has no check suite${listed.length > 0 ? " that counts" : ""} yet`);
   const open = suites.filter((s) => s.status !== "completed");
   if (open.length > 0) return waiting(`not merged: ${open.length} check suite(s) of ${head12} have not completed`);
   const failed = suites.filter((s) => !passes(s));

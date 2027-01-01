@@ -239,6 +239,17 @@ described below, but not effects elsewhere on the machine.
   (`queueEntry.atHead`), and with `base` that branch's queue; the newest 100 events of each, older ones
   up to `maxPages`, `complete` saying whether that was all
   ([pr-maintain §19.8](design-pr-maintain.md#198-the-executors-executor-github-0210)).
+  Two reads say which workflow files a run uses (0.22.0, [pr-maintain §22](design-pr-maintain.md#22-the-workflow-version-a-waiting-run-uses-decided-2027-01-01-built-in-0270)).
+  `get-commit` returns a commit, or a branch's head, with its parents and, with `directory`, the text files directly in that directory at it (at most 200
+  files and 2,000,000 bytes, by the sizes the directory gives, before any text is asked for; `text: null` with a `reason` for one it does not return; `found: false` for no such commit). `list-branch-versions` returns the
+  commits a branch pointed to since a time, newest first, by when each **landed** (`GET /repos/{o}/{r}/activity`): a commit's own dates do not say that with a merge
+  queue. With `path`, each says which object is there. `page.complete` is true only when the updates follow one another without a gap up to the branch's
+  head and back to `since`; at most 200 versions. With them: `list-workflow-runs` items carry `checkSuiteId` and, for a run with reusable workflows,
+  `referencedCommits` (repository, sha, ref); `get-pull` `mergeCommitSha` (GitHub's test merge while open);
+  `compare-commits` items `exactPatchId` (whitespace counts), `additions`, `deletions` and, with `modes: true`, each file's `mode` at a head commit and `previousMode` at the merge base, which GitHub's compare does not show; an
+  `updated` outcome of `update-pull-branch` says with `sent` whether GitHub accepted that job's own request; and `list-pull-states` with `waitingWorkflows: true` names the
+  `workflow` (`event`, `path`) of each suite that waits for approval and returns `bases`: each base branch's head, its `.github` object and those workflow files.
+  What it cannot read there is left out or named in a `problem`; only a rate limit fails the listing.
   `get-pull` (0.6.0) adds `maintainerCanModify`, GitHub's `mergeable` (true, false on a
   conflict, null while GitHub computes it) and `mergeableState`, and `closes`: the issues
   its title and body close with GitHub's closing keywords, as lower-case `owner/repo#N`. GitHub caps a pull request at 3000 files

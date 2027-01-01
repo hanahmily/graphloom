@@ -77,6 +77,8 @@ describe("Merge", () => {
       job("get-pull", "merge", { item: { state: "open", draft: false, merged: false, head: { sha: HEAD }, mergeableState: "clean", labels: ["bug"] } }),
       reviews(),
       job("list-check-suites", "merge", { items: suites, ...whole }),
+      // Of a run that waits for an approval Merge reads its workflow (leftover.test.ts); this one still runs for pull requests.
+      ...(suites.some((s) => s.conclusion === "action_required") ? [job("list-workflow-runs", "merge", { items: [], ...whole }), job("get-commit", "merge", { item: { found: false } })] : []),
       ...(queue ? [job("list-queue-history", "merge", { items: [history], queue: { base: "main", enabled: true, entries: [], total: 0, complete: true }, ...whole }), reviews()] : [job("list-pull-commits", "merge", { items: [{ message: "fix: x", author: "contributor", authorName: "C" }], ...whole })]),
     ];
   };

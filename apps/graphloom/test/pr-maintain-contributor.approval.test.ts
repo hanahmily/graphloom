@@ -84,7 +84,7 @@ describe("CI only after the approval (docs/design-pr-maintain.md §21)", () => {
   }, 120_000);
 
   it("the trust policy still holds an approved pull request's runs, with its comment", async () => {
-    const out = await run("prc-after-untrusted", { ...LIVE, reviews: approvedHead, workflowRuns: [awaiting(".github/workflows/other.yml")] });
+    const out = await run("prc-after-untrusted", { ...LIVE, baseFiles: [...LIVE.baseFiles!, { path: ".github/workflows/other.yml", content: "on: pull_request\n" }], reviews: approvedHead, workflowRuns: [awaiting(".github/workflows/other.yml")] });
     ok(out, "held");
     expect(approvals(out.github)).toEqual([]);
     expect(comments(out.github)).toHaveLength(1);

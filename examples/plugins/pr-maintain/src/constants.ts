@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.26.2";
+export const GRAPH_VERSION = "0.27.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -65,8 +65,9 @@ export const GET_ISSUE: ExecutorPin = { id: "graphloom.github/get-issue", versio
 export const LIST_MILESTONES: ExecutorPin = { id: "graphloom.github/list-milestones", version: "1" };
 export const LIST_WORKFLOW_RUNS: ExecutorPin = { id: "graphloom.github/list-workflow-runs", version: "1" };
 export const APPROVE_WORKFLOW_RUN: ExecutorPin = { id: "graphloom.github/approve-workflow-run", version: "1" };
-export const LIST_COMMITS: ExecutorPin = { id: "graphloom.github/list-commits", version: "1" };
-export const GET_FILE: ExecutorPin = { id: "graphloom.github/get-file", version: "1" };
+/** Which workflow files a waiting run uses (§22): one commit with its workflow files, and the base's versions by when they landed. */
+export const GET_COMMIT: ExecutorPin = { id: "graphloom.github/get-commit", version: "1" };
+export const LIST_BRANCH_VERSIONS: ExecutorPin = { id: "graphloom.github/list-branch-versions", version: "1" };
 export const LIST_ISSUE_COMMENTS: ExecutorPin = { id: "graphloom.github/list-issue-comments", version: "1" };
 export const ADD_LABELS: ExecutorPin = { id: "graphloom.github/add-labels", version: "1" };
 export const UPDATE_ISSUE: ExecutorPin = { id: "graphloom.github/update-issue", version: "1" };

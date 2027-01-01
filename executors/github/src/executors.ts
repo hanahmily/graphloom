@@ -220,6 +220,7 @@ interface RawPull extends RawIssue {
   maintainer_can_modify?: boolean;
   mergeable?: boolean | null;
   mergeable_state?: string;
+  merge_commit_sha?: string | null;
   head?: { ref?: string; sha?: string; label?: string; repo?: { full_name?: string } | null };
   base?: { ref?: string; sha?: string; label?: string; repo?: { full_name?: string } | null };
 }
@@ -428,6 +429,8 @@ export const getPull = defineExecutor<NumberInput, JobOutput>({
             maintainerCanModify: pull.maintainer_can_modify === true,
             mergeable: typeof pull.mergeable === "boolean" ? pull.mergeable : null,
             mergeableState: typeof pull.mergeable_state === "string" && pull.mergeable_state !== "" ? pull.mergeable_state.toLowerCase() : "unknown",
+            // GitHub's test merge of an open pull request into its base (null while it computes one, and on a conflict); the merge itself once merged.
+            mergeCommitSha: typeof pull.merge_commit_sha === "string" ? pull.merge_commit_sha : null,
             closes: closingReferences(`${pull.title ?? ""}\n${pull.body ?? ""}`, repository, webHost(pull.html_url)),
           },
           rateLimit: res.rateLimit,
@@ -1907,6 +1910,23 @@ interface RawWorkflowRun {
   actor?: { login?: string } | null;
   triggering_actor?: { login?: string } | null;
   pull_requests?: { number?: number }[] | null;
+  check_suite_id?: number;
+  referenced_workflows?: { path?: string; sha?: string; ref?: string }[] | null;
+}
+
+/**
+ * The commits a run's reusable workflows come from, each once: GitHub names every one with its `sha` and, when it has one, the `ref` it
+ * was found by. For a `pull_request` run's own repository that is the test merge (`refs/pull/<n>/merge`) the whole run uses.
+ */
+function referencedCommits(r: RawWorkflowRun): { repository: string; sha: string; ref: string | null }[] {
+  const seen = new Map<string, { repository: string; sha: string; ref: string | null }>();
+  for (const w of r.referenced_workflows ?? []) {
+    const repository = /^([^/@]+\/[^/@]+)\//.exec(w.path ?? "")?.[1];
+    if (repository === undefined || typeof w.sha !== "string") continue;
+    const ref = typeof w.ref === "string" && w.ref !== "" ? w.ref : null;
+    seen.set(`${repository}@${w.sha}@${ref ?? ""}`, { repository, sha: w.sha, ref });
+  }
+  return [...seen.values()];
 }
 
 const workflowRunItem = (r: RawWorkflowRun) => ({
@@ -1926,6 +1946,8 @@ const workflowRunItem = (r: RawWorkflowRun) => ({
   runStartedAt: r.run_started_at ?? null,
   actor: r.actor?.login ?? null,
   pullNumbers: (r.pull_requests ?? []).flatMap((p) => (typeof p.number === "number" ? [p.number] : [])).slice(0, 10),
+  checkSuiteId: r.check_suite_id ?? null,
+  ...((r.referenced_workflows ?? []).length > 0 ? { referencedCommits: referencedCommits(r) } : {}),
   url: r.html_url ?? null,
 });
 
@@ -1981,7 +2003,8 @@ const WORKFLOW_RUNS_SCHEMA = {
 /**
  * The workflow runs of one head commit or of one created window (`GET /repos/{o}/{r}/actions/runs`, or one workflow's
  * `.../actions/workflows/{w}/runs`), each with its event, status, conclusion (`action_required`: waiting for a maintainer's
- * approval), workflow file path, head commit, attempt and times. 0.17.0 filters by `createdFrom` and `createdBefore`
+ * approval), workflow file path, head commit, attempt and times, its check suite and, when it uses reusable workflows, the commits
+ * they come from (`referencedCommits`, 0.22.0). 0.17.0 filters by `createdFrom` and `createdBefore`
  * (GitHub's `created` is inclusive of both ends; the read drops a run created exactly at `createdBefore`), `status`,
  * `conclusion`, `event`, `branch` and `workflow`, so a scan reads one window of failures (docs/design-ci-failure-graph.md §5.3).
  * Paged; the page says whether the list is complete, so a caller that must see every run can refuse a partial one.
@@ -2693,6 +2716,8 @@ export const listReviewThreads = defineExecutor<ThreadsInput, JobOutput>({
 
 interface PullStatesInput extends RepoInput {
   base?: string;
+  /** Also name the workflow of each check suite that waits for approval, and read those workflow files from the base branches. */
+  waitingWorkflows?: boolean;
   perPage?: number;
   maxPages?: number;
   cursor?: string;
@@ -2721,7 +2746,7 @@ interface RawPullState {
   maintainerCanModify?: boolean;
   milestone?: { number?: number; title?: string } | null;
   files?: { totalCount?: number; nodes?: ({ path?: string; changeType?: string } | null)[] } | null;
-  commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null; updatedAt?: string | null; app?: { slug?: string } | null; checkRuns?: { totalCount?: number } | null } | null)[] } | null; statusCheckRollup?: { state?: string | null } | null } | null } | null)[] } | null;
+  commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ id?: string; status?: string | null; conclusion?: string | null; updatedAt?: string | null; app?: { slug?: string } | null; checkRuns?: { totalCount?: number } | null } | null)[] } | null; statusCheckRollup?: { state?: string | null } | null } | null } | null)[] } | null;
   isMergeQueueEnabled?: boolean;
   mergeQueueEntry?: RawQueueEntry | null;
   latestReviews?: RawLatestReviews | null;
@@ -2745,7 +2770,7 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
         headRefName headRefOid headRepository { nameWithOwner } isCrossRepository baseRefName baseRefOid
         mergeable mergeStateStatus maintainerCanModify
         files(first: 100) { totalCount nodes { path changeType } }
-        commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion updatedAt app { slug } checkRuns { totalCount } } } statusCheckRollup { state } } } }
+        commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { id status conclusion updatedAt app { slug } checkRuns { totalCount } } } statusCheckRollup { state } } } }
         latestReviews(first: 20) { nodes { state authorAssociation author { login } commit { oid } } }
         latestOpinionatedReviews(first: 20) { nodes { state authorAssociation author { login } commit { oid } } }
         isMergeQueueEnabled mergeQueueEntry { ${QUEUE_ENTRY_FIELDS} }
@@ -2761,7 +2786,85 @@ function latestReviewItems(reviews: RawLatestReviews | null | undefined) {
   );
 }
 
-function pullStateItem(p: RawPullState) {
+/** A waiting check suite's workflow: the event its run is for, and its file's path. */
+interface SuiteWorkflow {
+  event: string;
+  path: string;
+}
+
+/** A base branch as it is now: its head, the object at `.github`, and the workflow files the waiting suites are of. `problem`: it could not be read. */
+interface WaitingBase {
+  ref: string;
+  sha: string | null;
+  github: string | null;
+  workflows: { path: string; found: boolean; text: string | null; reason?: string }[];
+  problem?: string;
+}
+
+/** Base branches and workflow files one listing reads at most, suites one query names, and the characters of text in all (a loop's read is bounded). */
+const MAX_WAITING_BASES = 5;
+const MAX_WAITING_FILES = 20;
+const SUITES_PER_QUERY = 100;
+const MAX_WAITING_SUITES = 1_000;
+const MAX_WAITING_TEXT = 64_000;
+const WORKFLOW_PATH = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+
+/**
+ * Which workflow each waiting check suite is of, and those files as the base branches have them now (docs/design-pr-maintain.md §22.3).
+ * Beside the listing, never instead of it: what cannot be read is left out (a suite without a workflow, a base with a `problem`), and a
+ * caller then takes the suite for one that waits. Only a rate limit fails the read.
+ */
+async function waitingWorkflowsOf(client: GitHubClientOptions, input: RepoInput, pulls: readonly RawPullState[]): Promise<{ suites: Map<string, SuiteWorkflow>; bases: WaitingBase[] }> {
+  const suites = new Map<string, SuiteWorkflow>();
+  const waiting = pulls.flatMap((p) => (p.commits?.nodes?.at(-1)?.commit?.checkSuites?.nodes ?? []).flatMap((c) => (c !== null && c.conclusion === "ACTION_REQUIRED" && typeof c.id === "string" ? [{ id: c.id, base: p.baseRefName ?? "" }] : [])));
+  const tolerant = async <T>(read: () => Promise<T>): Promise<T | { error: string }> => {
+    try {
+      return await read();
+    } catch (err) {
+      if (err instanceof GitHubRateLimitError) throw err;
+      return { error: errorText(err).slice(0, 200) };
+    }
+  };
+  const ids = waiting.slice(0, MAX_WAITING_SUITES).map((w) => w.id);
+  for (let i = 0; i < ids.length; i += SUITES_PER_QUERY) {
+    const res = await tolerant(() => githubGraphql<{ nodes?: ({ id?: string; workflowRun?: { event?: string; file?: { path?: string } | null } | null } | null)[] }>(client, `query($ids: [ID!]!) { nodes(ids: $ids) { ... on CheckSuite { id workflowRun { event file { path } } } } }`, { ids: ids.slice(i, i + SUITES_PER_QUERY) }));
+    if ("error" in res) continue;
+    for (const n of res.data.nodes ?? []) if (typeof n?.id === "string" && typeof n.workflowRun?.event === "string" && typeof n.workflowRun.file?.path === "string") suites.set(n.id, { event: n.workflowRun.event, path: n.workflowRun.file.path });
+  }
+  const bases: WaitingBase[] = [];
+  let room = MAX_WAITING_TEXT;
+  for (const ref of [...new Set(waiting.map((w) => w.base))].filter(isBranchName).slice(0, MAX_WAITING_BASES)) {
+    const paths = [...new Set(waiting.flatMap((w) => (w.base === ref && suites.has(w.id) ? [suites.get(w.id)!.path] : [])))].filter((p) => WORKFLOW_PATH.test(p)).sort().slice(0, MAX_WAITING_FILES);
+    const res = await tolerant(async () => {
+      const head = (await githubGraphql<{ repository: { head: { oid?: string } | null } | null }>(client, `query($owner: String!, $name: String!, $at: String!) { repository(owner: $owner, name: $name) { head: object(expression: $at) { oid } } }`, { owner: input.owner, name: input.repo, at: `refs/heads/${ref}` })).data.repository?.head?.oid;
+      if (head === undefined) throw new Error(`no branch ${ref}`);
+      // Everything of one commit; `workflows` is read too, so a file that is not there is known from a directory that is.
+      const files = (await githubGraphql<{ repository: { github: { oid?: string } | null; workflows: { __typename?: string; entries?: { name: string; mode?: number }[] | null } | null } & Record<string, unknown> }>(
+        client,
+        `query($owner: String!, $name: String!, $github: String!, $workflows: String!${paths.map((_, k) => `, $f${k}: String!`).join("")}) { repository(owner: $owner, name: $name) { github: object(expression: $github) { oid } workflows: object(expression: $workflows) { __typename ... on Tree { entries { name mode } } }${paths.map((_, k) => ` f${k}: object(expression: $f${k}) { ${BLOB_FIELDS} }`).join("")} } }`,
+        { owner: input.owner, name: input.repo, github: `${head}:.github`, workflows: `${head}:.github/workflows`, ...Object.fromEntries(paths.map((p, k) => [`f${k}`, `${head}:${p}`])) },
+      )).data.repository;
+      return { head, files };
+    });
+    if ("error" in res) { bases.push({ ref, sha: null, github: null, workflows: [], problem: res.error }); continue; }
+    const listed = res.files.workflows?.__typename === "Tree" ? (res.files.workflows.entries ?? []) : [];
+    bases.push({
+      ref,
+      sha: res.head,
+      github: res.files.github?.oid ?? null,
+      workflows: paths.map((path, k) => {
+        const entry = listed.find((e) => `.github/workflows/${e.name}` === path);
+        if (entry === undefined) return { path, found: false, text: null };
+        const read = blobText(entry.mode, res.files[`f${k}`] as RawBlob | null, room);
+        room -= read.text?.length ?? 0;
+        return { path, found: true, ...read };
+      }),
+    });
+  }
+  return { suites, bases };
+}
+
+function pullStateItem(p: RawPullState, workflows?: ReadonlyMap<string, SuiteWorkflow>) {
   const mergeable = p.mergeable === "MERGEABLE" ? "mergeable" : p.mergeable === "CONFLICTING" ? "conflicting" : "unknown";
   return {
     number: p.number ?? 0,
@@ -2796,7 +2899,7 @@ function pullStateItem(p: RawPullState) {
     // The head commit's check suites, with the app each is for and how many check runs it has (null when GitHub did not say);
     // `action_required` is a workflow run waiting for a maintainer's approval.
     checkSuites: (p.commits?.nodes?.at(-1)?.commit?.checkSuites?.nodes ?? []).flatMap((c) =>
-      c === null ? [] : [{ status: typeof c.status === "string" ? c.status.toLowerCase() : null, conclusion: typeof c.conclusion === "string" ? c.conclusion.toLowerCase() : null, updatedAt: typeof c.updatedAt === "string" ? c.updatedAt : null, app: typeof c.app?.slug === "string" ? c.app.slug : null, checkRuns: typeof c.checkRuns?.totalCount === "number" ? c.checkRuns.totalCount : null }],
+      c === null ? [] : [{ status: typeof c.status === "string" ? c.status.toLowerCase() : null, conclusion: typeof c.conclusion === "string" ? c.conclusion.toLowerCase() : null, updatedAt: typeof c.updatedAt === "string" ? c.updatedAt : null, app: typeof c.app?.slug === "string" ? c.app.slug : null, checkRuns: typeof c.checkRuns?.totalCount === "number" ? c.checkRuns.totalCount : null, ...(workflows !== undefined && c.conclusion === "ACTION_REQUIRED" ? { workflow: workflows.get(c.id ?? "") ?? null } : {}) }],
     ),
     // GitHub's rollup of the head's checks and commit statuses: `success`, `failure`, `error`, `pending` or `expected`; null when the head has none.
     ciState: typeof p.commits?.nodes?.at(-1)?.commit?.statusCheckRollup?.state === "string" ? p.commits.nodes.at(-1)!.commit!.statusCheckRollup!.state!.toLowerCase() : null,
@@ -2812,7 +2915,9 @@ function pullStateItem(p: RawPullState) {
  * up to date: its head (branch, commit, repository, whether it comes from a fork), its base branch, and GitHub's own
  * merge state (`mergeable`: mergeable, conflicting or unknown while GitHub computes it; `mergeState`: GitHub's
  * `mergeStateStatus` lower-cased, `behind` when branch protection requires an up-to-date head it does not have, `dirty`
- * on a conflict). One GraphQL query per page of up to 100; cursors are GraphQL's opaque ones.
+ * on a conflict). One GraphQL query per page of up to 100; cursors are GraphQL's opaque ones. With `waitingWorkflows` (0.22.0) a few
+ * more: each check suite that waits for approval names its workflow (`workflow: { event, path }`, null when GitHub does not say), and
+ * `bases` holds each of their base branches as it is now, its head, the object at `.github` and those workflow files.
  */
 export const listPullStates = defineExecutor<PullStatesInput, JobOutput>({
   id: "graphloom.github/list-pull-states",
@@ -2826,19 +2931,22 @@ export const listPullStates = defineExecutor<PullStatesInput, JobOutput>({
       perPage: PAGE_PROPERTIES.perPage,
       maxPages: PAGE_PROPERTIES.maxPages,
       cursor: { type: "string", pattern: THREAD_CURSOR_PATTERN, description: "The nextCursor of an earlier incomplete page." },
+      waitingWorkflows: { type: "boolean", description: "Also name the workflow and event of each check suite that waits for approval (action_required), and return those workflow files as the pull requests' base branches have them now (bases)." },
     },
     { perPage: 100 },
   ),
   inputSchema: (v): v is PullStatesInput =>
     isRepoInput(v) &&
     (field(v, "base") === undefined || (typeof field(v, "base") === "string" && /^[A-Za-z0-9_.\/-]{1,255}$/.test(field(v, "base") as string) && !(field(v, "base") as string).includes(".."))) &&
+    (field(v, "waitingWorkflows") === undefined || typeof field(v, "waitingWorkflows") === "boolean") &&
     isPageInput({ perPage: field(v, "perPage"), maxPages: field(v, "maxPages") }) &&
     (field(v, "cursor") === undefined || (typeof field(v, "cursor") === "string" && new RegExp(THREAD_CURSOR_PATTERN).test(field(v, "cursor") as string))),
   async execute(input, ctx) {
-    const query = { owner: input.owner, repo: input.repo, perPage: input.perPage ?? 100, ...(input.base !== undefined ? { base: input.base } : {}) };
+    const query = { owner: input.owner, repo: input.repo, perPage: input.perPage ?? 100, ...(input.base !== undefined ? { base: input.base } : {}), ...(input.waitingWorkflows === true ? { waitingWorkflows: true } : {}) };
     return runRead(ctx, "list-pull-states", query, async (client) => {
       const maxPages = input.maxPages ?? 1;
       const items: ReturnType<typeof pullStateItem>[] = [];
+      const raws: RawPullState[] = [];
       let cursor: string | null = input.cursor ?? null;
       let pagesFetched = 0;
       let rateLimit: RateLimitSnapshot = {};
@@ -2854,15 +2962,17 @@ export const listPullStates = defineExecutor<PullStatesInput, JobOutput>({
         rateLimit = res.rateLimit;
         const pulls = res.data.repository?.pullRequests;
         if (pulls === undefined) throw new GitHubHttpError(`GitHub GraphQL returned 404: no repository ${input.owner}/${input.repo}`, 404);
-        for (const p of pulls.nodes) if (p !== null && typeof p.number === "number") items.push(pullStateItem(p));
+        for (const p of pulls.nodes) if (p !== null && typeof p.number === "number") raws.push(p);
         pagesFetched += 1;
         more = pulls.pageInfo.hasNextPage;
         cursor = pulls.pageInfo.endCursor;
       }
+      const waiting = input.waitingWorkflows === true ? await waitingWorkflowsOf(client, input, raws) : undefined;
+      items.push(...raws.map((p) => pullStateItem(p, waiting?.suites)));
       const page = { startCursor: input.cursor ?? "start", nextCursor: more ? cursor : null, pagesFetched, perPage: query.perPage, complete: !more };
       return {
         summary: `listed ${items.length} open pull requests with their merge state; ${page.complete ? "complete" : `more after cursor ${page.nextCursor}`}`,
-        github: { items, page, rateLimit },
+        github: { items, ...(waiting !== undefined ? { bases: waiting.bases } : {}), page, rateLimit },
       };
     });
   },
@@ -2947,6 +3057,8 @@ interface CompareInput extends RepoInput {
   head: string;
   /** Files whose added and removed lines are returned in full (a changelog); every file always gets its content id. */
   linesOf?: string[];
+  /** Also say each file's mode before and after, for a `head` that is a commit: GitHub's compare does not show a changed one. */
+  modes?: boolean;
   perPage?: number;
   maxPages?: number;
 }
@@ -2966,12 +3078,43 @@ export function patchId(patch: string): string {
   return createHash("sha256").update(lines.join("\n")).digest("hex");
 }
 
+/** As `patchId`, but nothing of a line is ignored: only the hunks' positions are left out. Two diffs with the same one change the same text. */
+export function exactPatchId(patch: string): string {
+  return createHash("sha256").update(patch.split("\n").map((l) => (l.startsWith("@@") ? "@@" : l)).join("\n")).digest("hex");
+}
+
+/** Directories one GraphQL query lists. */
+const TREES_PER_QUERY = 50;
+
+/** The mode of each of `paths` at a commit, from the entries of the directories that hold them (GraphQL; one query per 50 directories). */
+async function modesAt(client: GitHubClientOptions, input: RepoInput, commit: string, paths: readonly string[]): Promise<Map<string, string>> {
+  const wanted = new Set(paths);
+  const directories = [...new Set(paths.map((p) => p.split("/").slice(0, -1).join("/")))];
+  const out = new Map<string, string>();
+  for (let i = 0; i < directories.length; i += TREES_PER_QUERY) {
+    const slice = directories.slice(i, i + TREES_PER_QUERY);
+    const res = await githubGraphql<{ repository: Record<string, { entries?: { name: string; mode?: number }[] | null } | null> | null }>(
+      client,
+      `query($owner: String!, $name: String!${slice.map((_, k) => `, $d${k}: String!`).join("")}) { repository(owner: $owner, name: $name) {${slice.map((_, k) => ` d${k}: object(expression: $d${k}) { ... on Tree { entries { name mode } } }`).join("")} } }`,
+      { owner: input.owner, name: input.repo, ...Object.fromEntries(slice.map((d, k) => [`d${k}`, `${commit}:${d}`])) },
+    );
+    slice.forEach((d, k) => {
+      for (const e of res.data.repository?.[`d${k}`]?.entries ?? []) {
+        const path = d === "" ? e.name : `${d}/${e.name}`;
+        if (wanted.has(path) && typeof e.mode === "number") out.set(path, e.mode.toString(8).padStart(6, "0"));
+      }
+    });
+  }
+  return out;
+}
+
 /**
  * The change a commit makes against a base (`GET /compare/{base}...{head}`: from the merge base of the two to the head), as
  * content ids, so a caller compares two heads' changes without holding their diffs: per file its path, status, previous path,
- * the new blob's sha and the patch's id (`patchId`; null where GitHub omitted the patch of a binary or very large diff, which a
- * caller must then treat as unreadable). For the paths in `linesOf` the added and removed lines are returned too. `complete` is false
- * when GitHub's file list was cut (the compare lists at most 300 files).
+ * the new blob's sha and the patch's id (`patchId`, and `exactPatchId`, which ignores no whitespace; null where GitHub omitted the
+ * patch of a binary or very large diff, which a caller must then tell apart by the blob and the line counts, or treat as unreadable). For the paths in `linesOf` the added and removed lines are returned too. `complete` is false
+ * when GitHub's file list was cut (the compare lists at most 300 files). With `modes` (0.22.0) each file has its `mode` at the head and its
+ * `previousMode` at the merge base as Git writes them ("100644", "100755", "120000"), null where it is not there.
  */
 export const compareCommits = defineExecutor<CompareInput, JobOutput>({
   id: "graphloom.github/compare-commits",
@@ -2980,7 +3123,7 @@ export const compareCommits = defineExecutor<CompareInput, JobOutput>({
   capabilities: ["network:github"],
   ...readShape(
     ["base", "head"],
-    { base: { type: "string", pattern: "^[A-Za-z0-9_./:-]{1,255}$" }, head: { type: "string", pattern: "^[A-Za-z0-9_./:-]{1,255}$" }, linesOf: { type: "array", maxItems: 5, items: { type: "string", minLength: 1, maxLength: 1000 } }, perPage: PAGE_PROPERTIES.perPage, maxPages: PAGE_PROPERTIES.maxPages },
+    { base: { type: "string", pattern: "^[A-Za-z0-9_./:-]{1,255}$" }, head: { type: "string", pattern: "^[A-Za-z0-9_./:-]{1,255}$" }, linesOf: { type: "array", maxItems: 5, items: { type: "string", minLength: 1, maxLength: 1000 } }, modes: { type: "boolean", description: "Also return each file's mode at the merge base and at head, which must then be a commit." }, perPage: PAGE_PROPERTIES.perPage, maxPages: PAGE_PROPERTIES.maxPages },
     { base: "main", head: "a".repeat(40), linesOf: ["CHANGES.md"] },
   ),
   inputSchema: (v): v is CompareInput =>
@@ -2988,10 +3131,11 @@ export const compareCommits = defineExecutor<CompareInput, JobOutput>({
     isRef(field(v, "base")) &&
     isRef(field(v, "head")) &&
     (field(v, "linesOf") === undefined || (Array.isArray(field(v, "linesOf")) && (field(v, "linesOf") as unknown[]).length <= 5 && (field(v, "linesOf") as unknown[]).every(isFilePath))) &&
+    (field(v, "modes") === undefined || (typeof field(v, "modes") === "boolean" && (field(v, "modes") === false || SHA40.test(String(field(v, "head")))))) &&
     isPageInput(v),
   async execute(input, ctx) {
     const perPage = input.perPage ?? 100;
-    const query = { owner: input.owner, repo: input.repo, base: input.base, head: input.head, perPage };
+    const query = { owner: input.owner, repo: input.repo, base: input.base, head: input.head, perPage, ...(input.modes === true ? { modes: true } : {}) };
     return runRead(ctx, "compare-commits", query, async (client) => {
       const segment = (ref: string): string => ref.split("/").map(encodeURIComponent).join("/");
       const maxPages = input.maxPages ?? 4;
@@ -3008,6 +3152,11 @@ export const compareCommits = defineExecutor<CompareInput, JobOutput>({
         more = res.nextPage !== undefined && got.length > 0;
       }
       const linesOf = new Set(input.linesOf ?? []);
+      const before = (f: RawCompareFile): string => f.previous_filename ?? f.filename;
+      const listed = files.slice(0, COMPARE_FILES_LIMIT);
+      const mergeBase = first?.merge_base_commit?.sha;
+      const modes = input.modes === true ? await modesAt(client, input, input.head, listed.filter((f) => f.status !== "removed").map((f) => f.filename)) : undefined;
+      const previousModes = input.modes === true && mergeBase !== undefined ? await modesAt(client, input, mergeBase, listed.filter((f) => f.status !== "added").map(before)) : undefined;
       const items = files.map((f) => {
         const lines = linesOf.has(f.filename) && f.patch !== undefined ? changedLines(f.patch) : undefined;
         return {
@@ -3016,7 +3165,11 @@ export const compareCommits = defineExecutor<CompareInput, JobOutput>({
           previousPath: f.previous_filename ?? null,
           blobSha: f.sha ?? null,
           patchId: f.patch !== undefined ? patchId(f.patch) : null,
+          exactPatchId: f.patch !== undefined ? exactPatchId(f.patch) : null,
           patchOmitted: f.patch === undefined && (f.additions ?? 0) + (f.deletions ?? 0) > 0,
+          additions: f.additions ?? null,
+          deletions: f.deletions ?? null,
+          ...(modes !== undefined ? { mode: modes.get(f.filename) ?? null, previousMode: previousModes?.get(before(f)) ?? null } : {}),
           ...(linesOf.has(f.filename) ? { added: lines?.added ?? null, removed: lines?.removed ?? null } : {}),
         };
       });
@@ -3032,6 +3185,250 @@ export const compareCommits = defineExecutor<CompareInput, JobOutput>({
           page: { complete, pagesFetched: Math.min(maxPages, Math.ceil(files.length / perPage) || 1), perPage, limitReached: files.length >= COMPARE_FILES_LIMIT },
           rateLimit,
         },
+      };
+    });
+  },
+});
+
+// ---------------------------------------------------------------------------
+// The workflow version a run uses (docs/design-pr-maintain.md §22): one commit and its workflow files, and a branch's versions by
+// when they landed.
+
+interface GetCommitInput extends RepoInput {
+  /** A branch, read at its head; or `commit`. Exactly one of the two. */
+  branch?: string;
+  commit?: string;
+  /** Also return the files directly in this directory at that commit, with their text. */
+  directory?: string;
+}
+
+interface RawBlob {
+  __typename?: string;
+  byteSize?: number;
+  isBinary?: boolean | null;
+  isTruncated?: boolean;
+  text?: string | null;
+}
+
+interface RawTreeEntry {
+  name: string;
+  type: string;
+  mode?: number;
+  oid: string;
+  object?: RawBlob | null;
+}
+
+interface RawCommitObject {
+  __typename?: string;
+  oid?: string;
+  committedDate?: string;
+  parents?: { totalCount?: number; nodes?: ({ oid?: string } | null)[] };
+}
+
+/** Git's mode of a symbolic link, whose blob is the path it points to and not the file's text. */
+const SYMLINK_MODE = 0o120000;
+/** Files one `get-commit` returns of a directory, and the characters of text in all. */
+const MAX_DIRECTORY_FILES = 200;
+const MAX_DIRECTORY_TEXT = 2_000_000;
+const BLOB_FIELDS = "... on Blob { byteSize isBinary isTruncated text }";
+
+/** A blob's text, or why it is not returned. */
+function blobText(mode: number | undefined, blob: RawBlob | null | undefined, room: number): { text: string } | { text: null; reason: string } {
+  if (mode === SYMLINK_MODE) return { text: null, reason: "symbolic-link" };
+  if (blob === null || blob === undefined || typeof blob.byteSize !== "number") return { text: null, reason: "not-a-file" };
+  if (blob.byteSize > MAX_FILE_BYTES || blob.isTruncated === true) return { text: null, reason: "too-large" };
+  if (blob.isBinary === true || typeof blob.text !== "string") return { text: null, reason: "not-text" };
+  if (blob.text.length > room) return { text: null, reason: "too-large" };
+  return { text: blob.text };
+}
+
+const SHA40 = /^[0-9a-f]{40}$/;
+const isBranchName = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_.\/-]{1,255}$/.test(v) && !v.includes("..");
+
+/**
+ * One commit: its parents and, with `directory`, the files directly in that directory at it, each with its blob and text (`text: null`
+ * and a `reason` for one that is not a readable text file). `branch` reads the branch's head, and the item says which commit that is, so
+ * everything returned is of one commit. A commit, or a directory, that is not there is an answer (`found: false`, `directory.sha: null`),
+ * not a failed read. GraphQL: one query, and with a directory one for its entries and one for the texts the limits allow.
+ */
+export const getCommit = defineExecutor<GetCommitInput, JobOutput>({
+  id: "graphloom.github/get-commit",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    [],
+    {
+      branch: { type: "string", pattern: "^[A-Za-z0-9_.\\/-]{1,255}$", description: "The branch whose head commit is read; give this or commit." },
+      commit: { type: "string", pattern: "^[0-9a-f]{40}$", description: "The commit read; give this or branch." },
+      directory: { type: "string", minLength: 1, maxLength: 1_000, description: "Also return the text files directly in this directory at that commit." },
+    },
+    { branch: "main", directory: ".github/workflows" },
+  ),
+  inputSchema: (v): v is GetCommitInput =>
+    isRepoInput(v) &&
+    (field(v, "branch") === undefined ? typeof field(v, "commit") === "string" && SHA40.test(field(v, "commit") as string) : field(v, "commit") === undefined && isBranchName(field(v, "branch"))) &&
+    (field(v, "directory") === undefined || isFilePath(field(v, "directory"))),
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, ...(input.branch !== undefined ? { branch: input.branch } : { commit: input.commit }), ...(input.directory !== undefined ? { directory: input.directory } : {}) };
+    return runRead(ctx, "get-commit", query, async (client) => {
+      const at = input.branch !== undefined ? `refs/heads/${input.branch}` : input.commit!;
+      const what = input.branch ?? input.commit!.slice(0, 12);
+      const res = await githubGraphql<{ repository: { commit: RawCommitObject | null } | null }>(
+        client,
+        `query($owner: String!, $name: String!, $at: String!) { repository(owner: $owner, name: $name) { commit: object(expression: $at) { __typename oid ... on Commit { committedDate parents(first: 10) { totalCount nodes { oid } } } } } }`,
+        { owner: input.owner, name: input.repo, at },
+      );
+      const commit = res.data.repository?.commit;
+      if (commit === null || commit === undefined || commit.__typename !== "Commit" || typeof commit.oid !== "string") {
+        return { summary: `${what} is not a commit of ${input.owner}/${input.repo}`, github: { item: { found: false, ...query }, rateLimit: res.rateLimit } };
+      }
+      const parents = (commit.parents?.nodes ?? []).flatMap((p) => (typeof p?.oid === "string" ? [p.oid] : []));
+      const item = { found: true, sha: commit.oid, committedAt: commit.committedDate ?? null, parents, parentCount: commit.parents?.totalCount ?? parents.length };
+      if (input.directory === undefined) return { summary: `read commit ${commit.oid.slice(0, 12)} (${parents.length} parent(s))`, github: { item, rateLimit: res.rateLimit } };
+      const listed = await githubGraphql<{ repository: { tree: { __typename?: string; oid?: string; entries?: RawTreeEntry[] | null } | null } | null }>(
+        client,
+        `query($owner: String!, $name: String!, $tree: String!) { repository(owner: $owner, name: $name) { tree: object(expression: $tree) { __typename oid ... on Tree { entries { name type mode oid object { ... on Blob { byteSize } } } } } } }`,
+        { owner: input.owner, name: input.repo, tree: `${commit.oid}:${input.directory}` },
+      );
+      const tree = listed.data.repository?.tree ?? null;
+      const entries = tree?.__typename === "Tree" ? (tree.entries ?? []).filter((e) => e.type === "blob") : [];
+      const kept = entries.slice(0, MAX_DIRECTORY_FILES);
+      // Sizes first, so the texts asked for are never more than the limits allow.
+      let bytes = MAX_DIRECTORY_TEXT;
+      const asked = kept.map((e) => {
+        const size = e.object?.byteSize;
+        const fits = e.mode !== SYMLINK_MODE && typeof size === "number" && size <= MAX_FILE_BYTES && size <= bytes;
+        if (fits) bytes -= size;
+        return fits;
+      });
+      const indexes = kept.flatMap((_, k) => (asked[k] ? [k] : []));
+      const texts = indexes.length === 0 ? {} : (await githubGraphql<{ repository: Record<string, RawBlob | null> | null }>(
+        client,
+        `query($owner: String!, $name: String!${indexes.map((k) => `, $f${k}: String!`).join("")}) { repository(owner: $owner, name: $name) {${indexes.map((k) => ` f${k}: object(expression: $f${k}) { ${BLOB_FIELDS} }`).join("")} } }`,
+        { owner: input.owner, name: input.repo, ...Object.fromEntries(indexes.map((k) => [`f${k}`, `${commit.oid}:${input.directory}/${kept[k]!.name}`])) },
+      )).data.repository ?? {};
+      const files = kept.map((e, k) => {
+        const size = e.object?.byteSize ?? null;
+        const read = asked[k] ? blobText(e.mode, texts[`f${k}`], MAX_DIRECTORY_TEXT) : e.mode === SYMLINK_MODE ? { text: null, reason: "symbolic-link" } : size === null ? { text: null, reason: "not-a-file" } : { text: null, reason: "too-large" };
+        return { path: `${input.directory}/${e.name}`, sha: e.oid, size, ...read };
+      });
+      // Nothing at the path is a directory with no file; something there that is not a directory is not one that was read.
+      const complete = (tree === null || tree.__typename === "Tree") && entries.length <= MAX_DIRECTORY_FILES;
+      return {
+        summary: `read commit ${commit.oid.slice(0, 12)} and ${files.length} file(s) in ${input.directory}${complete ? "" : " (not all of it)"}`,
+        github: { item: { ...item, directory: { path: input.directory, sha: tree?.oid ?? null, complete, files } }, rateLimit: listed.rateLimit },
+      };
+    });
+  },
+});
+
+interface BranchVersionsInput extends RepoInput {
+  branch: string;
+  /** Every version the branch had at or after this time is listed. */
+  since: string;
+  /** Also say which object is at this path in each version. */
+  path?: string;
+  maxPages?: number;
+}
+
+interface RawActivity {
+  before?: string;
+  after?: string;
+  ref?: string;
+  timestamp?: string;
+  activity_type?: string;
+}
+
+/** Versions one `list-branch-versions` returns at most, and how many one GraphQL query looks up. */
+const MAX_BRANCH_VERSIONS = 200;
+const VERSIONS_PER_QUERY = 50;
+const ZERO_SHA = "0".repeat(40);
+
+/**
+ * The commits a branch pointed to from `since` until now, newest first, by when each landed on it (`GET /repos/{o}/{r}/activity?ref=`).
+ * A commit's own dates do not say that: a merge queue makes the commit long before the branch moves to it. The last item is the version
+ * in force at `since` (`landedAt: null` when the update that made it was not listed). With `path`, `pathSha` is the object at that path in
+ * the version (null when there is none), so a caller sees which updates changed it.
+ *
+ * `page.complete` is true only when the list is provably whole: every update since then was read, each starts where the one before it
+ * ended, the newest ends at the branch's head, and every version's commit could be read.
+ */
+export const listBranchVersions = defineExecutor<BranchVersionsInput, JobOutput>({
+  id: "graphloom.github/list-branch-versions",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    ["branch", "since"],
+    {
+      branch: { type: "string", pattern: "^[A-Za-z0-9_.\\/-]{1,255}$" },
+      since: { type: "string", minLength: 1, maxLength: 40, description: "Every version the branch had at or after this ISO 8601 time." },
+      path: { type: "string", minLength: 1, maxLength: 1_000, description: "Also return the object at this path in each version." },
+      maxPages: { ...PAGE_PROPERTIES.maxPages, description: "Pages of 100 updates this read fetches at most; 2 when absent." },
+    },
+    { branch: "main", since: "2026-12-31T08:00:00Z", path: ".github" },
+  ),
+  inputSchema: (v): v is BranchVersionsInput => isRepoInput(v) && isBranchName(field(v, "branch")) && isTimestamp(field(v, "since")) && (field(v, "path") === undefined || isFilePath(field(v, "path"))) && isPageInput({ maxPages: field(v, "maxPages") }),
+  async execute(input, ctx) {
+    const since = Date.parse(input.since);
+    const query = { owner: input.owner, repo: input.repo, branch: input.branch, since: input.since, ...(input.path !== undefined ? { path: input.path } : {}) };
+    return runRead(ctx, "list-branch-versions", query, async (client) => {
+      // The head first: an update that lands between the two reads is then in the list and newer than this head, never missing from it.
+      const headOf = await githubGraphql<{ repository: { head: { oid?: string } | null } | null }>(client, `query($owner: String!, $name: String!, $at: String!) { repository(owner: $owner, name: $name) { head: object(expression: $at) { oid } } }`, { owner: input.owner, name: input.repo, at: `refs/heads/${input.branch}` });
+      const head = headOf.data.repository?.head?.oid;
+      if (head === undefined) throw new GitHubHttpError(`GitHub GraphQL returned 404: no branch ${input.branch} in ${input.owner}/${input.repo}`, 404);
+      const problems: string[] = [];
+      const updates: { before: string; after: string; landedAt: string; type: string | null }[] = [];
+      let reached = false;
+      let after: string | undefined;
+      let more = true;
+      let pagesFetched = 0;
+      for (; more && !reached && pagesFetched < (input.maxPages ?? 2); pagesFetched += 1) {
+        const params = new URLSearchParams({ ref: `refs/heads/${input.branch}`, direction: "desc", per_page: "100", ...(after !== undefined ? { after } : {}) });
+        const res = await githubRequest<RawActivity[]>(client, "GET", `/repos/${repoPath(input)}/activity?${params}`);
+        for (const a of res.data) {
+          if (typeof a.before !== "string" || typeof a.after !== "string" || !isTimestamp(a.timestamp)) { problems.push("an update could not be read"); continue; }
+          updates.push({ before: a.before, after: a.after, landedAt: a.timestamp, type: a.activity_type ?? null });
+          // The update in force at `since` closes the list: everything older is superseded before it.
+          if (Date.parse(a.timestamp) <= since) { reached = true; break; }
+        }
+        after = res.nextAfter;
+        more = after !== undefined;
+      }
+      if (!reached && more) problems.push("there are more updates than were read");
+      if (updates.length === 0) problems.push("GitHub lists no update of the branch");
+      if (updates.some((u, i) => i > 0 && updates[i - 1]!.before !== u.after)) problems.push("the updates do not follow one another");
+      if (updates.length > 0 && !updates.some((u) => u.after === head)) problems.push("the branch's head is not among the updates");
+      const versions: { commit: string; landedAt: string | null; type: string | null }[] = updates.map((u) => ({ commit: u.after, landedAt: u.landedAt, type: u.type }));
+      const oldest = updates.at(-1);
+      // The whole history was read and none is as old as `since`: what the oldest update replaced was in force then.
+      if (!reached && !more && oldest !== undefined && oldest.before !== ZERO_SHA) versions.push({ commit: oldest.before, landedAt: null, type: null });
+      if (versions.length > MAX_BRANCH_VERSIONS) problems.push(`there are more than ${MAX_BRANCH_VERSIONS} versions`);
+      const kept = versions.slice(0, MAX_BRANCH_VERSIONS);
+      const items: { commit: string; landedAt: string | null; type: string | null; pathSha?: string | null }[] = [];
+      let rateLimit = headOf.rateLimit;
+      for (let i = 0; i < kept.length; i += VERSIONS_PER_QUERY) {
+        const slice = kept.slice(i, i + VERSIONS_PER_QUERY);
+        if (input.path === undefined) { items.push(...slice); continue; }
+        const path = input.path;
+        const declared = slice.map((_, k) => `$c${k}: String!, $p${k}: String!`).join(", ");
+        const fields = slice.map((_, k) => `c${k}: object(expression: $c${k}) { oid } p${k}: object(expression: $p${k}) { oid }`).join(" ");
+        const res = await githubGraphql<{ repository: Record<string, { oid?: string } | null> | null }>(client, `query($owner: String!, $name: String!, ${declared}) { repository(owner: $owner, name: $name) { ${fields} } }`, {
+          owner: input.owner,
+          name: input.repo,
+          ...Object.fromEntries(slice.flatMap((v, k) => [[`c${k}`, v.commit], [`p${k}`, `${v.commit}:${path}`]])),
+        });
+        rateLimit = res.rateLimit;
+        slice.forEach((v, k) => {
+          if (res.data.repository?.[`c${k}`]?.oid !== v.commit) problems.push(`commit ${v.commit.slice(0, 12)} could not be read`);
+          items.push({ ...v, pathSha: res.data.repository?.[`p${k}`]?.oid ?? null });
+        });
+      }
+      const complete = problems.length === 0;
+      return {
+        summary: `${input.branch} had ${items.length} version(s) since ${input.since}${complete ? "" : `; the list is not complete: ${problems.slice(0, 3).join("; ")}`}`,
+        github: { head, items, page: { complete, pagesFetched, ...(complete ? {} : { problems: [...new Set(problems)].slice(0, 10) }) }, rateLimit },
       };
     });
   },
@@ -3134,6 +3531,8 @@ export const executors = [
   listCommits,
   listReviewDismissals,
   compareCommits,
+  getCommit,
+  listBranchVersions,
   listQueueHistory,
   createIssueComment,
   createPull,

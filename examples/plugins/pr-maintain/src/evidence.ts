@@ -242,6 +242,19 @@ export function withoutRetried(results: readonly JobResult[], stale: (record: Ev
   return results.filter((r, i) => r.failure === undefined || (i === results.length - 1 && !stale(r.record)));
 }
 
+/** How a read was paged or waited for, which says nothing of what it asked; whether it was read whole is in its `page`. */
+const PAGING = new Set(["perPage", "maxPages", "waitMs", "pollMs"]);
+
+/**
+ * Whether a read asked exactly what `input` asks (the `query` a GitHub read records): the same repository, the same object, no other filter.
+ * A supervisor's or an operator's read in the same node may be of something else. One that recorded no query (a failure) answers anything: it
+ * is no evidence but of the failure.
+ */
+export function answers(result: JobResult, input: Record<string, unknown>): boolean {
+  const query = result.github?.query;
+  return !isObject(query) || [...new Set([...Object.keys(query), ...Object.keys(input)])].every((key) => PAGING.has(key) || (query[key] ?? null) === (input[key] ?? null));
+}
+
 export const short = (commit: string): string => commit.slice(0, 12);
 export const clip = (text: string, max: number): string => (text.trim().length <= max ? text.trim() : `${text.trim().slice(0, max)}…`);
 

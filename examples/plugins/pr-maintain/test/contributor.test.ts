@@ -362,7 +362,8 @@ describe("Update, Approve and Hold", () => {
     const p = pull();
     expect(approving([], p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-workflow-runs", input: { headSha: HEAD }, onFailure: "return" } });
     const runs = (conclusion: string | null) => job("graphloom.github/list-workflow-runs", "approve", { items: [{ id: 1, event: "pull_request", status: "completed", conclusion: "success", path: ".github/workflows/ci.yml", headSha: HEAD }, { id: 2, event: "pull_request", status: "completed", conclusion, path: ".github/workflows/ci.yml", headSha: HEAD }], page: { complete: true } });
-    expect(approving(runs("action_required"), p, profile)).toMatchObject({ kind: "hold", hold: { id: "approval" }, reason: expect.stringContaining("approval condition 1 fails") });
+    const base = job("graphloom.github/get-commit", "approve", { item: { found: true, sha: "b".repeat(40), parents: [], parentCount: 1, directory: { path: ".github/workflows", complete: true, files: [{ path: ".github/workflows/ci.yml", text: "on: pull_request\n" }] } } });
+    expect(approving([...runs("action_required"), ...base], p, profile)).toMatchObject({ kind: "hold", hold: { id: "approval" }, reason: expect.stringContaining("approval condition 1 fails") });
     expect(approving(runs(null), p, profile)).toMatchObject({ kind: "done", outcome: "nothing-to-approve" });
   });
 
