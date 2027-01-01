@@ -29,7 +29,7 @@ const MAX_FIRST_LINE = 120;
 const GRAPHLOOM_TEXT = /<!-- graphloom-/;
 const GRAPHLOOM_MARKER = /<!-- (graphloom-[^\r\n]*?) -->/g;
 
-interface RawActor { login?: string }
+interface RawActor { login?: string; __typename?: string }
 interface RawComment { databaseId?: number; createdAt?: string; body?: string; author?: RawActor | null; pullRequestReview?: { databaseId?: number } | null }
 interface RawSignature { date?: string; user?: RawActor | null }
 interface RawPull {
@@ -75,6 +75,8 @@ export interface PullActivity {
   number: number;
   headSha: string | null;
   author: string | null;
+  /** With `events`, and only when it is so: GitHub says the author is a bot (GraphQL names an app without its `[bot]`). */
+  authorIsBot?: true;
   /** With `label`: when it was last set, null when no such event is among the newest 100 label events. */
   labeledAt?: string | null;
   /** With `label`: the newest reviews of the current head that have a body, oldest first. */
@@ -92,7 +94,7 @@ const commentFields = (events: boolean): string => `comments(last: ${NEWEST}) { 
 
 function activityQuery(count: number, label: boolean, comments: boolean, events: boolean): string {
   const variables = Array.from({ length: count }, (_, i) => `$n${i}: Int!`).join(", ");
-  const fields = ["number headRefOid author { login }", ...(label ? [LABEL_FIELDS] : []), ...(label || events ? [reviewFields(events)] : []), ...(comments || events ? [commentFields(events)] : []), ...(events ? [COMMIT_FIELDS] : [])].join("\n      ");
+  const fields = [`number headRefOid author { ${events ? "__typename " : ""}login }`, ...(label ? [LABEL_FIELDS] : []), ...(label || events ? [reviewFields(events)] : []), ...(comments || events ? [commentFields(events)] : []), ...(events ? [COMMIT_FIELDS] : [])].join("\n      ");
   const pulls = Array.from({ length: count }, (_, i) => `    a${i}: pullRequest(number: $n${i}) { ${fields} }`).join("\n");
   return `query($owner: String!, $name: String!, ${variables}) {\n  repository(owner: $owner, name: $name) {\n${pulls}\n  }\n}`;
 }
@@ -168,6 +170,7 @@ export async function readPullActivity(client: GitHubClientOptions, input: { own
       author: p.author?.login ?? null,
       ...(input.label !== undefined ? { labeledAt: set.at(-1) ?? null, headReviews: headReviews(p) } : {}),
       ...(input.authorComments === true ? { authorComments: authorComments(p) } : {}),
+      ...(input.events === true && p.author?.__typename === "Bot" ? { authorIsBot: true as const } : {}),
       ...(input.events === true ? { events: eventsOf(p) } : {}),
     };
   });

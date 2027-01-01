@@ -764,7 +764,8 @@ export async function startFakeGitHub(
     return {
       number: p.number,
       headRefOid: head,
-      author: actorOf(p.author ?? "octo"),
+      // An app's REST login ends in `[bot]`, which GraphQL leaves out.
+      author: { __typename: (p.author ?? "").endsWith("[bot]") ? "Bot" : "User", ...actorOf((p.author ?? "octo").replace(/\[bot\]$/, "")) },
       timelineItems: { nodes: (p.labeled ?? []).map((e) => ({ createdAt: e.at, label: { name: e.label } })) },
       reviews: { nodes: [...posted, ...replies].sort((a, b) => Date.parse(a.submittedAt) - Date.parse(b.submittedAt)) },
       comments: { nodes: (comments.get(p.number) ?? []).map((c) => ({ databaseId: c.id, createdAt: c.createdAt ?? "2026-09-03T00:00:00Z", author: actorOf(c.author ?? FAKE_VIEWER), body: c.body })) },
@@ -1549,7 +1550,7 @@ function rawPull(owner: string, repo: string, pull: FakePull, milestoneOf: Miles
     state: pull.state,
     body: pull.body,
     html_url: `https://github.com/${owner}/${repo}/pull/${pull.number}`,
-    user: { login: pull.author ?? "octo" },
+    user: { login: pull.author ?? "octo", type: (pull.author ?? "").endsWith("[bot]") ? "Bot" : "User" },
     labels: (pull.labels ?? []).map(rawLabel),
     milestone: milestoneOf(pull.milestone),
     updated_at: pull.updatedAt ?? "2026-09-02T00:00:00Z",

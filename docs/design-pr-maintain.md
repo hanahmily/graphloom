@@ -5,7 +5,7 @@ pr-maintain 0.2.0, which also prepares other authors' pull requests, is designed
 in §13; its first slice (§13.8, row 0.2.0) is built in 0.2.0, the changelog slice
 (§13.5) in 0.3.0, and the later slices are designed. §20 (local verification of
 small pull requests in place of green checks, decided 2026-12-30) is designed and not built.
-§21 (CI only after the approval) is built in 0.26.0, §23 (reminding an author who does not answer) in 0.29.0.
+§21 (CI only after the approval) is built in 0.26.0, §23 (reminding an author who does not answer) in 0.29.0 and 0.30.0.
 
 ## 1. Problem and scope
 
@@ -1099,6 +1099,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.20.1 (built) | Carries the review kit change of pr-intake-review 0.19.0 (`stageLabels.invalid`, [intake review §5.6.2](design-pr-intake-review.md#562-findings-and-the-maintainers-validity-decision)); nothing in the graph changed |
 | 0.19.0 (built) | CI triage (§18): `ci.triage {enabled, dryRun, maxRerunsPerDay}` (default off, needs `holds: "label"` and `route.enabled`), the `triage` node before Route's red path, a deterministic signature table (`triage-classify.ts`), `graphloom.github/rerun-failed-jobs` on the existing `github.writeTokenEnv` grant (executor-github 0.18.0, with `updatedAt` on the listing's check suites), outcomes `ci-rerun` and `ci-triage-dry-run` |
 | 0.29.0 (built) | Reminding an author who does not answer (§23): `reminder` (default off, needs `holds: "label"`), the `remind` node, present only when it is on, the loop's `(author reminder check)` subject, outcomes `reminded`, `not-reminded` and `reminder-dry-run`. The steps at 14 and 30 days are reasons in the loop's decisions. executor-github 0.24.0: `events` of `list-pull-activity`, `committer` of `list-pull-commits` |
+| 0.30.0 (built) | The steps at 14 and 30 days as notices in the hub's inbox, one per waiting period and step (§23.4), and no reminder or notice for a pull request a bot opened (§23.2). executor-github 0.25.0: `authorIsBot` of `list-pull-activity` (with `events`) and `get-pull` |
 | 0.28.1 (built) | Fix: a pull request GitHub calls `UNSTABLE` only for a leftover waiting run is merge-ready (§22.3). 0.27.0 ignored the run's suite, but the loop, Describe and Merge still asked GitHub for `CLEAN` |
 | 0.28.0 (built) | Re-review when the author answers without a commit (§16.6): `route.reReview.onReply` (default off). Their replies since GraphLoom's latest review, in an open item's thread or in the conversation, count as a response; every other gate stays. executor-github 0.23.0: `list-pull-activity`, `authorActivity` of `list-pull-states`. Carries the review kit change of pr-review 1.10.0 and pr-intake-review 0.21.0 |
 | 0.27.0 (built) | The workflow version a waiting run uses (§22). Every version it may use is checked, by the merge commit it names or by when each landed on the base, in place of holding on any change to `.github/`; that also closes a gap with merge queues. `ci.freshRun` with `merge.reapproveBaseMerge` (both default off): a run held only for an older version gets a fresh one through a merge of the base. A leftover waiting run, whose workflow the base no longer runs for pull requests, blocks nothing. The subject of Approve work names the base's `.github/` version and the policy, so a hold is looked at again when they change. executor-github 0.22.0: `get-commit`, `list-branch-versions` and a few fields (§22.5). No new node, edge or outcome |
@@ -2958,7 +2959,7 @@ date, a fresh run with its approval restored, the grant missing, a diff that wou
 
 A contributor sometimes does not come back after a review. With `reminder` on, the contributor loop posts one friendly comment after 7 days. After 14 days the pull request is the
 maintainer's to decide (finish the change on the same pull request, or announce that it will be closed), and after 30 days it is ready to close. GraphLoom never closes a pull request for this and
-never announces that one will be closed. In 0.29.0 the 14 and 30 day steps are reasons in `graphloom loop decisions` only; showing them in the hub inbox comes with a following change.
+never announces that one will be closed. The 14 and 30 day steps are for the maintainer alone: one event each in the hub's inbox (0.30.0, §23.4), and nothing on the pull request.
 
 ```json
 "reminder": {
@@ -2999,6 +3000,7 @@ commit made before the comment and pushed after it is not seen as an answer.
 ### 23.2 What is left out
 
 - the maintainer's own pull requests, always, and those of a deleted account;
+- pull requests opened by a bot (0.30.0): one whose account GitHub types `Bot` (`authorIsBot` of `list-pull-activity` and `get-pull`, executor-github 0.25.0), or whose login ends in `[bot]`; no names are listed. The loop and the Remind node both look. Only `reminder` leaves it out; the rest of the contributor loop handles it as before;
 - drafts: whoever keeps a pull request a draft does not ask for it to go on;
 - on hold: `gl:needs-maintainer`, `merge.blockLabels` and `reminder.holdLabels`. An author who asks for a hold in a comment has answered. No date is read out of a comment;
 - where the next step is ours: a review that is pending (`gl:intake-review`, `gl:code-review`, `update.skipWhileLabels`), a place in the merge queue (as the loop lists it), a clean review or an approval with nothing asked since;
@@ -3038,14 +3040,20 @@ tick reads others. The round stays within its eight reads: when the queue's hist
   judge is not asked every tick. One subject starts per tick (an exclusivity group), the longest waiting first.
 - **Otherwise a reason:** when the reminder is due, that the author was reminded, that the pull request is the maintainer's to decide (`reportDays`), or ready to close (`readyToCloseDays`). Both later steps come no sooner than
   `reportDays` minus `remindDays` after the reminder.
+- **Both later steps are also notices** (0.30.0, [loop design §8.2](design-loop.md#82-events-a-loop-emits)): one `loop.notice` in the hub's inbox per waiting period and step,
+  `github:<owner>/<repo>#<N>@waiting-<message>-decide` and `...-close`, where `<message>` is the one the reminder was about. The text says how long the author has not answered, since when, when they were reminded, what the
+  maintainer can choose, and links the pull request; it quotes nobody. For example: `acme/widget#7 is yours to decide: its author has not answered for 14 days (since 2027-01-01T12:00:00Z, reminded on 2027-01-08T12:00:00Z).
+  Finish the change on the same pull request, or announce that it will be closed: https://github.com/acme/widget/pull/7`. No comment, no label and no close follows. The notice ends by itself about a day after the author answered.
+  A GraphLoom older than notices gets the reasons only. With `dryRun` no reminder is posted, and the later steps follow a posted reminder, so a dry run gives no notice; only a pull request reminded
+  before `dryRun` was turned on still gets its own.
 
 **First run.** A pull request that is already past 14 or 30 days and was never reminded gets the reminder first. Its later step follows 7 days after that at the earliest, so nothing is posted and reported in one tick.
 
 Limits: when nobody can tell whether a message asks for something, the pull request is looked at again only after the next message. The loop sees only the newest events of a pull request; what a run decides rests on
-reads of its own, and a list it cannot read whole means no reminder. A bot's pull request is reminded like anyone's; `loop.labels.none` leaves it out.
+reads of its own, and a list it cannot read whole means no reminder. A bot's pull request is read like the others and then left out (§23.2), with that reason in `loop decisions`.
 
 ### 23.5 Verification
 
 `test/reminder.test.ts` drives the hook and the node over one model of a pull request: every age and its boundary, each kind of answer and each that is none, each exclusion, N1, the holds, the judge, one reminder per
-period over a second run and a resume, an answer that comes while the run works, old pull requests, dry run and off. `executors/github/src/activity.test.ts` covers the read and its size; `pr-maintain-contributor.reminder.test.ts`
+period over a second run and a resume, the notices, a bot's pull request in the loop and in the node, an answer that comes while the run works, old pull requests, dry run and off. `executors/github/src/activity.test.ts` covers the read and its size; `pr-maintain-contributor.reminder.test.ts`
 goes from the real tick to the comment through the controller.

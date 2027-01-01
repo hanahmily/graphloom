@@ -12,6 +12,8 @@ export interface LoopCandidatesInput {
   round: number;
   /** The previous round's reads, same order; empty at round 0. */
   results: LoopReadResult[];
+  /** This GraphLoom takes `notices` beside the candidates. An older one leaves it out and refuses a reply that carries them, so a hook sends them only when this is set. */
+  notices?: true;
 }
 
 export interface LoopRead { id: string; executor: string; input: Record<string, unknown> }
@@ -40,10 +42,16 @@ export interface LoopCandidate {
  */
 export interface LoopSkipped { key: string; reason: string }
 
+/**
+ * Something the operator should look at, with no run to start (docs/design-loop.md section 14.2): the hub shows `text` once per
+ * loop and `id`. A hook repeats it on every tick for as long as it holds. The loop reads the id only to compare it, and never the text.
+ */
+export interface LoopNotice { id: string; text: string }
+
 export type LoopCandidatesReply =
   | { refused: string }
   | { reads: LoopRead[] }
-  | { candidates: LoopCandidate[]; skipped?: LoopSkipped[] };
+  | { candidates: LoopCandidate[]; skipped?: LoopSkipped[]; notices?: LoopNotice[] };
 
 export interface LoopReplyLimits { maxReadsPerRound: number; maxCandidates: number }
 
@@ -59,6 +67,9 @@ const MAX_TASK_ARGS = 16;
 const MAX_TASK_ARG_LENGTH = 512;
 /** The longest reason a skipped subject may carry. */
 export const MAX_LOOP_SKIP_REASON = 512;
+/** The most notices of one reply, and the longest text of one. */
+export const MAX_LOOP_NOTICES = 20;
+export const MAX_LOOP_NOTICE_TEXT = 1000;
 
 function plain(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -120,14 +131,37 @@ function validateSkipped(skipped: unknown, index: number, keys: Set<string>, can
   if (/[\r\n]/.test(skipped.reason)) throw new LoopReplyError(`${where}: reason must be a single line`);
 }
 
+/**
+ * Check a reply's `notices`; returns them typed, or throws a LoopReplyError naming the rule. The text reaches the operator's terminal
+ * as it is, so a control or invisible formatting character (an escape, a line separator, a direction override) is refused.
+ */
+export function validateLoopNotices(value: unknown): LoopNotice[] {
+  if (!Array.isArray(value)) throw new LoopReplyError("notices must be an array");
+  if (value.length > MAX_LOOP_NOTICES) throw new LoopReplyError(`notices has more than ${MAX_LOOP_NOTICES} entries`);
+  const ids = new Set<string>();
+  return value.map((notice: unknown, index): LoopNotice => {
+    const where = `notices[${index}]`;
+    if (!plain(notice)) throw new LoopReplyError(`${where}: must be an object`);
+    extras(where, notice, ["id", "text"]);
+    const { id, text } = notice;
+    if (typeof id !== "string" || !KEY.test(id)) throw new LoopReplyError(`${where}: id must be 1 to 200 characters from [A-Za-z0-9:._#/@-]`);
+    if (ids.has(id)) throw new LoopReplyError(`${where}: duplicate notice id ${JSON.stringify(id)}`);
+    ids.add(id);
+    if (typeof text !== "string" || text.trim() === "" || text.length > MAX_LOOP_NOTICE_TEXT) throw new LoopReplyError(`${where}: text must be a string of 1 to ${MAX_LOOP_NOTICE_TEXT} characters`);
+    if (/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text)) throw new LoopReplyError(`${where}: text must be a single line with no control or formatting character`);
+    return { id, text };
+  });
+}
+
 /** Check a hook reply; returns it typed, or throws a LoopReplyError naming the rule. */
 export function validateLoopReply(reply: unknown, limits: LoopReplyLimits): LoopCandidatesReply {
   if (!plain(reply)) throw new LoopReplyError("reply must be an object");
-  extras("reply", reply, ["refused", "reads", "candidates", "skipped"]);
+  extras("reply", reply, ["refused", "reads", "candidates", "skipped", "notices"]);
   const present = ["refused", "reads", "candidates"].filter((name) => reply[name] !== undefined);
   if (present.length > 1) throw new LoopReplyError(`reply must have exactly one of refused, reads, candidates; got ${present.join(", ")}`);
   if (present.length === 0) throw new LoopReplyError("reply must have one of refused, reads, candidates");
   if (reply.skipped !== undefined && reply.candidates === undefined) throw new LoopReplyError("skipped is allowed only beside candidates");
+  if (reply.notices !== undefined && reply.candidates === undefined) throw new LoopReplyError("notices is allowed only beside candidates");
   if (reply.refused !== undefined) {
     if (typeof reply.refused !== "string" || reply.refused === "") throw new LoopReplyError("refused must be a non-empty string");
     if (reply.refused.includes("\0")) throw new LoopReplyError("refused must not contain a NUL character");
@@ -148,6 +182,7 @@ export function validateLoopReply(reply: unknown, limits: LoopReplyLimits): Loop
       const skippedKeys = new Set<string>();
       reply.skipped.forEach((s, i) => validateSkipped(s, i, skippedKeys, keys));
     }
+    if (reply.notices !== undefined) validateLoopNotices(reply.notices);
   }
   return reply as LoopCandidatesReply;
 }

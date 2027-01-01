@@ -385,6 +385,7 @@ function formatTick(name: string, t: TickReport): string {
   if (t.bundleDigest !== undefined) lines.push(`bundle version ${t.version}, manifest ${t.bundleDigest.slice(0, 12)}`);
   if (t.detail !== undefined) lines.push(`bundle: ${t.detail}`);
   for (const d of t.decisions) lines.push(`  ${d.action === "start" ? (t.dryRun ? "would start" : "started    ") : "skip       "} ${d.subject} (${d.key})${d.reason !== undefined ? `: ${d.reason}` : ""}`);
+  for (const n of t.notices ?? []) lines.push(`  ${t.dryRun || t.rehearsal === true ? "would show in the inbox, once:" : "notice     "} ${n.id}: ${n.text}`);
   if (t.droppedDecisions > 0) lines.push(`  and ${t.droppedDecisions} more decisions not shown`);
   if (t.dryRun) lines.push("nothing was written to the loop's state or submitted");
   else if ((t.submissions ?? []).length === 0) lines.push("no submission was created");
@@ -395,7 +396,7 @@ function formatTick(name: string, t: TickReport): string {
 function formatLogEntry(e: Partial<TickReport> & { at?: string; candidates?: number }): string {
   const decisions = e.decisions ?? [];
   const head = `${e.at ?? "?"} ${e.tickId ?? "?"}${e.dryRun === true ? " (dry run)" : e.rehearsal === true ? " (rehearsal)" : ""}: ${e.result !== undefined ? formatOutcome(e.result, decisions) : "unreadable entry"}${e.held !== undefined ? `; held by ${e.held.subject} (${e.held.outcome})` : ""}${e.autoReleased !== undefined ? `; released: held submission ${e.autoReleased.submissionId ?? "?"} ${e.autoReleased.why}` : ""}`;
-  return [head, ...decisions.map((d) => `    ${d.action} ${d.subject}${d.reason !== undefined ? `: ${d.reason}` : ""}`)].join("\n");
+  return [head, ...decisions.map((d) => `    ${d.action} ${d.subject}${d.reason !== undefined ? `: ${d.reason}` : ""}`), ...(e.notices ?? []).map((n) => `    notice ${n.id}: ${n.text}`)].join("\n");
 }
 
 function formatLoopStatus(l: LoopStatusReply): string {
@@ -620,6 +621,7 @@ function report(outcome: EvaluateOutcome, json: boolean, out: (line: string) => 
         out(`skipped by the plugin: ${outcome.skipped.length}`);
         for (const s of outcome.skipped) out(`  ${s.key}: ${s.reason}`);
       }
+      for (const n of outcome.notices ?? []) out(`notice ${n.id}: ${n.text}`);
       break;
     case "refused":
       out(`refused: ${outcome.reason}`);

@@ -18,12 +18,12 @@ const QUESTION = { id: 5, author: "maintainer", body: "Could you add a test for 
 const ANSWER = { items: [{ id: "c5", asks: "yes", reason: "it asks for a test" }] };
 const plugin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../examples/plugins/pr-maintain");
 
-async function tick(github: FakeGitHub, maintain: Record<string, unknown>): Promise<{ candidates: { key: string; taskArgs: string[] }[]; skipped?: { key: string; reason: string }[] }> {
+async function tick(github: FakeGitHub, maintain: Record<string, unknown>, now = new Date().toISOString()): Promise<{ candidates: { key: string; taskArgs: string[] }[]; notices?: { id: string; text: string }[]; skipped?: { key: string; reason: string }[] }> {
   const { loopCandidates } = (await import(/* @vite-ignore */ path.join(plugin, "dist/index.js"))) as { loopCandidates: (input: LoopCandidatesInput) => LoopCandidatesReply };
   const allowedReads = (JSON.parse(readFileSync(path.join(plugin, "graphloom.manifest.json"), "utf8")) as { loop: { reads: string[] } }).loop.reads;
   const host = await createLoopReadHost({ config: { github: { tokenEnv: "READ_TOKEN", baseUrl: github.baseUrl } }, env: { READ_TOKEN: "read-token" }, loopName: "maintain", tickId: "t1" });
   try {
-    const out = await evaluate({ hook: async (input) => loopCandidates(input), read: (read) => host.read(read, new AbortController().signal) }, { protocol: 1, profile: profile(undefined, undefined, undefined, undefined, maintain), now: new Date().toISOString(), allowedReads });
+    const out = await evaluate({ hook: async (input) => loopCandidates(input), read: (read) => host.read(read, new AbortController().signal) }, { protocol: 1, profile: profile(undefined, undefined, undefined, undefined, maintain), now, allowedReads });
     expect(out, JSON.stringify(out)).toHaveProperty("candidates");
     return out as never;
   } finally {
@@ -69,6 +69,11 @@ describe("reminder.enabled reminds an author who did not answer (docs/design-pr-
     const next = await tick(github, maintain);
     expect(next.candidates.filter((c) => c.key.includes("@waiting"))).toEqual([]);
     expect(next.skipped).toContainEqual({ key: "github:acme/widget#7@waiting-c5", reason: expect.stringContaining("was reminded on") });
+    expect(next.notices).toBeUndefined();
+    // Two weeks after the question the maintainer is told, and nothing is written.
+    const later = await tick(github, maintain, new Date(Date.now() + 8 * 24 * 60 * 60_000).toISOString());
+    expect(later.notices).toEqual([{ id: "github:acme/widget#7@waiting-c5-decide", text: expect.stringMatching(/^acme\/widget#7 is yours to decide: its author has not answered for 16 days/) }]);
+    expect(writes(github)).toHaveLength(1);
   }, 300_000);
 
   it("a comment GitHub refuses stops the run for the operator; without the write token nothing is posted either", async () => {

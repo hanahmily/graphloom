@@ -373,6 +373,37 @@ describe("loop events on a real hub", () => {
     expect((await h.all()).filter((event) => event.type === "loop.blocked")).toHaveLength(2);
   });
 
+  it("shows what the hook wants looked at once, as attention that holds nothing and that a blocked tick leaves open; a dry run and a rehearsal only print it", async () => {
+    const h = await loopHub();
+    const notice = { id: "n1", text: "look at this" };
+    const said = async (args: string[]) => { const out: string[] = []; await loopCommand([...args, "--socket", h.socket], (l) => out.push(l), () => undefined); return out.join("\n"); };
+    const raised = async () => (await h.all()).filter((event) => event.type === "loop.notice");
+    h.next.outcome = { ...candidates("a"), notices: [notice] } as EvaluateOutcome;
+    expect(await said(["tick", "nightly", "--dry-run"])).toContain("would show in the inbox, once: n1: look at this");
+    await hubRequest("POST", "/v1/loops/nightly/enable", { rehearsal: true }, h.socket);
+    await h.tick();
+    expect(await raised()).toEqual([]);
+    await hubRequest("POST", "/v1/loops/nightly/enable", {}, h.socket);
+    await h.tick(); await h.tick();
+    const [event, ...more] = await raised();
+    expect(more).toEqual([]);
+    expect(event).toMatchObject({ severity: "attention", loop: "nightly", message: "loop nightly: look at this" });
+    // The loop started its run and is not held.
+    expect((await h.all()).filter((e) => e.type === "loop.started" && e.rehearsal === undefined)).toHaveLength(1);
+    expect((await h.all()).filter((e) => e.type === "loop.held")).toEqual([]);
+    expect(await said(["decisions", "nightly"])).toContain("notice n1: look at this");
+    // A tick with no answer of the hook says nothing about it.
+    h.next.outcome = { kind: "blocked", reason: "no", transcript };
+    await h.tick();
+    const inbox = async () => (await hubRequest<HubInboxReply>("GET", "/v1/inbox?loop=nightly", undefined, h.socket)).events.map((e) => e.type);
+    expect(await inbox()).toContain("loop.notice");
+    expect((JSON.parse(await readFile(path.join(h.directory, "events.json"), "utf8")) as { loops: Record<string, unknown> }).loops.nightly).toMatchObject({ notices: [{ id: "n1" }] });
+    const digest = await hubRequest<{ groups: { loop?: string; needsYou: HubEvent[] }[] }>("GET", "/v1/digest?loop=nightly", undefined, h.socket);
+    expect(digest.groups.find((g) => g.loop === "nightly")!.needsYou.map((e) => e.type)).toContain("loop.notice");
+    await hubRequest("POST", "/v1/inbox/ack", { ids: [event!.id] }, h.socket);
+    expect(await inbox()).not.toContain("loop.notice");
+  });
+
   it("keeps a hold's event open through a tick blocked before it read the hold, and resolves one whose release was never written at the next start", async () => {
     const h = await loopHub();
     await h.tick();

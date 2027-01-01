@@ -1751,7 +1751,7 @@ digest (§8.2) they read when they choose. The hub records:
 | `submission.moved` | info | Any other observed change: queued, starting, running, a new progress or controller revision, waiting, paused | none |
 | `hub.storage-high` | attention | The hub's state is 80% full or more ([§4.4](#44-how-many-submissions-the-hub-holds)): at 100% it refuses new submissions, a loop's too. Raised once, hub-wide, until it is below 75% again; on the first capture of a log too, since it is a condition of now | `hub status`, `hub list`, `hub archive <the oldest finished>` |
 | `hub.capacity` | info | The limit, the occupied slots or the fault changed | none |
-| `loop.started`, `loop.blocked`, `loop.held`, `loop.subject-blocked`, `loop.released` | info, attention, attention, attention, info | A loop's live tick and the operator's release ([loop design §8.2](design-loop.md#82-events-a-loop-emits)) | as there |
+| `loop.started`, `loop.blocked`, `loop.held`, `loop.subject-blocked`, `loop.released`, `loop.notice` | info, attention, attention, attention, info, attention | A loop's live tick (a `loop.notice` is something the loop's hook wants the operator to look at, in the hook's words; the event carries its id as `notice`, and the hub compares that id and knows nothing else about it) and the operator's release ([loop design §8.2](design-loop.md#82-events-a-loop-emits)) | as there |
 
 **Severity review** (2026-12-28, against "a decision waits for the operator"). One
 change: `submission.memory-killed` is info unless its submission is blocked, because
@@ -1784,6 +1784,7 @@ acknowledged by the hub. The conditions and what ends them:
 | `loop.held` | The loop's hold is lifted: `loop release`, or a tick that lifted it by itself (`resolvedBy` is the `loop.released` event), or a tick that read the hold and found none; or another hold takes its place. A tick blocked before it read the hold (a bundle change, a preflight, recovery, the evaluator, `state.json`; its report has no `holdRead`) says nothing about it. At start the hub squares the hold marks with the loops' own state, so a release whose event was never written (the hub stopped in between) resolves the hold's event then |
 | `loop.blocked` | A tick that is not blocked (one the hub's own stop cut off changes nothing); or a block for another reason takes its place |
 | `loop.subject-blocked` | A tick that read the subjects found none blocked; or a changed set takes its place |
+| `loop.notice` | The loop's hook has not reported it for a day of ticks it answered, or the loop was removed ([loop design §8.2](design-loop.md#82-events-a-loop-emits)). Until then, and after an acknowledgement, the same id raises nothing |
 
 An end is a fact, not a condition, and is never resolved: `submission.succeeded`
 (a success to deliver waits for the operator's delivery, whatever happens to the
@@ -1805,6 +1806,10 @@ seen in are kept with the log, so a restart raises nothing twice. The first capt
 of a log (a new one, or one upgraded from version 1) records the states it finds
 without raising them as news. Loop events come from the tick's result: a block and
 a hold are raised once per reason and per hold.
+
+The log is read strictly: a GraphLoom older than an event type (`loop.notice` is the newest) that is installed over a log
+holding one reports the event history as unavailable and keeps its events in memory; runs and loops go on, and the log is
+read again after the next upgrade.
 
 **Retention.** Every open attention event (unacknowledged and unresolved) is kept for 30 days (at most
 the newest 1024); everything else, an acknowledged or resolved attention event included, the

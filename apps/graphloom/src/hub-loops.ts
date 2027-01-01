@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { graphloomHome } from "./auto-update.js";
 import { IntakeError, isToolchainDeclaration, parseTaskYaml, TOOLCHAIN_NAME, toolchainFromFile } from "@graphloom/controller";
 import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, holdReleasable, interruptedNextTick, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, blockedSubjects, retickPlan, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopHoldMode, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
-import type { HubInput, HubKeyLookup, HubRehearsal, HubSubjectHolder } from "@graphloom/sdk";
+import type { HubInput, HubKeyLookup, HubRehearsal, HubSubjectHolder, LoopNotice } from "@graphloom/sdk";
 import { HubClosingError, HubSubjectHeldError } from "@graphloom/hub";
 import { HubHttpError } from "./hub-client.js";
 import { appendDecisionLog, clip, KEPT_TICK_FILES, MAX_LOG_LINE_BYTES, MAX_LOGGED_DECISIONS, prepareTicksDirectory, readDecisionLog, readTickFile, removeTickFile, TICK_ID, UnsafeLoopDirectoryError, writeTickFile } from "./loop-log.js";
@@ -344,6 +344,11 @@ export interface TickReport {
   /** At most 500 (the evaluator's candidate cap) and shortened to fit a log line; `droppedDecisions` counts the rest. */
   decisions: LoggedDecision[];
   droppedDecisions: number;
+  /**
+   * What the hook wants the operator to look at (docs/design-loop.md section 14.2), empty when it named nothing; absent when this tick
+   * has no answer of the hook, which says nothing about notices raised before.
+   */
+  notices?: LoopNotice[];
   /** The submissions a live tick created, in order (never present for a dry run). */
   submissions?: LiveSubmission[];
   bundleDigest?: string;
@@ -1414,6 +1419,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     let submissions: LiveSubmission[] = [];
     let transcript: unknown;
     let candidates = 0;
+    let notices: LoopNotice[] | undefined;
     /** The loop's hold when the tick decided (docs/design-loop.md section 8.1). */
     let held: { subject: string; outcome: string } | undefined;
     let blockedSubjectsTick: LoopBlockedSubject[] = [];
@@ -1474,7 +1480,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       }
       if (outcome !== undefined) {
         transcript = outcome.transcript;
-        if (outcome.kind === "candidates") candidates = outcome.candidates.length;
+        if (outcome.kind === "candidates") { candidates = outcome.candidates.length; notices = outcome.notices ?? []; }
         // A live tick holds the loop's writer lock from its lookups through its last `started`; a dry run only reads.
         let store: LoopStore | undefined;
         try {
@@ -1549,9 +1555,10 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     const cappedSkipped = decisions.filter((d) => d.action === "skip" && d.reason.startsWith("maxStartsPerDay reached")).length;
     const all = decisions.map(logged);
     let kept = all.slice(0, MAX_LOGGED_DECISIONS);
+    let noticed = notices !== undefined && notices.length > 0 ? { notices } : {};
     const entry = (shown: LoggedDecision[]) => ({
       tickId, at, dryRun: !live, ...(rehearsal ? { rehearsal: true } : {}), result, candidates, started: decisions.filter((d) => d.action === "start").length, skipped: decisions.filter((d) => d.action === "skip").length, ...(cappedSkipped > 0 ? { cappedSkipped } : {}),
-      decisions: shown, droppedDecisions: all.length - shown.length, ...(live ? { submissions: submissions.slice(0, 100) } : {}),
+      decisions: shown, droppedDecisions: all.length - shown.length, ...noticed, ...(live ? { submissions: submissions.slice(0, 100) } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held: { subject: clip(held.subject, MAX_SUBJECT_CHARS), outcome: held.outcome } } : {}),
       ...(blockedSubjectsTick.length > 0 ? { blockedSubjects: blockedSubjectsTick.slice(0, 50).map((b) => ({ ...b, subject: clip(b.subject, MAX_SUBJECT_CHARS) })) } : {}),
@@ -1560,6 +1567,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       ...(releaseAccepted !== undefined ? { releaseAccepted } : {}),
     });
     while (kept.length > 0 && Buffer.byteLength(JSON.stringify(entry(kept))) + 1 > MAX_LOG_LINE_BYTES) kept = kept.slice(0, Math.floor(kept.length / 2));
+    // The tick file's transcript holds the notices too.
+    if (Buffer.byteLength(JSON.stringify(entry(kept))) + 1 > MAX_LOG_LINE_BYTES) noticed = {};
     const line = entry(kept);
     // The tick's file first, so the log never names a transcript that is not there.
     let file: unknown = { ...line, decisions: all, droppedDecisions: 0, ...(transcript !== undefined ? { transcript } : {}) };
@@ -1570,7 +1579,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     try { await appendDecisionLog(directory, line); }
     catch (error) { if (wroteFile && !live) await removeTickFile(directory, tickId); throw error; }
     const report: TickReport = {
-      tickId, dryRun: !live, ...(rehearsal ? { rehearsal: true } : {}), now: at, result, decisions: kept, droppedDecisions: all.length - kept.length, ...(live ? { submissions } : {}),
+      tickId, dryRun: !live, ...(rehearsal ? { rehearsal: true } : {}), now: at, result, decisions: kept, droppedDecisions: all.length - kept.length, ...(notices !== undefined ? { notices } : {}), ...(live ? { submissions } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held } : {}),
       ...(blockedSubjectsTick.length > 0 ? { blockedSubjects: blockedSubjectsTick } : {}),

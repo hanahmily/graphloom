@@ -42,7 +42,8 @@ session that closes misses nothing: the next one catches up from the inbox.
 `--until attention` returns for what waits on the user: a submission blocked
 (a question, an approval, a recheck, spent retries, a refused launch),
 succeeded with a branch to deliver, failed, canceled, or killed for memory
-with its retries spent; a loop tick blocked, a loop held. A memory kill the hub
+with its retries spent; a loop tick blocked, a loop held, or a notice of a
+loop's plugin. A memory kill the hub
 retries by itself is `info`, and an event whose condition already ended (the
 hub resolved it: the run was resumed, the loop released) is never handed out.
 A success that leaves nothing to deliver (a
@@ -114,6 +115,7 @@ Each event prints as `[attention] <id> <time> <type>: <message>`, then one
 | `submission.disk-low` | A launch is held on low free disk: name the volume and the numbers in one line; the hub starts it by itself when space is back, and freeing space is the user's to do; offer `graphloom hub doctor` |
 | `hub.storage-high` | The hub's state is nearly full and at 100% it refuses new submissions: say the percentage in one line; offer `graphloom hub archive` for finished submissions the user no longer needs, only on their yes |
 | `loop.held`, `loop.blocked` | graphloom-loop section 6 |
+| `loop.notice` | Something to look at, in the loop's own words: quote it in one line; nothing waits on an answer, acknowledge it on the user's yes |
 
 ## 4. Catch up
 

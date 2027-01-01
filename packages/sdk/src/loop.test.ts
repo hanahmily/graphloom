@@ -24,6 +24,12 @@ describe("validateLoopReply", () => {
     expect(() => validateLoopReply({ candidates: [], skipped: Array.from({ length: 500 }, (_, i) => ({ key: `k${i}`, reason: "x" })) }, limits)).not.toThrow();
   });
 
+  it("accepts up to 20 notices beside candidates", () => {
+    const reply = { candidates: [], notices: [{ id: "github:o/r#7@step-1", text: "o/r#7 waits – https://example.com/7" }, { id: "b", text: "x".repeat(1000) }] };
+    expect(validateLoopReply(reply, limits)).toEqual(reply);
+    expect(() => validateLoopReply({ candidates: [], notices: Array.from({ length: 20 }, (_, i) => ({ id: `n${i}`, text: "x" })) }, limits)).not.toThrow();
+  });
+
   const refusals: Array<[string, unknown, RegExp]> = [
     ["not an object", [], /must be an object/],
     ["null", null, /must be an object/],
@@ -31,6 +37,15 @@ describe("validateLoopReply", () => {
     ["none of the three", {}, /must have one of/],
     ["refused and candidates", { refused: "a", candidates: [] }, /exactly one of/],
     ["reads and candidates", { reads: [], candidates: [] }, /exactly one of/],
+    ["notices without candidates", { reads: [], notices: [] }, /notices is allowed only beside candidates/],
+    ["notices that are no list", { candidates: [], notices: {} }, /notices must be an array/],
+    ["too many notices", { candidates: [], notices: Array.from({ length: 21 }, (_, i) => ({ id: `n${i}`, text: "x" })) }, /more than 20/],
+    ["a notice with more", { candidates: [], notices: [{ id: "a", text: "x", severity: "info" }] }, /unknown property "severity"/],
+    ["a notice id twice", { candidates: [], notices: [{ id: "a", text: "x" }, { id: "a", text: "y" }] }, /duplicate notice id/],
+    ["a notice id over its length", { candidates: [], notices: [{ id: "a".repeat(201), text: "x" }] }, /id must be 1 to 200/],
+    ["a blank notice", { candidates: [], notices: [{ id: "a", text: " " }] }, /text must be a string of 1 to 1000/],
+    ["a notice text over its length", { candidates: [], notices: [{ id: "a", text: "x".repeat(1001) }] }, /1 to 1000/],
+    ...(["a\nb", "\u001b[2Jx", "a\u0085b", "a\u2028b", "a\u202eb", "a\ud800"].map((text): [string, unknown, RegExp] => [`a notice text with ${JSON.stringify(text)}`, { candidates: [], notices: [{ id: "a", text }] }, /single line with no control or formatting character/])),
     ["empty refused", { refused: "" }, /refused must be a non-empty string/],
     ["extra candidate property", { candidates: [cand("a", { extra: 1 })] }, /unknown property "extra"/],
     ["extra read property", { reads: [read("a", { extra: 1 })] }, /unknown property "extra"/],
