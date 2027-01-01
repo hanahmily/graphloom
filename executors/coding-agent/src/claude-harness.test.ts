@@ -252,6 +252,17 @@ describe("Claude Code harness", () => {
     await expect(h.executor.execute({ assignment: "d", harnessOptions: { effort: "minimal" } }, h.ctx())).rejects.toThrow(/effort must be one of low, medium, high, xhigh, max/);
   });
 
+  it("records the model and effort a job ran with, and whether the job set them or inherited them", async () => {
+    const h = await setup();
+    await h.script([{ text: "a" }]);
+    const settings = async (executor: typeof h.executor, harnessOptions?: Record<string, unknown>) =>
+      payload(await executor.execute({ assignment: "a", ...(harnessOptions !== undefined ? { harnessOptions } : {}) }, h.ctx())).settings;
+    // An alias and Claude Code's own default are recorded as the model Claude Code says it runs.
+    expect(await settings(h.executor, { model: "opus", effort: "high" })).toEqual({ model: { value: "claude-opus-full-name", source: "job" }, effort: { value: "high", source: "job" } });
+    expect(await settings(h.executor)).toEqual({ model: { value: "claude-own-default", source: "inherited" }, effort: { value: null, source: "inherited" } });
+    expect(await settings(h.makeExecutor({ model: "sonnet" }), { effort: "low" })).toEqual({ model: { value: "sonnet", source: "inherited" }, effort: { value: "low", source: "job" } });
+  });
+
   it("reserves budget before launching and ends the session when a later request is refused", async () => {
     const h = await setup();
     await h.script([{ tool: "read_comments", args: {} }, { hang: true }]);

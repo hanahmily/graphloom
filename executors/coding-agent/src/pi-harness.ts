@@ -25,7 +25,7 @@ import {
   type PiSessionSettings,
 } from "#agent-harness/pi";
 import { envList } from "#agent-harness/process";
-import type { CodingHarness, CodingResultContract, CodingRunRequest, CodingRunResult, CodingSession, CodingSessionOptions, CodingTool, NativeToolUse } from "./harness.js";
+import { sessionSetting, type CodingHarness, type CodingResultContract, type CodingRunRequest, type CodingRunResult, type CodingSession, type CodingSessionOptions, type CodingTool, type NativeToolUse } from "./harness.js";
 import { bounded, inlineObjectSchema, MAX_RESULT_TEXT_CHARS, scopeNotes } from "./assignment.js";
 import { PI_AGENT_DIR_ENV, PI_API_KEY_CREDENTIAL, PI_MODEL_ENV, PI_PASS_ENV_ENV, PI_PROVIDER_ENV } from "./pi-config.js";
 
@@ -108,6 +108,7 @@ export function createPiHarness(harnessOptions: PiHarnessOptions = {}): CodingHa
       // Read lazily by finish(), so no return path can report tools before they are collected.
       let readTools: () => NativeToolUse[] | undefined = () => [];
       const session: CodingSession = {
+        settings: { model: sessionSetting(jobModel, modelId), effort: sessionSetting(undefined, undefined) },
         async run(request) {
           readTools = () => [];
           if (options.signal?.aborted) return finish({ status: "failed", summary: SESSION_ABORTED });

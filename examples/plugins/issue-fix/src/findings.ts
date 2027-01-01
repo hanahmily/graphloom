@@ -610,7 +610,7 @@ function applyRuling(ledger: FindingLedger, evidence: EvidenceRecord[], at: numb
     ruling = {
       finding: r.finding,
       decision: r.ruling as RulingDecision,
-      decider: { kind: "arbiter", harness, ...(profile !== undefined ? { model: profile.arbiter.model } : {}) },
+      decider: { kind: "arbiter", harness, ...(profile?.arbiter.model !== undefined ? { model: profile.arbiter.model } : {}) },
       summary: r.summary,
       design: r.design,
       code: r.code,

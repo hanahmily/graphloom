@@ -874,6 +874,18 @@ or the module at `codexHarnessModule` configured from the environment):
   to recovery, where a supervisor or graph may still continue it with
   `continueFrom`.
 
+### Model and effort in the evidence
+
+Each job's `codingAgent` evidence has `settings`:
+`{ model: { value, source }, effort: { value, source } }` (since
+executor-coding-agent 0.2.0; older records have none). `source` is `job` when the
+job's `harnessOptions` set the value and `inherited` when it came from the
+operator's runner configuration or the harness's own default. `value` is what the
+harness was launched with; for a model, Claude Code's `init` event replaces it
+with the model it really runs, so an alias or a default is resolved. It is `null`
+when the harness runs on a default it does not report: Codex's model and effort,
+Claude Code's effort, and Pi's thinking level.
+
 ### Continuing an agent session
 
 Every agent dispatch gets a controller-owned session directory under the run's

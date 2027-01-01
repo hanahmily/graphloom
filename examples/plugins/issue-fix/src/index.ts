@@ -31,11 +31,13 @@ export {
   type ChangelogRule,
   type ContextDocumentRef,
   type CommandRequirement,
+  type FixRole,
   type LoopSelection,
   type Profile,
   type ProfileCommand,
   type ProfileData,
 } from "./profile.js";
+export { roleInput } from "./roles.js";
 export { RUNNERS, runnerById, selectionPath, testRunners, type RunnerEntry, type RunnerEntryData, type TestRunners, type RegressionOutcome, type RegressionRunner, type RegressionTestRef, type RunnerId, type TestOutcome } from "./runners/index.js";
 export { ginkgoSpecs, goTestRunner, packageOutput, quoteRegexp, regressionArgv, regressionOutcome, testOutcome, type GinkgoSpec } from "./runners/go-test.js";
 export { escapeRegExp, namePattern, vitestArgv, vitestOutcome, vitestOutput, vitestRunner, vitestSummary } from "./runners/vitest.js";

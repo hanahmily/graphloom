@@ -1540,6 +1540,43 @@ describe("formatting, testing rules and pinned tests (0.30.0)", () => {
     expect(assignmentOf(works[0]!)).toContain(`- ${RULES[0]}`);
   });
 
+  it("runs every job of a role with the role's model and effort (0.45.0)", () => {
+    const harnesses = {
+      implementer: { harness: "claude-code", model: "claude-sonnet-5-6", effort: "high" },
+      verifier: { harness: "claude-code", model: "claude-sonnet-5-6", effort: "medium" },
+      reviewer: { harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
+      arbiter: { harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
+    };
+    const ruled = simulate(
+      scenario({
+        profile: { ...RULED_PROFILE, harnesses },
+        arbiter: [{ output: ruling({ ruling: "review-stands", proofTests: [PROOF] }) }],
+        rules: [{ output: { tests: [{ path: PROOF.path, complies: true, rule: "", why: "It runs against the real engine." }] } }],
+        fixes: [{ output: RECORD, files: { [PROOF.path]: tidy(PROOF_TEXT), [SCHEDULER]: FIX_AGAIN } }],
+      }),
+    );
+    expect(ruled.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const options = (jobs: JobSpec[]) =>
+      Object.fromEntries(
+        jobs
+          .filter((j) => j.kind === "agent")
+          .map((j) => {
+            const { harness, harnessOptions } = j.input as { harness: string; harnessOptions?: object };
+            return [`${j.purpose} ${j.resultSchema}`, { harness, ...harnessOptions }];
+          }),
+      );
+    expect(options(ruled.jobs)).toEqual({
+      "diagnostic decision-record-v2": harnesses.implementer,
+      "work decision-record-v2": harnesses.implementer,
+      "review code-review-v3": harnesses.reviewer,
+      "diagnostic finding-verification-v2": harnesses.verifier,
+      "review design-ruling-v1": harnesses.arbiter,
+      "verify finding-reproduction-v1": harnesses.implementer,
+      "verify proof-rules-v1": harnesses.verifier,
+      "diagnostic issue-acceptance-v1": harnesses.verifier,
+    });
+  });
+
   it("offers Arbitrate on every Fix handover while a design conflict has no ruling, required only on the conflict's own", () => {
     const seen: Array<{ reason: string; offers?: SuperviseSpec["offers"] }> = [];
     const capture: Supervisor = ({ reason, offers }) => {

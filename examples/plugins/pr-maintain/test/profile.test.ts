@@ -14,6 +14,12 @@ describe("the profile", () => {
     expect(set.maintain).toEqual({ when: "conflicting", holds: "stop", loop: { author: "dev", headPrefix: "fix/", labels: { none: ["hold"] } } });
   });
 
+  it("takes only the harness of a role whose model and effort the issue-fix profile sets", () => {
+    const harnesses = { implementer: { harness: "claude-code", model: "claude-sonnet-5-6", effort: "high" } };
+    expect(createGraph().describe(fixProfile({ harnesses }))).toEqual(createGraph().describe(fixProfile()));
+    expect(parseMaintainProfile(fixProfile({ harnesses })).fix.roles.implementer).toBe("claude-code");
+  });
+
   it("reads the contributor loop's settings: holds, routing, areas, documents, milestone.default and update.method", () => {
     const set = parseMaintainProfile(profileSet({
       holds: "label",

@@ -4910,12 +4910,13 @@ describe("Integrate: the change onto the base's current head before success (0.3
 
   it("a text conflict: a resolver on the implementer's harness resolves it, writing only the conflicted file; the base is refreshed again and the checks run on the result", () => {
     const { decision, decisions, jobs, files } = simulate({
+      profile: { ...(BANYANDB as object), harnesses: { implementer: { harness: "claude-code", model: "claude-sonnet-5-6", effort: "high" } } },
       refreshes: [{ moved: true, conflicts: [SCHEDULER_GO] }, {}],
       resolutions: [{ output: { status: "resolved", summary: "kept the running state and the new metric", files: [{ path: SCHEDULER_GO, resolution: "both" }] }, files: { [SCHEDULER_GO]: "package timestamp // both sides\n" } }],
     });
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     const [resolver] = resolverJobs(jobs);
-    expect(resolver).toMatchObject({ stageId: "integrate", kind: "agent", purpose: "work", resultSchema: "integration-resolution-v1", writeScope: [SCHEDULER_GO], input: { harness: "claude-code" } });
+    expect(resolver).toMatchObject({ stageId: "integrate", kind: "agent", purpose: "work", resultSchema: "integration-resolution-v1", writeScope: [SCHEDULER_GO], input: { harness: "claude-code", harnessOptions: { model: "claude-sonnet-5-6", effort: "high" } } });
     expect(resolver!.continueFrom).toBeUndefined();
     const text = assignment(resolver);
     // The issue, the decision record, the incoming commits and both sides of the conflict.

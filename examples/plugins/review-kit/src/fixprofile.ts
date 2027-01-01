@@ -13,6 +13,7 @@ import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, MAX_TEARDO
 import { DEFAULT_ARBITER, DEFAULT_MAX_RULINGS, FIX_COMMAND as COMMAND } from "./fixconstants.js";
 import { describeSelection, runnerById, RUNNERS, testRunners, type RunnerEntry, type RunnerEntryData, type RunnerId, type TestRunners } from "./runners/index.js";
 import { matchesGeneratedGlob } from "./metrics/generated.js";
+import { EFFORTS, type RoleHarness, type RoleSettings } from "./profile.js";
 import { mergeDocuments, parseProjectReview, profileFor, ProjectReviewError, type ProjectReview } from "./projectreview.js";
 
 /**
@@ -190,7 +191,7 @@ export interface ProfileData {
     rules: string[];
     /** How many times the graph itself sends a converging review failure back to Fix before the supervisor decides; default 4. */
     maxReentries?: number;
-    /** The arbiter's model and reasoning effort, passed as the job's `harnessOptions`; default gpt-6-astra at high effort. */
+    /** The arbiter's model and reasoning effort, passed as the job's `harnessOptions`; default gpt-6-astra at high effort. `harnesses.arbiter`'s own win over them. */
     arbiter?: { model: string; effort?: string };
     /** Arbiter rulings per run before every further design conflict goes to the operator; 0 sends each to the operator; default 3. */
     maxRulings?: number;
@@ -226,8 +227,11 @@ export interface ProfileData {
      */
     releaseNote?: { heading: string };
   };
-  /** Harnesses for each role; defaults: Claude Code implements and verifies, Codex reviews and arbitrates. */
-  harnesses?: { implementer?: string; reviewer?: string; verifier?: string; arbiter?: string };
+  /**
+   * Harnesses for each role, each a harness id or `{ harness, model?, effort? }`; defaults: Claude Code implements and
+   * verifies, Codex reviews and arbitrates.
+   */
+  harnesses?: Partial<Record<FixRole, RoleHarness>>;
   /**
    * Which supervisor harness this repository's runs prefer for recovery, in
    * order (the graph's `GraphDefinition.supervisor`; the operator's enabled
@@ -316,14 +320,19 @@ export interface IntegrationTests {
   convention: string;
 }
 
+/** The roles the profile assigns harnesses to. */
+export type FixRole = "implementer" | "reviewer" | "verifier" | "arbiter";
+
 /** A checked profile, with its runners resolved and defaults applied. */
 export interface Profile extends ProfileData {
   /** Every runner the profile declares, selected per test (runners/select.ts); the legacy form as its equivalent list. */
   runner: TestRunners;
   regressionTimeoutMs: number;
-  roles: { implementer: string; reviewer: string; verifier: string; arbiter: string };
-  /** `review.arbiter`, defaulted. */
-  arbiter: { model: string; effort?: string };
+  roles: Record<FixRole, string>;
+  /** The model and effort a role's `harnesses` entry names, for the roles that name one; the arbiter's are in `arbiter`. */
+  roleSettings: Partial<Record<Exclude<FixRole, "arbiter">, RoleSettings>>;
+  /** The arbiter's model and effort: `harnesses.arbiter`'s over `review.arbiter`'s, field by field, defaulted. */
+  arbiter: RoleSettings;
   /** `review.maxRulings`, defaulted. */
   maxRulings: number;
   /** `agent.timeoutContinuations`, defaulted. */
@@ -596,7 +605,6 @@ export function parseProfile(config: unknown): Profile {
   need(isObject(p.review) && isString(p.review.language) && isString(p.review.testFiles) && isStrings(p.review.rules), "review needs language, testFiles and rules");
   const maxReentries = (p.review as Record<string, unknown>).maxReentries;
   need(maxReentries === undefined || (typeof maxReentries === "number" && Number.isInteger(maxReentries) && maxReentries >= 0), "review.maxReentries must be a whole number, 0 or more");
-  const arbiter = checkArbiter((p.review as Record<string, unknown>).arbiter);
   const maxRulings = (p.review as Record<string, unknown>).maxRulings;
   // Arbitrate's maxVisits is maxRulings + 3, and a node may be visited at most 64 times.
   need(
@@ -623,15 +631,15 @@ export function parseProfile(config: unknown): Profile {
   }
   const harnesses = p.harnesses ?? {};
   need(isObject(harnesses), "harnesses must be an object");
-  const roles = {
-    implementer: (harnesses as Record<string, unknown>).implementer ?? "claude-code",
-    reviewer: (harnesses as Record<string, unknown>).reviewer ?? "codex",
-    verifier: (harnesses as Record<string, unknown>).verifier ?? "claude-code",
-    arbiter: (harnesses as Record<string, unknown>).arbiter ?? "codex",
-  };
-  for (const [role, harness] of Object.entries(roles)) {
-    need(typeof harness === "string" && HARNESSES[harness] !== undefined, `harnesses.${role} must be one of ${Object.keys(HARNESSES).join(", ")}`);
+  const roles: Record<FixRole, string> = { implementer: "claude-code", reviewer: "codex", verifier: "claude-code", arbiter: "codex" };
+  const roleSettings: Partial<Record<FixRole, RoleSettings>> = {};
+  for (const role of Object.keys(roles) as FixRole[]) {
+    const entry = checkRole(role, (harnesses as Record<string, unknown>)[role] ?? roles[role]);
+    roles[role] = entry.harness;
+    if (entry.settings !== undefined) roleSettings[role] = entry.settings;
   }
+  const { arbiter: arbiterSettings, ...otherSettings } = roleSettings;
+  const arbiter = resolveArbiter((p.review as Record<string, unknown>).arbiter, roles.arbiter, arbiterSettings);
   // A verifier from the reviewer's own family would judge its own findings.
   need(roles.verifier !== roles.reviewer, "harnesses.verifier must differ from harnesses.reviewer");
   checkBudgets(p.budgets);
@@ -658,7 +666,8 @@ export function parseProfile(config: unknown): Profile {
     runner: testRunners(entries),
     testingRules: testing.rules ?? [],
     regressionTimeoutMs: (regression.timeoutMs as number | undefined) ?? DEFAULT_REGRESSION_TIMEOUT_MS,
-    roles: roles as Profile["roles"],
+    roles,
+    roleSettings: otherSettings,
     arbiter,
     maxRulings: (maxRulings as number | undefined) ?? DEFAULT_MAX_RULINGS,
     timeoutContinuations: (a.timeoutContinuations as number | undefined) ?? DEFAULT_TIMEOUT_CONTINUATIONS,
@@ -894,6 +903,37 @@ function checkLoop(raw: unknown, issues: Record<string, unknown>): void {
   for (const key of ["skipBlocked", "skipUmbrellas"]) need(l[key] === undefined || typeof l[key] === "boolean", `loop.${key} must be true or false`);
   need(l.milestones === undefined || l.milestones === "in-order", 'loop.milestones must be "in-order" (or absent: milestones do not order the loop)');
   need(l.maxAwaitingReview === undefined || (Number.isSafeInteger(l.maxAwaitingReview) && (l.maxAwaitingReview as number) >= 0), "loop.maxAwaitingReview must be a whole number of at least 0 (or absent: no limit)");
+}
+
+/** A role's `harnesses` entry: a harness id, or the harness with the model and effort its options support (Pi takes no effort). */
+function checkRole(role: FixRole, v: unknown): { harness: string; settings?: RoleSettings } {
+  const harnesses = Object.keys(HARNESSES).join(", ");
+  if (!isObject(v)) {
+    need(typeof v === "string" && HARNESSES[v] !== undefined, `harnesses.${role} must be one of ${harnesses}, or an object with harness, model and effort`);
+    return { harness: v as string };
+  }
+  const { harness, model, effort, ...rest } = v as Record<string, unknown>;
+  for (const key of Object.keys(rest)) need(false, `harnesses.${role}.${key} is not a role setting; they are harness, model and effort`);
+  need(typeof harness === "string" && HARNESSES[harness] !== undefined, `harnesses.${role}.harness must be one of ${harnesses}`);
+  need(model === undefined || (isString(model) && !/[\u0000-\u001f]/.test(model as string)), `harnesses.${role}.model must be a model name`);
+  checkEffort(`harnesses.${role}.effort`, harness as string, effort);
+  return { harness: harness as string, settings: { ...(model !== undefined ? { model: model as string } : {}), ...(effort !== undefined ? { effort: effort as string } : {}) } };
+}
+
+function checkEffort(field: string, harness: string, effort: unknown): void {
+  const efforts = EFFORTS[harness] ?? [];
+  need(effort === undefined || (isString(effort) && efforts.includes(effort as string)), efforts.length > 0 ? `${field} must be one of ${efforts.join(", ")} for ${harness}` : `${field} is not supported: ${harness} takes no effort`);
+}
+
+/**
+ * The arbiter's model and effort. A plain harness id leaves `review.arbiter` (or its default) as it was before roles had
+ * settings. An object wins over `review.arbiter` field by field; the default, a Codex model, then stands in only on Codex.
+ */
+function resolveArbiter(raw: unknown, harness: string, own: RoleSettings | undefined): RoleSettings {
+  if (own === undefined) return checkArbiter(raw);
+  const arbiter = { ...(raw !== undefined || harness === "codex" ? checkArbiter(raw) : {}), ...own };
+  checkEffort(own.effort !== undefined ? "harnesses.arbiter.effort" : "review.arbiter.effort", harness, arbiter.effort);
+  return arbiter;
 }
 
 /** `review.arbiter`, checked, or the default model and effort. */

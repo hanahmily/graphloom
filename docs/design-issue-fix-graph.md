@@ -115,6 +115,8 @@ Version 0.43.2, 2026-12-29, carries the review kit change of pr-intake-review 0.
 
 Version 0.44.0, 2026-12-30, can write [a release note section](#the-release-note-section-0440) into the pull request body: with the profile's `pullRequest.releaseNote` (`{ "heading": "Release note" }`), the implementer's decision record says in `releaseNote` what the project's users notice, or `NONE`, for repositories whose release script collects the notes from merged pull requests instead of from a changelog each change edits. The note is checked without a model, the delivery check covers the section, and a missing or unusable note leaves the section out and is named in the run's result; it never stops a finished fix. Absent (the default), the body is unchanged. The shipped `banyandb` profile uses it in place of its `changelog`, since apache/skywalking-banyandb takes no change of `CHANGES.md` in a pull request any more. A 0.43 run moves onto it with `--update-plugin`.
 
+Version 0.45.0, 2027-01-01, lets the profile set [the model and effort of each role](#model-and-effort-per-role-0450): a `harnesses` entry is a harness id, as before, or `{ harness, model?, effort? }`, which every job of the role gets as its `harnessOptions`; executor-coding-agent 0.2.0 records in each job's evidence the model and effort it ran with and whether the job set them. The topology and the contracts are unchanged, so a 0.44 run moves onto it with `--update-plugin`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -163,7 +165,7 @@ The profile supplies, as data:
 | `review` | `language`, `testFiles` and `rules`: the extra "what does the change break" rule | the Go rule | the same questions for TypeScript: resume, AbortSignal, rejected promises, locks, persisted state and wire formats, plugin notions in the controller |
 | `projectReview` | Optional shared review profile (since 0.23.0): `context` documents (pinned with `issues.context`), `designDocs` globs, the `principles` file (instead of `review.principles`) and per-aspect `rules`, which pr-review and pr-intake-review read too; a config may also be a profile set ([one shared review profile](#b-one-shared-review-profile-0230)) | none | none |
 | `pullRequest` | `checklist` after the title, `footer` (`{issue}` becomes the reference), optional `e2eNote`, and optional `reference` (`{ "style": "implements", "subject": "..." }`: the commit and the pull request say "Implements <subject> <issue title>" and carry no reference to the issues repository; the footer may not use `{issue}`), and optional `releaseNote` (since 0.44.0; `{ "heading": "Release note" }`: the body carries a section of that heading with what users notice, [the release note section](#the-release-note-section-0440); the heading is its words alone, at most 80 characters, without `#`) | BanyanDB's template, `releaseNote` with the heading `Release note` | a short checklist and `Fixes {issue}.` |
-| `harnesses` | Optional `implementer`, `reviewer`, `verifier`; the verifier must differ from the reviewer | Claude Code, Codex, Claude Code | same |
+| `harnesses` | Optional `implementer`, `reviewer`, `verifier`, `arbiter`, each a harness id or, since 0.45.0, `{ "harness", "model"?, "effort"? }` ([model and effort per role](#model-and-effort-per-role-0450)); the verifier's harness must differ from the reviewer's | Claude Code, Codex, Claude Code | same |
 | `supervisor` | Optional supervisor preference: `harnesses` (an order of `pi`, `claude-code`, `codex`), optional `models` hints per harness, optional `required`. `describe` declares it as `GraphDefinition.supervisor`; the CLI resolves it against the operator's enabled harnesses and pins one at intake ([supervisor harnesses §7](design-supervisor-harnesses.md#7-selection-and-pinning); since 0.16.0). Independent of `harnesses` | `pi`, `claude-code`, `codex` | same |
 | `agent` | Optional `timeoutMs`: the wall clock every coding-agent job asks for instead of the operator's default (one hour), clamped to the operator's `maxTimeoutMs` (default four hours); optional `timeoutContinuations` (default 1, at most 3, 0 off): how many times per implement attempt (each implement dispatch and the continuations chained from it) the controller continues the implementer's own session after a timeout that changed the worktree, before a supervisor episode (since 0.13.0; see [timeout continuation](design-typescript-core.md#job-wall-clock-and-timeout-continuation)) | operator default (`banyandb-ql`: 3 h), 1 continuation | operator default, 1 continuation |
 | `delivery` | Optional (since 0.40.0): `acceptanceCheck`, `true` (the default) or `false`: whether, after the mechanical check of the delivered branch (always on), one read-only agent judges the delivered change against the issue's own words, and sends any item not met back to Fix ([delivery acceptance](#delivery-acceptance-0400); costs one agent invocation per read). `openPullRequest` (since 0.43.0), `true` or `false` (the default): whether the run pushes the delivered branch and opens the pull request itself ([opening the pull request](#opening-the-pull-request-0430)); `headRepository` (since 0.43.0), `owner/name`: the repository the branch is pushed to (a fork), the profile's `project` when absent. `parseProfile` does not know the section; the graph checks it, and `describe` refuses any other key, a non-boolean switch, a `headRepository` that is not `owner/name`, and `openPullRequest` for a `project` that is not `owner/name` | on, no publishing | on, no publishing |
@@ -202,6 +204,49 @@ and private-state schema, the differences were deliberate: the
 changed file](#every-changed-file-and-the-change-as-a-whole) and then the
 change as a whole; and since 0.8.0 no separate `license-check` command, which
 `make check` already runs.
+
+### Model and effort per role (0.45.0)
+
+```json
+"harnesses": {
+  "implementer": { "harness": "claude-code", "model": "claude-sonnet-5-6", "effort": "high" },
+  "verifier": { "harness": "claude-code", "model": "claude-sonnet-5-6", "effort": "medium" },
+  "reviewer": { "harness": "codex", "model": "gpt-6.3-astra", "effort": "medium" },
+  "arbiter": "codex"
+}
+```
+
+A role's entry is a harness id, which means what it did before 0.45.0, or an
+object with the harness and optionally its model and effort; another key is
+refused. Every job of the role gets them as `harnessOptions`:
+
+| Role | Its jobs |
+|---|---|
+| `implementer` | the plan, the implementation and its corrections, the reproduction of a finding, the resolution of an integration's conflicts |
+| `reviewer` | the review passes |
+| `verifier` | the verification of findings, the check of proof tests against the testing rules, the delivery acceptance |
+| `arbiter` | the ruling on a design conflict |
+
+- **Options per harness.** `effort` is `low`, `medium`, `high`, `xhigh` or `max`
+  on `claude-code` and `minimal`, `low`, `medium`, `high` or `xhigh` on `codex`;
+  `pi` takes a model of the operator's provider and no effort. The model's name
+  is not checked against the harness's catalog.
+- **What is left out** stays out of the job, so the role inherits the operator's
+  runner configuration, then the harness's own default.
+- **Independence** is still the harness's: the verifier and the reviewer may not
+  share one, whatever their models.
+- **The arbiter.** `harnesses.arbiter`'s `model` and `effort` each win over
+  `review.arbiter`'s, and what neither names is the default (`gpt-6-astra` at
+  `high`), which stands in only when the arbiter runs on `codex`. With a plain
+  harness id, `review.arbiter` and its default apply as before.
+- **What ran** is in the evidence of each job: `codingAgent.settings`
+  ([design](design-executors.md#model-and-effort-in-the-evidence)).
+- The settings reach no other graph: `pr-maintain`, which reads the same
+  profile, takes only the harness of a role. The [supervisor's](design-supervisor-harnesses.md#7-selection-and-pinning)
+  harness and models stay the `supervisor` section's. A job the supervisor
+  writes itself runs on the operator's settings unless it names `harnessOptions`,
+  and a session is continued only under the model (on Claude Code also the
+  effort) it ran with.
 
 ### Regression runners
 
@@ -3546,7 +3591,7 @@ each deferred point with both cases.
 
 | Field | Meaning | Default |
 |---|---|---|
-| `harnesses.arbiter` | The arbiter's harness; any harness, its session fresh (above) | `codex` |
+| `harnesses.arbiter` | The arbiter's harness; any harness, its session fresh (above). Since 0.45.0 also its model and effort, which [win over `review.arbiter`](#model-and-effort-per-role-0450) | `codex` |
 | `review.arbiter` | `{ model, effort? }`: the arbiter's model and reasoning effort, passed as the job's `harnessOptions` | `{ "model": "gpt-6-astra", "effort": "high" }` |
 | `review.maxRulings` | Arbiter rulings per run before every further conflict goes to the operator; 0 sends each to the operator | 3 |
 | `review.principles` | `{ path, ref? }`: the project's design principles file, read at `ref` or the pinned base | none |

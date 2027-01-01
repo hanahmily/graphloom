@@ -1,6 +1,6 @@
 {
   "graphId": "pr-intake-review",
-  "version": "0.22.0",
+  "version": "0.22.1",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -23,10 +23,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "1668a3db50370bee2d87955993071b40c3e51356dfe58322141a116d45b327b9",
+    "sourceTree": "d502af3171e246a0bde5e23cfb1d6466055ab80690a735a51bc57d8da3eb8ac7",
     "packageLock": "5b106a89ce0bdb04e89d142668e567502c302b13ad1da63df1a4a4add778002f",
     "files": {
-      "package.json": "8bcf3d2447e8d26ce2590c2296a0da3df43c0ffefdf8dde393939e0245334a5d",
+      "package.json": "170aa5b1a7a95507429f7ae3a24df1e6d2c43686d9fda46eb58d1203bd6458a0",
       "package-lock.json": "5b106a89ce0bdb04e89d142668e567502c302b13ad1da63df1a4a4add778002f",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/banyandb.json": "cae4219e9e10dc1a8f2ea741d814730be285797080474071110b68143cecd057",
@@ -96,7 +96,7 @@
       "src/kit/firstpage.ts": "588d602e90d639e2b16d6bc758d7a4c9eaeb8d681ec17fabe3e812f7a2362f42",
       "src/kit/fit.ts": "7d93ebbf37bb49266ecf8c78c86fc24a5a42822dd87974fcc82ec41d9907c3b6",
       "src/kit/fixconstants.ts": "0fad4caffe75731ea1a70b3e42ca550c3eb1b1211553090100728c166ab0154e",
-      "src/kit/fixprofile.ts": "29985cd28002d3d1dfc9fbda84dee68d88e407861473d7395dc330194798ec5d",
+      "src/kit/fixprofile.ts": "a1513431496399f0eaba4a13655e31de3dc5e7055b9a0d6a9717b2dcc30ed70d",
       "src/kit/flow.ts": "57bde480d953ad2ba04f9cec7b49d4dcb9b1a591b748c4e644acbfe795775fd4",
       "src/kit/flowlayout.ts": "3856c6114d0353703154bde3158a9f04c46fef39e7da56e8ca4bf9e31bd3732f",
       "src/kit/groundwork.ts": "a33821d46fc80c1c2ec7130f838dc64c53bf511dd26a5d910f585042bba462cb",
@@ -134,7 +134,7 @@
       "src/kit/post.ts": "b4761adb82fbbf927157b64806e53fcf9eebf18006ee532adcae16301fc6edd1",
       "src/kit/principles.ts": "0edbbcc0008172d378364587e5091190f2498a490ab525552aa20b5a10475969",
       "src/kit/prkind.ts": "87d3e4d2d16db3f00f76e64ad0133ad1e518739bd2cd841e163fbbacbcefd3c1",
-      "src/kit/profile.ts": "38d4e5d233db75da573a147382b83436bff024016f3a53defaef3add66f7da7b",
+      "src/kit/profile.ts": "e0ff3101b757e7ec14be9a9beee08aaff908f65fba4b628c50d983f4d07093db",
       "src/kit/projectreview.ts": "995bfa98a806d7a80cc1b7e92430ac695b757eca8420e3aa6904c85fb33ae250",
       "src/kit/prompts.ts": "326560e20d987ce43f3925252bd088e3f2e409436f1f59f8e07e82fb2c856b4b",
       "src/kit/queries.ts": "a2461667ff41d31774ef8f161594b2371478a1409b601e9ab908b818cdbf9313",
@@ -195,7 +195,7 @@
       "src/summary.ts": "c4b45c1c152470ca6885014702f28b305bc5bf3d4878303620573e68dbece0bc",
       "src/validators.ts": "cc610d2851904f138fb927513c2aac0df640328d588a896dc6d7610a256e1e50",
       "src/validity.ts": "302d85561cf3a8be1b51edfcca1f6c4aacfe2dd6a5e02822913179aa4461bc4c",
-      "src/version.ts": "64e8508c84f972e05c0edca58799cf91690bb9b1b35f4d8dfe58d4be0507aff0",
+      "src/version.ts": "a16de0f62120c26997812a97fe58fb03127043d5eb474f10360a051f6c603166",
       "src/visual.ts": "f5f17eb6137c5009871797a4f04e69604e1ff7d7b6729805fc7a62fc16c3f2f9",
       "test/answered-gate.test.ts": "9e2b9e9116a11e40817419174798fba422458b138a251305fa5b6619b9c6b609",
       "test/batches.test.ts": "4d9044f6b61519624c29c776beb5d651c000d2220ad8305a220af253fec2e329",

@@ -138,6 +138,7 @@ describe("Pi coding harness", () => {
     expect(seen).toContain("child-1");
     expect(seen).toContain("2 comments");
     expect(payload(result)).toMatchObject({ harness: "pi", modelCalls: 2, toolCalls: [{ childOperationId: "child-1" }] });
+    expect(payload(result).settings).toEqual({ model: { value: expect.any(String), source: "inherited" }, effort: { value: null, source: "inherited" } });
   });
 
   it("gives the agent Pi's shell and file tools in the worktree", async () => {
