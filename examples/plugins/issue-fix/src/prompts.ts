@@ -69,6 +69,9 @@ function contextSection(context: ContextDocument[] | undefined): string[] {
   return contextPrompt(context);
 }
 
+/** The issue and the operator's request (run-context.ts) as a block of a prompt. */
+const governingSection = (lines: string[] | undefined): string[] => (lines !== undefined && lines.length > 0 ? ["", ...lines, ""] : []);
+
 export function planInstruction(profile: Profile, args: { issue: number; request: string; snapshot: string; context?: ContextDocument[]; answers?: readonly OperatorAnswer[] }): string {
   const e2e = profile.planning.e2e !== undefined ? `needsE2E when the behaviour needs ${profile.planning.e2e}, ` : "";
   return [
@@ -137,18 +140,25 @@ export function planRevisionInstruction(
     changed: boolean;
     files?: string[];
     answers?: readonly OperatorAnswer[];
-    /** A fresh session's hand-off (handoff.ts), with the plan it revises and the context documents, which a continued session already holds. */
+    /** The issue and the request (run-context.ts), the context documents and the rulings: a continued session gets them again too. */
+    governing?: string[];
+    context?: ContextDocument[];
+    rulings?: Array<{ text: string; decision: string }>;
+    rulingsMore?: string;
+    /** A fresh session's hand-off (handoff.ts), with the plan it revises, which a continued session already holds. */
     handoff?: string[];
     record?: string;
-    context?: ContextDocument[];
   },
 ): string {
+  const rulings = rulingsNote(args.rulings, args.rulingsMore);
   return [
     ...(args.handoff ?? []),
     `Revise ${args.handoff !== undefined ? "the plan" : "your plan"} for ${issueRef(profile, args.issue)}. Do not modify any file.`,
     ...(args.changed ? [args.handoff !== undefined ? "The working tree holds the change made from it so far; plan what to change in it." : "The working tree holds your previous change; plan what to change in it."] : []),
+    ...governingSection(args.governing),
     ...(args.record !== undefined ? ["", "The plan so far, the decision record you revise:", args.record] : []),
     ...contextSection(args.context),
+    ...(rulings.length > 0 ? ["", ...rulings] : []),
     "",
     ...filesBlock(args.files ?? []),
     ...args.feedback.map((f) => `- ${f}`),
@@ -205,9 +215,12 @@ export function classFixNote(id: string, reopens: number): string | undefined {
  */
 export const RUN_DISCIPLINE = "- Run only targeted tests for what you changed (your regression test and the tests the findings name), in the foreground. Do not run lint, race or full-suite runs: the graph's command tiers run them on every candidate and send you the failures. Never start a command in the background and then sleep or poll it; wait for it to finish.";
 
+/** RED is the controller's run; no agent proves it in the worktree. */
+export const CONTROLLER_RED = "- The controller runs the checks that count, RED among them (the test on the code without the fix, in a checkout of its own): do not stash, revert or check out files to show a test failing.";
+
 function runDisciplineNote(profile: Profile): string[] {
   const own = (profile.implementation.selfCheck ?? []).length > 0 ? " The self-check commands above are the exception: run those." : "";
-  return [`${RUN_DISCIPLINE}${own}`];
+  return [`${RUN_DISCIPLINE}${own}`, CONTROLLER_RED];
 }
 
 /**
@@ -232,16 +245,6 @@ export function issuesProtocol(): string {
     "Change nothing else in that file: do not mark an issue done, dismissed or deferred, and do not add, delete or reword issues. " +
     "The code reviewer verifies every fixed issue against the code and either marks it done or reopens it with a note; the graph rejects any other edit and restores the file. Git ignores the file, so it is never part of your change."
   );
-}
-
-/**
- * What binds an agent besides its decision record: the context documents, the operator's answers and the design rulings,
- * as the implementer's assignment carries them. A fresh session of a job whose assignment does not carry them (a
- * reproduction) gets them this way.
- */
-export function bindingSections(args: { context?: ContextDocument[]; answers?: readonly OperatorAnswer[]; rulings?: Array<{ text: string; decision: string }> }): string[] {
-  const rulings = rulingsNote(args.rulings);
-  return [...contextSection(args.context), ...answersSection(args.answers ?? []), ...(rulings.length > 0 ? ["", ...rulings] : [])];
 }
 
 /** The design rulings the fixer is held to: a review-stands ruling confirms its finding; an implementation-stands one names code it must not change for that point. */
@@ -275,6 +278,8 @@ export function implementInstruction(
     files?: string[];
     /** The operator's answers to the run's questions, quoted verbatim as binding decisions. */
     answers?: readonly OperatorAnswer[];
+    /** The issue and the operator's request (run-context.ts), for a continued session too. */
+    governing?: string[];
     /** A fresh session's hand-off (handoff.ts); absent when the implementer's session is continued. */
     handoff?: string[];
   },
@@ -292,6 +297,7 @@ export function implementInstruction(
     ...(args.feedback !== undefined && args.feedback.length > 0
       ? ["Your last change did not pass. Fix these and keep everything that already passes:", ...args.feedback.map((f) => `- ${f}`), ""]
       : []),
+    ...(args.governing !== undefined && args.governing.length > 0 ? [...args.governing, ""] : []),
     `Implement the fix for ${issueRef(profile, args.issue)} following this decision record:`,
     args.record ?? JSON.stringify(plan, null, 2),
     ...contextSection(args.context),

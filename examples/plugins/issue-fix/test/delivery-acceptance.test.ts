@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { acceptanceFeedback, acceptanceInstruction, bodyCorrectionFeedback, bodyProblems, closingLine, deliveredCommit, deliveryCheckCommands, deliveryOptions, expectedClosing, onlyBodyMisses, parseAcceptance, unmet } from "../src/delivery-acceptance.js";
+import { contextPart } from "../src/run-context.js";
 import type { CommandRun } from "../src/evidence.js";
 import { shippedProfile } from "../src/index.js";
 import { parseProfile } from "../src/profile.js";
@@ -219,11 +220,11 @@ describe("delivery acceptance, pure parts", () => {
   });
 
   it("puts the operator's answers and the body in the reader's assignment only when there are any", () => {
-    const args = { ref: "o/r#7", snapshot: "the issue", branch: "fix/7", commit: "c0ffee", base: "b", diff: { path: "d.diff", lines: 1, files: 1, opaque: [], opaqueTotal: 0 } };
+    const args = { ref: "o/r#7", context: contextPart({ snapshot: "the issue" }).lines, branch: "fix/7", commit: "c0ffee", base: "b", diff: { path: "d.diff", lines: 1, files: 1, opaque: [], opaqueTotal: 0 } };
     const plain = acceptanceInstruction(args);
     expect(plain).not.toContain("standing instructions");
     expect(plain).not.toContain("pull request body the run wrote");
-    const full = acceptanceInstruction({ ...args, answers: [{ questionId: "q", question: "Which?", answer: "This one.", operator: "m" }], body: { text: "### Fix\nbody\n" } });
+    const full = acceptanceInstruction({ ...args, context: contextPart({ answers: [{ questionId: "q", question: "Which?", answer: "This one.", operator: "m" }] }).lines, answered: true, body: { text: "### Fix\nbody\n" } });
     expect(full).toContain("Answer (m): This one.");
     expect(full).toContain("```\n### Fix\nbody\n```");
     expect(full).toContain("`about`");

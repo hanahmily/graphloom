@@ -22,7 +22,6 @@ import type { CommandRun } from "./evidence.js";
 import { succeeded } from "./evidence.js";
 import { issueRef, type Profile } from "./profile.js";
 import { ISSUES_DIR } from "./issues.js";
-import { answersLines, type StandingAnswer } from "./answers.js";
 import { diffLines, READ_ONLY_TOOLS, type ChangeDiff } from "./change-diff.js";
 import { REPO_FULL_NAME } from "./publish.js";
 import { givenBody } from "./prompts.js";
@@ -312,34 +311,27 @@ export function acceptanceFeedback(items: readonly AcceptanceItem[]): string[] {
 /** The acceptance reader's assignment: the issue as fetched, and where the delivered change is. */
 export function acceptanceInstruction(args: {
   ref: string;
-  snapshot: string;
+  /** The run's context (run-context.ts `contextPart`): the issue, the answers, the documents and the rulings. */
+  context: readonly string[];
   branch: string;
   commit: string;
   base: string;
   /** The delivered commit against the base, as a file. */
   diff: ChangeDiff;
-  /** The operator's answers to the run's questions, standing instructions for the delivery. */
-  answers?: readonly StandingAnswer[];
+  /** Whether the context holds operator's answers, standing instructions for the delivery. */
+  answered?: boolean;
   /** The pull request body the run wrote (the deliver command's report; whole). */
   body?: { text: string };
 }): string {
-  const answers = args.answers ?? [];
+  const answered = args.answered === true;
   return [
     `You are an independent acceptance reader for ${args.ref}. You did not write the change, and you change nothing. ${READ_ONLY_TOOLS}`,
-    answers.length > 0 || args.body !== undefined
+    answered || args.body !== undefined
       ? "Judge the delivered change and its pull request body against the issue's own words and the operator's answers. This is a scope check against what the issue and the answers ask for, not a code review: a separate review judged correctness, style and design, so do not raise those."
       : "Judge the delivered change against the issue's own words. This is a scope check against what the issue asks for, not a code review: a separate review judged correctness, style and design, so do not raise those.",
     "",
-    "The issue exactly as the run fetched it, with its comments (a later comment takes precedence over an earlier text):",
+    ...args.context,
     "",
-    args.snapshot,
-    "",
-    ...(answers.length > 0
-      ? [
-          ...answersLines(answers),
-          "",
-        ]
-      : []),
     ...(args.body !== undefined
       ? [
           "The pull request body the run wrote for this commit. It describes the change in the implementer's words: what it claims is not evidence that the change does it:",
@@ -356,7 +348,7 @@ export function acceptanceInstruction(args: {
     "- `requirement`: the item as the issue words it, quoted;",
     "- `verdict`: met when the delivered change does it; not-met when the change does not, or does it only in part; out-of-scope only when the issue itself (a quoted sentence of the issue or a comment) places the item outside this change; inconclusive only when the evidence the item needs could not be read;",
     "- `evidence`: for met, the file and line of the change that does it, or the test that shows it; for not-met, what is missing and the file and line where it should be; for out-of-scope, the issue's own sentence that excludes it; for inconclusive, what could not be read.",
-    ...(answers.length > 0 || args.body !== undefined
+    ...(answered || args.body !== undefined
       ? [
           "- `about` (optional, only for a not-met item): `body` when the change is right and only the pull request body's words fall short, so rewording the body alone would meet the item (for example an answer that asks the body to state something); omit it, or `change`, when a file must change.",
           "An operator's answer that asks for something in the pull request body, or in the change, is an item like any other: quote the part of the answer as the requirement.",

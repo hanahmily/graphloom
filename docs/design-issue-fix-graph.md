@@ -121,6 +121,8 @@ Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `
 
 Version 0.46.0, 2027-01-01, gives [the read-only readers](#what-a-read-only-reader-can-see-0460) the exact change as a file the controller writes, and the code reviewer and the verifier the whole issue and the controller's own check results instead of the implementer's pass report. A judgement whose evidence could not be read is `inconclusive`, never a pass. A 0.45 run moves onto it with `--update-plugin`.
 
+Version 0.47.0, 2027-01-01, hands every agent job after the plan [the run's context](#the-runs-context-0470), the same for a fresh and a continued session: the issue with its comments, the operator's request and answers, the design documents, the rulings and the test rules. Before, the conflict resolver got the implementer's summary and no issue, and the acceptance reader no design document and no ruling. A 0.46 run moves onto it with `--update-plugin`.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
@@ -918,32 +920,59 @@ assignment:
   the newest candidate checkout (an earlier candidate's when the current one has
   not been checked yet, saying so), and to run `git status --short` and
   `git diff HEAD` and read the change before changing anything: build on it,
-  keep what passes.
+  keep what passes. A read-only session, which has no shell, reads the change's
+  diff file (a reproduction) or the files (a plan revision) instead.
 - **The predecessor's last report**: its decision record's `summary` and status
   (plan, implement pass) or that its reproduction returned; and, when its last
   turn ended without a result (a timeout or a failure), the controller's failure
-  summary and that its unfinished edits are in the worktree.
+  summary and that its unfinished edits are in the worktree. The report is
+  labelled as its own, unverified words.
 - **The regression tests pinned to the change** (test-first findings, approved
   pins), to keep as they are.
 - **The review issues still open** (open, reopened, contested) with their place
   and title, and that the issues file holds them all with their history.
-- **The issue snapshot**, whole, and **the operator's request** for the run (its
-  `Decisions:` block among it), as the planner got them: no implementer
-  assignment carried either before, since the planner's session had read them.
 - That the decision record, the design rulings and the operator's answers, which
   every implementer assignment carries, were settled earlier in the run and bind.
 
-A fresh plan revision also gets the plan it revises and the context documents,
-which a continued planner already holds; a fresh reproduction gets the decision
-record, the context documents, the operator's answers and the design rulings,
-which its assignment never carried. The rest of each assignment is what it always was: the feedback to act
-on, the decision record, the rulings, the answers, the write scope, the checks.
+A fresh plan revision also gets the plan it revises, and a fresh reproduction the
+decision record. The rest is in every such assignment, for a continued session
+too: [the run's context](#the-runs-context-0470), the feedback to act on, the
+decision record, the write scope, the checks.
 
 The hand-off is fitted like the other parts ([assignment fitting](#every-assignment-fits-the-executors-bound-0290)):
-inlined whole while the assignment fits the 62,000 characters; past that, the
-snapshot and a long request are files of their own under `.graphloom/review/`
-(named, with their sizes, in the assignment's file list), never cut, and the
+inlined whole while the assignment fits the 62,000 characters; past that, its
 lists are cut with a note of where the rest is. A reproduction's assignment is fitted whole, as before.
+
+### The run's context (0.47.0)
+
+One builder (`run-context.ts`, `contextPart`) hands the same context to a plan
+revision, an implementer pass, a reproduction, the code reviewer, the verifier, the
+conflict resolver and the acceptance reader, whether the session is fresh or
+continued:
+
+| Part | Inline up to | Past it |
+|---|---|---|
+| The issue as the run pinned it, with its comments; a later comment takes precedence | 12,000 characters | `.graphloom/review/issue-snapshot-<digest>.md` |
+| The operator's request, its `Decisions:` block among it | 6,000 | `operator-request-<digest>.md` |
+| The operator's answers | 6,000 | `operator-answers-<digest>.md` |
+| The design documents (`issues.context`) | 12,000 together | `.graphloom/context/` |
+| The design rulings that hold | 6,000 | `design-rulings-<digest>.md` |
+| The testing rules and the regression runners | whole | |
+
+Nothing is cut: a long part is a file, and the assignment names it with its size.
+What the run needs and does not hold is listed under `MISSING CONTEXT`, and the
+agent says so where its work depends on it. An implementer pass, a plan revision,
+the code reviewer and the verifier carry some of these parts in places of their
+own, with the same content.
+
+Nothing the implementer wrote stands in for any of it. The resolver gets the
+record's title, `change`, decisions and test labelled as unverified words, no longer
+its `summary`.
+
+The RED run and every check that counts are the controller's. An agent with a shell
+(the implementer, the resolver) may run targeted tests of what it changed, in the
+foreground, and is told not to stash, revert or check out files to show a test
+failing. A read-only one runs nothing.
 
 ### What is recorded
 
@@ -2874,7 +2903,7 @@ run is needed.
    new as a finding.
 3. **Resolve.** When the merge leaves conflicts, Integrate's own work comes first: a
    resolver (a fresh session on the implementer's harness, result
-   `integration-resolution-v1`, writing only the conflicted files) gets the issue,
+   `integration-resolution-v1`, writing only the conflicted files) gets the run's context,
    the decision record, the commits the new base brought and both sides of every
    conflict as diffs from the old base, and resolves them keeping both sides'
    intent, or returns `unresolvable` with the question a maintainer must answer.
@@ -3014,7 +3043,7 @@ the profile says so), diagnostic, `readOnly`, with the result contract
 `issue-acceptance-v1`. Its assignment holds the issue as Triage and Fix fetched it
 (the issue and its comments, the same text the planner got, whole: an assignment
 past the executor's bound is fitted by `fit-assignment.ts` to a file, never cut)
-and the delivered commit's diff as [a file](#what-a-read-only-reader-can-see-0460). It returns one item per
+the rest of [the run's context](#the-runs-context-0470) (the operator's answers, the design documents, the rulings that hold), and the delivered commit's diff as [a file](#what-a-read-only-reader-can-see-0460). It returns one item per
 acceptance criterion, checkbox, expected result and required scope item the issue
 states: `requirement` (quoted), `verdict` (`met`, `not-met`, `out-of-scope`, and since
 0.46.0 `inconclusive`: the evidence it needs could not be read) and

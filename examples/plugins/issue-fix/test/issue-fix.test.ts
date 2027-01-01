@@ -68,6 +68,7 @@ import {
   quoteMatches,
   qualifyValidators,
   roundSummary,
+  contextPart,
   reviewBackground,
   regressionArgv,
   regressionOutcome,
@@ -1213,7 +1214,9 @@ describe("issue-fix graph under the banyandb profile", () => {
       expect(text).toContain("The plan so far, the decision record you revise:");
       expect(text).toContain(QUESTION);
       expect(text).toContain(`Answer (maintainer): ${ANSWER}`);
-      expect(text).toContain("The issue snapshot, the authority for this run");
+      expect(text).toContain("The issue as the run pinned it, with its comments, is the authority for this run");
+      // A read-only session: it is not told to run Git.
+      expect(text).not.toContain("git status");
       const reason = decisions.find((d) => d.action.type === "dispatch" && d.action.job === plans[1])!.reason;
       expect(reason).toBe("revise the plan with the operator's answer (read-only); fresh implementer session: the session ran 130 min in one turn; bounds: 120 min or 6 continuations; handing off the decision record, the plan, the open findings and the worktree's change");
     });
@@ -2467,7 +2470,7 @@ describe("code review in open-code-review's delegation mode", () => {
   const issue = { number: ISSUE, title: "Scheduler reports long actions as timed out", state: "open", url: "u", labels: [], body: "x".repeat(10_000) };
 
   it("tells the reviewer to run ocr by its absolute path, on the worktree change, with test files and the extra rule", () => {
-    const background = reviewBackground({ ref: `apache/skywalking#${ISSUE}`, title: issue.title, snapshot: issue.body, checks: ["make lint: passed"], record: PLAN }).lines.join("\n");
+    const background = reviewBackground({ ref: `apache/skywalking#${ISSUE}`, title: issue.title, context: { snapshot: issue.body }, checks: ["make lint: passed"], record: PLAN }).lines.join("\n");
     expect(background).toContain(issue.body);
     expect(background).toContain("- make lint: passed");
     expect(background).not.toContain(PLAN.summary);
@@ -4934,7 +4937,10 @@ describe("Integrate: the change onto the base's current head before success (0.3
     const text = assignment(resolver);
     // The issue, the decision record, the incoming commits and both sides of the conflict.
     expect(text).toContain("apache/skywalking#14111");
-    expect(text).toContain(PLAN.summary);
+    expect(text).toContain("It should not be an error.");
+    expect(text).toContain("What the implementer's decision record says of the change (its own words, unverified");
+    expect(text).not.toContain(PLAN.summary);
+    expect(text).toContain("do not stash, revert or check out files to show a test failing");
     expect(text).toContain("upstream change 1");
     expect(text).toContain(`+ours ${SCHEDULER_GO}`);
     expect(text).toContain(`+theirs ${SCHEDULER_GO}`);
@@ -5235,7 +5241,7 @@ describe("a requirement the read cut stops the run (0.37.0)", () => {
   });
 
   it("never cuts the issue in the reviewer's background: a long one is a file the background names", () => {
-    const given = (snapshot: string) => reviewBackground({ ref: "o/r#1", title: "t", snapshot, checks: [], record: PLAN });
+    const given = (snapshot: string) => reviewBackground({ ref: "o/r#1", title: "t", context: { snapshot }, checks: [], record: PLAN });
     expect(given(LIVE_BODY).lines).toContain(LIVE_BODY);
     expect(given(LIVE_BODY).spills).toEqual([]);
     const long = `${"x".repeat(INLINE_ISSUE_CHARS)}\nthe last comment`;
@@ -5243,6 +5249,30 @@ describe("a requirement the read cut stops the run (0.37.0)", () => {
     expect(spills.map((s) => s.text)).toEqual([`${long}\n`]);
     expect(lines.join("\n")).toContain(`.graphloom/review/${spills[0]!.name}`);
     expect(lines.join("\n")).not.toContain("xxx");
+  });
+
+  it("hands a last comment past 12,000 characters, which overrides the issue, to every agent after the plan (#617)", () => {
+    const OVERRIDE = "Correction: log it at info level, not as a warning.";
+    const run = simulate({
+      issueBody: `Log a warning.\n${"background line\n".repeat(1_000)}`,
+      comments: [{ author: "maintainer", createdAt: "2026-09-01", body: "Thanks." }, { author: "maintainer", createdAt: "2026-09-02", body: OVERRIDE }],
+      codeReviews: [reviewed([HANG]), priorPass({ F1: "still_present" }), priorPass({ F1: "resolved" })],
+      files: { "pkg/timestamp/scheduler.go": SCHEDULER },
+      refreshes: [{ moved: true, conflicts: ["pkg/timestamp/scheduler.go"] }, {}],
+      resolutions: [{ output: { status: "resolved", summary: "both", files: [] }, files: { "pkg/timestamp/scheduler.go": "package timestamp // both\n" } }],
+      verifications: [verdicts({ finding: "F1", verdict: "refuted", quotes: [BOUNDED] })],
+    });
+    expect(run.decision.action, JSON.stringify(run.decision.action).slice(0, 500)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const write = JSON.stringify(run.jobs.find((j) => JSON.stringify(j.input ?? "").includes('"id":"input-issue-snapshot'))!.input);
+    expect(write).toContain(OVERRIDE);
+    const file = /issue-snapshot-[0-9a-f]{8}\.md/.exec(write)![0];
+    const agents = run.jobs.filter((j) => j.kind === "agent").slice(1);
+    expect(new Set(agents.map((j) => j.resultSchema))).toEqual(new Set(["decision-record-v2", "code-review-v3", "finding-verification-v2", "integration-resolution-v1", "issue-acceptance-v1"]));
+    for (const job of agents) expect(assignment(job), job.resultSchema).toContain(`${file} (`);
+  });
+
+  it("says what the run does not hold instead of leaving it out", () => {
+    expect(contextPart({ snapshot: "s", missing: ["the design document o/r:plan.md: it was not read"] }).lines.join("\n")).toMatch(/MISSING CONTEXT[\s\S]*- the design document o\/r:plan\.md: it was not read/);
   });
 
   it("takes neither a whole body that happens to end in an ellipsis nor a new executor's unflagged body as cut", () => {
@@ -5763,9 +5793,12 @@ describe("a fresh implementer session on a long run (0.41.0)", () => {
     expect(handed).toContain(`${FRESH} (the continued session ran 140 min over 1 continuation(s)`);
     expect(handed).toContain("on top of the base commit base-sha. It changes these files:\n  - CHANGES.md\n  - pkg/timestamp/scheduler.go\n  - pkg/timestamp/scheduler_test.go");
     expect(handed).toContain("Run `git status --short` and `git diff HEAD` first");
-    expect(handed).toContain(`- Your predecessor's last report: (implement pass, status ready) ${PLAN.summary}`);
-    expect(handed).toContain("The issue snapshot, the authority for this run (comments posted later are not part of it):\n# apache/skywalking#14111: Scheduler reports long actions as timed out");
-    expect(handed).toContain("It should not be an error.");
+    expect(handed).toContain(`- Your predecessor's last report (its own words, unverified): (implement pass, status ready) ${PLAN.summary}`);
+    // The governing context is the same for the continued passes before and after it (#617).
+    const governing = (job: JobSpec | undefined) => /The issue as the run pinned it[\s\S]*?(?=\n\nImplement the fix for)/.exec(assignment(job))?.[0];
+    expect(governing(second)).toContain("It should not be an error.");
+    expect(governing(first)).toBe(governing(second));
+    expect(governing(third)).toBe(governing(second));
     expect(handed).toContain(`The operator's request for this run (it may add answers in a Decisions: block; the issue stays the authority):\nFix apache/skywalking#${ISSUE}.`);
     expect(handed).toContain("scheduler.go:12: unused variable");
     expect(handed).toContain(`"productionCaller": "${PLAN.productionCaller}"`);

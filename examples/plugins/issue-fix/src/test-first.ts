@@ -18,7 +18,7 @@ import { diffLines, READ_ONLY_TOOLS, type ChangeDiff } from "./change-diff.js";
 import { COMMAND, FIX_STAGE } from "./constants.js";
 import { agentRuns, commandRuns, latestFile, producer, ranArgv, type AgentRun, type CommandRun } from "./evidence.js";
 import { formatOutcome } from "./format.js";
-import { describeFormatters, formattersFor, isTestPath, runnerGuidance, testingGuidance, type Profile } from "./profile.js";
+import { describeFormatters, formattersFor, isTestPath, type Profile } from "./profile.js";
 import { clip } from "./review-common.js";
 import { asFindingId, noRunnerProblem, proofProblem, proofTestRef } from "./rulings.js";
 
@@ -272,6 +272,8 @@ export function reproductionInstruction(
     problems?: string[];
     /** The exact change, as a file. */
     diff?: ChangeDiff;
+    /** The run's context (run-context.ts `contextPart`), its test rules among it; for a continued session too. */
+    context: readonly string[];
     /** A fresh session's hand-off (handoff.ts) and the decision record the change follows, which a continued session already holds. */
     handoff?: string[];
     record?: string;
@@ -280,6 +282,8 @@ export function reproductionInstruction(
   const dirs = profile.testPaths.directories ?? [];
   return [
     ...(args.handoff ?? []),
+    ...args.context,
+    "",
     ...(args.record !== undefined ? ["The decision record the change follows:", args.record, ""] : []),
     ...(args.problems !== undefined && args.problems.length > 0 ? ["Your last reproduction could not be used:", ...args.problems.map((p) => `- ${p}`), ""] : []),
     "Code review confirmed the findings below in the change in this worktree, each with an independent verifier's witness, and judged them behavioral: about what the code does at run time. They are fixed test-first. Before any code changes, write for each finding a test that fails on the change as it is now, the change the code reviewer reviewed, and will pass once the finding is fixed.",
@@ -293,9 +297,7 @@ export function reproductionInstruction(
     ...(args.changed.length > 0 ? ["The files the change touches (a regression test goes to a new file, not one of these):", ...args.changed.map((p) => `- ${p}`), ""] : []),
     ...(args.diff !== undefined ? [...diffLines(args.diff, "report `cannot-reproduce` and name in `observed` what could not be read"), ""] : []),
     `Test files in this repository end in ${profile.testPaths.suffixes.join(", ")}${dirs.length > 0 ? ` or live under ${dirs.join(", ")}` : ""}. The controller runs your test by its file (a Go test by the file's directory, its package) and its name.`,
-    ...runnerGuidance(profile),
     "",
-    ...(testingGuidance(profile).length > 0 ? [...testingGuidance(profile), ""] : []),
     `Your result, \`${REPRODUCTION_CONTRACT}\`: \`reproductions\`, one entry for every finding listed, each with:`,
     "- `finding`: its id as listed (I<n>).",
     "- `outcome`: `reproduced`, or `cannot-reproduce` when you could not write a test that fails on the current code.",

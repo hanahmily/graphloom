@@ -158,6 +158,8 @@ interface Scenario {
   format?: (text: string) => string | undefined;
   /** Revert patches that do not apply to the candidate: the controller records git's message, and no command runs. */
   revertFails?: (patch: string) => boolean;
+  /** The base moves once, conflicting in this file; the resolver then writes these bytes. */
+  conflict?: { path: string; resolved: string };
   /** The operator's answers to a stop for a pinned regression test, in order. */
   pinApprovals?: Array<{ decision: "approve" | "decline"; inputs?: Record<string, string>; reason?: string }>;
 }
@@ -196,6 +198,7 @@ function simulate(s: Scenario) {
   let deliveries = 0;
   let privateState: string | undefined;
   let candidates = 0;
+  let moved = false;
   const budgets = { agentInvocations: 64, jobs: 200, decisions: 400, corrections: s.corrections ?? 8 };
   const next = <T>(contract: string): T => {
     const list = s.results[contract] ?? [];
@@ -329,6 +332,11 @@ function simulate(s: Scenario) {
       push("other", { github: { items: [{ author: "maintainer", createdAt: "2026-09-01", body: COMMENT }], page: { complete: true } } }, job, op);
       return;
     }
+    if (job.kind === "agent" && job.resultSchema === "integration-resolution-v1") {
+      files[s.conflict!.path] = s.conflict!.resolved;
+      push("other", { codingAgent: { harness: "claude-code", status: "completed", output: { status: "resolved", summary: "kept both", files: [] } } }, job, op);
+      return;
+    }
     if (job.kind === "agent" && job.resultSchema === "issue-acceptance-v1") {
       // The independent acceptance reader of the delivery finds the issue's items met unless a scenario says otherwise.
       push("other", { codingAgent: { harness: "claude-code", status: "completed", output: { items: [{ requirement: "The issue's one required behaviour.", verdict: "met", evidence: "pkg/timestamp/scheduler.go:90" }] } } }, job, op);
@@ -444,9 +452,13 @@ function simulate(s: Scenario) {
     else if (action.type === "observe") {
       for (const p of action.observe.paths ?? []) push("file", { path: p, bytes: files[p] ?? "" });
     } else if (action.type === "refresh_base") {
-      // The controller's refresh of the run's base: here the remote has not moved since the run started.
+      // The controller's refresh of the run's base: here the remote has not moved since the run started, or moved once.
       forward(action.refreshBase.stageId);
-      push("other", { schema: "run-base-refresh-v1", stageId: action.refreshBase.stageId, source: "remote", remote: "origin", branch: "main", head: "base-sha", previous: "base-sha", base: "base-sha", rebase: action.refreshBase.rebase === true, moved: false, behind: false, fastForward: true, incoming: [], incomingTotal: 0, conflicts: [], conflictTotal: 0, fetchedAt: "t" });
+      if (s.conflict !== undefined && !moved) {
+        moved = true;
+        files[s.conflict.path] = "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n";
+        push("other", { schema: "run-base-refresh-v1", stageId: action.refreshBase.stageId, source: "remote", remote: "origin", branch: "main", head: "base-2", previous: "base-sha", base: "base-2", rebase: true, moved: true, behind: false, fastForward: true, incoming: [], incomingTotal: 1, conflicts: [{ path: s.conflict.path, ours: "+ours", theirs: "+theirs" }], conflictTotal: 1, fetchedAt: "t" });
+      } else push("other", { schema: "run-base-refresh-v1", stageId: action.refreshBase.stageId, source: "remote", remote: "origin", branch: "main", head: "base-sha", previous: "base-sha", base: "base-sha", rebase: action.refreshBase.rebase === true, moved: false, behind: false, fastForward: true, incoming: [], incomingTotal: 0, conflicts: [], conflictTotal: 0, fetchedAt: "t" });
     } else if (action.type === "validate") {
       const id = action.validate.stageId;
       forward(id);
@@ -656,6 +668,20 @@ describe("a design conflict the review raises", () => {
     expect(sim.body).toContain("Code: pkg/timestamp/scheduler.go:5 `if running {`");
     // Leaving to Review was a reentry: one correction.
     expect(sim.budgets.corrections).toBe(7);
+  });
+
+  it("gives the conflict resolver, then the acceptance reader, the ruling settled before them (#617)", () => {
+    const sim = simulate(scenario([{ output: ruling() }], { conflict: { path: SCHEDULER, resolved: `${FIXED}\n// from the new base\n` } }));
+    expect(sim.decision.action, JSON.stringify(sim.decision.action).slice(0, 500)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const at = (schema: string) => sim.jobs.findIndex((j) => j.resultSchema === schema);
+    expect(at("integration-resolution-v1")).toBeGreaterThan(at("design-ruling-v1"));
+    expect(at("issue-acceptance-v1")).toBeGreaterThan(at("integration-resolution-v1"));
+    for (const schema of ["integration-resolution-v1", "issue-acceptance-v1"]) {
+      const text = assignmentOf(sim.jobs[at(schema)]!);
+      expect(text, schema).toContain("Design rulings settled earlier in this run. They bind");
+      expect(text, schema).toContain("R1 on I1: implementation-stands");
+      expect(text, schema).toContain(COMMENT);
+    }
   });
 
   it("revises once, continuing the arbiter's own session, when a citation does not match", () => {

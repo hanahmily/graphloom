@@ -19,6 +19,7 @@
 import { ASSIGNMENT_BUDGET_CHARS, MAX_ASSIGNMENT_CHARS, clipText, fitLines, reviewFile, shrinkToFit, spillOf, type FileSpill, type Fitted } from "./kit/fit.js";
 import type { DecisionRecord } from "./decision-record.js";
 import { handoffLines, type Handoff } from "./handoff.js";
+import { contextPart, type RunContext } from "./run-context.js";
 
 /** One item of the feedback a Fix pass gets after a review, a failed check or a resume. */
 export interface FeedbackItem {
@@ -166,6 +167,8 @@ export interface FittedParts {
   record?: string;
   rulings?: Array<{ text: string; decision: string }>;
   rulingsMore?: string;
+  /** The issue and the request that govern the run (run-context.ts), as lines: the same for a fresh and a continued session. */
+  governing?: string[];
   /** The hand-off of a fresh session (handoff.ts), as lines; absent for a continued one. */
   handoff?: string[];
   files: string[];
@@ -176,29 +179,33 @@ export interface FittedParts {
  * budget with the parts fitted at decreasing scales (`shrinkToFit`).
  */
 export function fitParts(
-  input: { feedback: readonly FeedbackItem[]; record?: DecisionRecord; rulings?: ReadonlyArray<{ text: string; decision: string }>; handoff?: Handoff },
+  input: { feedback: readonly FeedbackItem[]; record?: DecisionRecord; rulings?: ReadonlyArray<{ text: string; decision: string }>; governing?: RunContext; handoff?: Handoff },
   build: (parts: FittedParts) => string,
 ): Fitted {
+  const governing = input.governing !== undefined ? contextPart(input.governing) : undefined;
   const whole = build({
     feedback: input.feedback.map(feedbackText),
     ...(input.record !== undefined ? { record: JSON.stringify(input.record, null, 2) } : {}),
     ...(input.rulings !== undefined ? { rulings: [...input.rulings] } : {}),
-    ...(input.handoff !== undefined ? { handoff: handoffLines(input.handoff).lines } : {}),
+    ...(governing !== undefined ? { governing: governing.lines } : {}),
+    ...(input.handoff !== undefined ? { handoff: handoffLines(input.handoff) } : {}),
     files: [],
   });
-  if (whole.length <= ASSIGNMENT_BUDGET_CHARS) return { text: whole, spills: [] };
+  if (whole.length <= ASSIGNMENT_BUDGET_CHARS) return { text: whole, spills: governing?.spills ?? [] };
   return shrinkToFit((scale) => {
     const feedback = fitFeedback(input.feedback, scale);
     const record = input.record !== undefined ? fitRecord(input.record, scale) : undefined;
     const rulings = input.rulings !== undefined ? fitRulings(input.rulings, scale) : undefined;
+    const governing = input.governing !== undefined ? contextPart(input.governing, scale) : undefined;
     const handoff = input.handoff !== undefined ? handoffLines(input.handoff, scale) : undefined;
-    const spills = [...feedback.spills, ...(record?.spill !== undefined ? [record.spill] : []), ...(rulings?.spill !== undefined ? [rulings.spill] : []), ...(handoff?.spills ?? [])];
-    const files = [...feedback.files, ...(record?.file !== undefined ? [record.file] : []), ...(rulings?.file !== undefined ? [rulings.file] : []), ...(handoff?.files ?? [])];
+    const spills = [...feedback.spills, ...(record?.spill !== undefined ? [record.spill] : []), ...(rulings?.spill !== undefined ? [rulings.spill] : []), ...(governing?.spills ?? [])];
+    const files = [...feedback.files, ...(record?.file !== undefined ? [record.file] : []), ...(rulings?.file !== undefined ? [rulings.file] : [])];
     const text = build({
       feedback: feedback.lines,
       ...(record !== undefined ? { record: record.text } : {}),
       ...(rulings !== undefined ? { rulings: rulings.rulings, ...(rulings.more !== undefined ? { rulingsMore: rulings.more } : {}) } : {}),
-      ...(handoff !== undefined ? { handoff: handoff.lines } : {}),
+      ...(governing !== undefined ? { governing: governing.lines } : {}),
+      ...(handoff !== undefined ? { handoff } : {}),
       files,
     });
     return { text, spills };

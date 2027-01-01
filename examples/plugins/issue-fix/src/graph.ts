@@ -197,6 +197,8 @@ import {
   principlesRef,
   ProfileError,
   type Profile,
+  runnerGuidance,
+  testingGuidance,
 } from "./profile.js";
 import {
   candidateCommands,
@@ -204,7 +206,6 @@ import {
   deliverCommands,
   finalJobCommands,
   classFixNote,
-  bindingSections,
   implementInstruction,
   planInstruction,
   planRevisionInstruction,
@@ -244,7 +245,7 @@ import { finalSections } from "./final.js";
 import { freshNote, freshSessionPolicy, implementerSessionChoice, type FreshSessionPolicy, type SessionChain, type SessionChoice } from "./fresh-session.js";
 import { handoffLines, type Handoff } from "./handoff.js";
 import { CHANGE_DIFF, changeDiffCommand, writtenDiff, type ChangeDiff } from "./change-diff.js";
-import { reviewBackground } from "./run-context.js";
+import { contextPart, reviewBackground, type RunContext } from "./run-context.js";
 import { arbitration, judgeArbiterRun, type Arbitration } from "./arbitration.js";
 import { VERIFICATION_CONTRACT } from "./review-common.js";
 import {
@@ -304,7 +305,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.46.0";
+export const GRAPH_VERSION = "0.47.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -869,7 +870,7 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
     const revisit = agentRuns(view.evidence, FIX_STAGE, "diagnostic").some((r) => r.status === "completed");
     const changed = agentRuns(view.evidence, FIX_STAGE, "work").length > 0;
     const fitted: Fitted = revisit
-      ? planRevision(ctx, view, issue, session, reentryFeedback(ctx, view), changed, context.docs, answers)
+      ? planRevision(ctx, view, issue, session, reentryFeedback(ctx, view), changed)
       : { text: planInstruction(profile, { issue, request: requestWithoutOverride(view.task.request), snapshot: snapshotBody, context: context.docs, answers }), spills: [] };
     const sections: AssignmentSections = revisit ? [] : [["the issue snapshot (the issue and its comments)", snapshotBody.length]];
     return dispatchAgent(view, { job: planJob(ctx, fitted.text, session), spills: fitted.spills, sections, ...freshOf(session) }, revisit ? "revisit the plan after returning to Fix (read-only)" : "plan the fix (read-only)", state);
@@ -881,7 +882,7 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   const planAnswered = answeredStep(view, answers, planRun, plan.record, agentRuns(view.evidence, FIX_STAGE, "diagnostic"), "the plan");
   if (planAnswered !== undefined && "feedback" in planAnswered) {
     const changed = agentRuns(view.evidence, FIX_STAGE, "work").length > 0;
-    const fitted = planRevision(ctx, view, issue, session, items(planAnswered.feedback), changed, context.docs, answers, plan.record);
+    const fitted = planRevision(ctx, view, issue, session, items(planAnswered.feedback), changed, plan.record);
     return dispatchAgent(view, { job: planJob(ctx, fitted.text, session), spills: fitted.spills, sections: [], ...freshOf(session) }, "revise the plan with the operator's answer (read-only)", state);
   }
   if (planAnswered !== undefined) return supervise(planAnswered.escalate, planAnswered.summary, JSON.stringify(state));
@@ -1231,26 +1232,23 @@ function testFirstStep(ctx: Context, view: RunView, state: FixPrivateState, rest
   const changed = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", digest)?.checkout?.paths ?? [];
   const session = implementerSessionChoice(view, sessionPolicy(profile));
   const record = session.fresh !== undefined ? latestImplementerRecord(view.evidence) : undefined;
+  const context = contextPart(runContext(view, profile, requestedIssue(view.task.request, profile)!));
   const assignment = reproductionInstruction(profile, {
     findings: here.map((f) => ({ id: issueIdOf(f.id), text: describeFinding(f, digest) })),
     changed,
     diff: written.diff,
     ...(runs.length > 0 ? { problems: reproductionProblems(runs.at(-1)!, here) } : {}),
-    // A fresh session is handed the run's state whole, with what binds it (the context documents, the operator's answers
-    // and the design rulings, which the continued session had from the implementer's passes); the assignment is fitted
+    context: context.lines,
+    // A fresh session is handed the run's state whole; the assignment is fitted
     // whole if that makes it too long.
     ...(session.fresh !== undefined
       ? {
-          handoff: [
-            ...handoffLines({ ...handoffFor(ctx, view, session.fresh), diff: written.diff.path }).lines,
-            ...bindingSections({ context: contextDocuments(view.evidence, profile), answers: operatorAnswers(view.evidence), rulings: heldRulings(ledgerOf(view, profile)) }),
-            "",
-          ],
+          handoff: handoffLines({ ...handoffFor(ctx, view, session.fresh), readOnly: true, diff: written.diff.path }),
         }
       : {}),
     ...(record !== undefined ? { record: JSON.stringify(record, null, 2) } : {}),
   });
-  return dispatchAgent(view, { job: reproductionJob(ctx, assignment, session), spills: [], ...freshOf(session) }, `ask the implementer for tests of ${ids(here)} that fail on the reviewed change, before it fixes them (read-only)`, state);
+  return dispatchAgent(view, { job: reproductionJob(ctx, assignment, session), spills: context.spills, ...freshOf(session) }, `ask the implementer for tests of ${ids(here)} that fail on the reviewed change, before it fixes them (read-only)`, state);
 }
 
 /** Why the last reproduction left findings without an answer. */
@@ -1381,8 +1379,7 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
   const background = reviewBackground({
     ref: issueRef(profile, issue),
     title: issueSnapshot(view.evidence, issue)!.issue.title,
-    snapshot: pinnedIssueText(view, profile, issue),
-    answers: standingAnswers(view),
+    context: runContext(view, profile, issue),
     checks: observedChecks(view.evidence, profile, digest, record.test),
     record,
   });
@@ -1899,12 +1896,35 @@ function arbitrate(ctx: Context, view: RunView, issue: number, state: FixPrivate
   }
 }
 
-/** The issue as the run pinned it, with its comments when the run has them all; else its body. */
-function pinnedIssueText(view: RunView, profile: Profile, issue: number): string {
+/** The issue as the run pinned it, with its comments, whole; or why the run does not hold it whole. */
+function pinnedIssue(view: RunView, profile: Profile, issue: number): { text: string } | { problem: string } {
   const snapshot = issueSnapshot(view.evidence, issue);
   const comments = issueComments(view.evidence);
-  const text = snapshot !== undefined && comments !== undefined ? snapshotText(profile, snapshot.issue, comments.comments, comments.complete) : undefined;
-  return text !== undefined && "text" in text ? text.text : (snapshot?.issue.body ?? "");
+  if (snapshot === undefined) return { problem: `${issueRef(profile, issue)} was not recorded` };
+  return comments === undefined ? { problem: `the comments of ${issueRef(profile, issue)} were not recorded, and later comments take precedence` } : snapshotText(profile, snapshot.issue, comments.comments, comments.complete);
+}
+
+/** The issue and the operator's request, and what the run needs and does not hold: what every agent after the plan is told first. */
+function governing(view: RunView, profile: Profile, issue: number): RunContext {
+  const pinned = pinnedIssue(view, profile, issue);
+  const unread = contextRefs(profile).flatMap((ref) => {
+    const read = readContext(view.evidence, ref);
+    return read.kind === "read" ? [] : [`the design document ${contextName(ref)}: ${read.kind === "missing" ? read.reason : "it was not read"}`];
+  });
+  const missing = [...("problem" in pinned ? [`the issue, whole: ${pinned.problem}`] : []), ...unread];
+  return { ...("text" in pinned ? { snapshot: pinned.text } : {}), request: requestWithoutOverride(view.task.request), ...(missing.length > 0 ? { missing } : {}) };
+}
+
+/** The run's whole context (run-context.ts), for a job whose assignment carries none of it in a place of its own. */
+function runContext(view: RunView, profile: Profile, issue: number): RunContext {
+  const testing = testingGuidance(profile);
+  return {
+    ...governing(view, profile, issue),
+    documents: contextDocuments(view.evidence, profile),
+    answers: standingAnswers(view),
+    rulings: holdingRulings(ledgerOf(view, profile)),
+    testRules: [...testing, ...(testing.length > 0 ? [""] : []), ...runnerGuidance(profile)],
+  };
 }
 
 /** What the arbiter is handed beside the documents: the issue, the finding with every verdict, the fixer's argument, the issue's history and the holding rulings. */
@@ -1920,9 +1940,10 @@ function arbiterInputs(view: RunView, issue: number, arb: Arbitration, point: Fi
       return verdict === undefined ? [] : [{ digest: v.digest, ref: v.run.record.ref, verdict }];
     });
   const issueEntry = issueById(ledger.issues, issueIdOf(point.id));
+  const pinned = pinnedIssue(view, profile, issue);
   return {
     issue: issueRef(profile, issue),
-    snapshot: pinnedIssueText(view, profile, issue),
+    snapshot: "text" in pinned ? pinned.text : `(MISSING CONTEXT: ${pinned.problem}.)\n${issueSnapshot(view.evidence, issue)?.issue.body ?? ""}`,
     commentCount: comments?.comments.length ?? 0,
     finding: point,
     verdicts,
@@ -2086,13 +2107,16 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
   const resolver = (retry?: string[]): GraphDecision => {
     const record = latestImplementerRecord(view.evidence);
     if (record === undefined) return supervise({ reason: "no work run recorded a valid decision record to resolve the integration's conflicts with" }, "ask for the implementer's decision record", JSON.stringify(state));
+    const restore = contextRestore(view, contextDocuments(view.evidence, profile), INTEGRATE_STAGE, state);
+    if (restore !== undefined) return restore;
+    const context = contextPart(runContext(view, profile, issue));
     const assignment = resolutionInstruction({
       project: profile.project,
       issue: issueRef(profile, issue),
       issueTitle: issueSnapshot(view.evidence, issue)?.issue.title ?? issueRef(profile, issue),
       record,
       refresh: rest.length === conflicted.length ? r : { ...r, conflicts: r.conflicts.filter((c) => rest.includes(c.path)), conflictTotal: r.conflictTotal - (conflicted.length - rest.length) },
-      context: contextDocuments(view.evidence, profile),
+      context: context.lines,
       ...(retry !== undefined ? { retry } : {}),
       ...(clNote !== undefined ? { changelog: clNote } : {}),
     });
@@ -2107,7 +2131,7 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
       input: roleInput(profile, "implementer", assignment),
       ...agentClock(profile),
     };
-    return dispatchAgent(view, job, `resolve the conflicts of carrying the change onto ${where} (${rest.join(", ")})${retry !== undefined ? `, attempt ${resolvers.length + 1} of ${MAX_RESOLUTIONS}` : ""}`, state);
+    return dispatchAgent(view, { job, spills: context.spills }, `resolve the conflicts of carrying the change onto ${where} (${rest.join(", ")})${retry !== undefined ? `, attempt ${resolvers.length + 1} of ${MAX_RESOLUTIONS}` : ""}`, state);
   };
   if (last === undefined && !byFix) return resolver();
   // The conflicted files as they stand now: observed once per candidate, then read for markers.
@@ -2391,13 +2415,13 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
       const why = last === undefined ? "none" : judged !== undefined ? ("problem" in judged ? judged.problem : `inconclusive, the evidence could not be read: ${unread.slice(0, 3).map((i) => `${clip(i.requirement, 120)} (${clip(i.evidence, 200)})`).join("; ")}`) : `the reader did not finish (${last.status})`;
       return supervise({ reason: `the acceptance reader returned no usable judgement of ${branch} in ${runs.length} tries (${why}); judge the delivered change against the issue yourself, or send Fix back`, evidenceRefs: runs.map((r) => r.record.ref).slice(-3) }, "hand an unusable acceptance judgement to the supervisor", JSON.stringify(state));
     } else {
-      const snapshot = issueSnapshot(view.evidence, issue);
-      const comments = issueComments(view.evidence);
-      if (snapshot === undefined || comments === undefined) {
-        return supervise({ reason: "the issue's text was not recorded, so the delivered change cannot be judged against it" }, "hand a delivery without the issue's text to the supervisor", JSON.stringify(state));
+      const pinned = pinnedIssue(view, profile, issue);
+      if ("problem" in pinned) {
+        return supervise({ reason: `the delivered change cannot be judged against the issue: ${pinned.problem}` }, "hand a delivery without the issue's text to the supervisor", JSON.stringify(state));
       }
-      const text = snapshotText(profile, snapshot.issue, comments.comments, comments.complete);
-      if ("problem" in text) return partialSnapshot(text.problem, [snapshot.record.ref, comments.record.ref]);
+      const restore = contextRestore(view, contextDocuments(view.evidence, profile), INTEGRATE_STAGE, state);
+      if (restore !== undefined) return restore;
+      const context = contextPart(runContext(view, profile, issue));
       const base = integrationBase(view) ?? "HEAD";
       const written = changeDiff(view, INTEGRATE_STAGE, state, { base, commit });
       if ("decision" in written) return written.decision;
@@ -2415,12 +2439,12 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
           "verifier",
           acceptanceInstruction({
             ref: issueRef(profile, issue),
-            snapshot: text.text,
+            context: context.lines,
             branch,
             commit,
             base,
             diff: written.diff,
-            answers: standingAnswers(view),
+            answered: standingAnswers(view).length > 0,
             // The report keeps only the body's end; a longer body is built again, whole, from the record the deliver command used.
             ...(delivered.command.report !== undefined
               ? {
@@ -2436,7 +2460,7 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
         ),
         ...agentClock(profile),
       };
-      return dispatchAgent(view, job, runs.length > 0 ? `retry the independent acceptance read of ${branch}` : `have an independent reader judge ${branch} against the issue's own words (read-only)`, state);
+      return dispatchAgent(view, { job, spills: context.spills }, runs.length > 0 ? `retry the independent acceptance read of ${branch}` : `have an independent reader judge ${branch} against the issue's own words (read-only)`, state);
     }
   }
   // With `delivery.openPullRequest`, the accepted delivery is pushed and its pull request opened before the run ends.
@@ -3285,9 +3309,10 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
   const rejected = rejectedSinceLastWork(view, table).map((r) => `${ISSUES_FILE}: the graph rejected your edit and restored the file: ${r.note}.`);
   const all: FeedbackItem[] = [...rejected, ...(feedback ?? [])].map((f) => (typeof f === "string" ? { text: f } : f));
   const context = contextDocuments(view.evidence, profile);
-  const fitted = fitParts({ feedback: all, record, ...(rulings.length > 0 ? { rulings } : {}), ...(handoff !== undefined ? { handoff } : {}) }, (parts) =>
+  const fitted = fitParts({ feedback: all, record, governing: governing(view, profile, issue), ...(rulings.length > 0 ? { rulings } : {}), ...(handoff !== undefined ? { handoff } : {}) }, (parts) =>
     implementInstruction(profile, {
       issue,
+      ...(parts.governing !== undefined ? { governing: parts.governing } : {}),
       ...(parts.handoff !== undefined ? { handoff: parts.handoff } : {}),
       plan: record,
       context,
@@ -3304,7 +3329,7 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
     ["the feedback to act on (review findings, failing checks)", all.reduce((n, f) => n + feedbackText(f).length + 3, 0)],
     ["the decision record", JSON.stringify(record, null, 2).length],
     ["the design rulings", rulings.reduce((n, r) => n + r.text.length + 80, 0)],
-    ...(handoff !== undefined ? [["the fresh session's hand-off", handoffLines(handoff).lines.join("\n").length] as [string, number]] : []),
+    ...(handoff !== undefined ? [["the fresh session's hand-off", handoffLines(handoff).join("\n").length] as [string, number]] : []),
   ];
   const job: JobSpec = {
     jobId: IMPLEMENTER_JOB,
@@ -3457,7 +3482,7 @@ function sessionPolicy(profile: Profile): FreshSessionPolicy | false {
 /** An agent job's note for the decision summary when the policy started its session fresh. */
 const freshOf = (session: SessionChoice): Pick<AgentJob, "fresh"> => (session.fresh !== undefined ? { fresh: freshNote(session.fresh.why) } : {});
 
-/** A plan revision: continued, it leans on the session; fresh, it gets the hand-off, the plan it revises and the context documents. */
+/** A plan revision, with the run's context; a fresh session gets the hand-off and the plan it revises too. */
 function planRevision(
   ctx: Context,
   view: RunView,
@@ -3465,37 +3490,36 @@ function planRevision(
   session: SessionChoice,
   feedback: readonly FeedbackItem[],
   changed: boolean,
-  context: ContextDocument[],
-  answers: readonly OperatorAnswer[],
   given?: DecisionRecord,
 ): Fitted {
   const { profile } = ctx;
-  const handoff = session.fresh !== undefined ? handoffFor(ctx, view, session.fresh) : undefined;
+  const handoff = session.fresh !== undefined ? { ...handoffFor(ctx, view, session.fresh), readOnly: true } : undefined;
   const record = handoff !== undefined ? (given ?? plannerRecord(view.evidence)) : undefined;
-  return fitParts({ feedback, ...(record !== undefined ? { record } : {}), ...(handoff !== undefined ? { handoff } : {}) }, (parts) =>
+  const rulings = heldRulings(ledgerOf(view, profile));
+  return fitParts({ feedback, governing: governing(view, profile, issue), ...(rulings.length > 0 ? { rulings } : {}), ...(record !== undefined ? { record } : {}), ...(handoff !== undefined ? { handoff } : {}) }, (parts) =>
     planRevisionInstruction(profile, {
       issue,
       feedback: parts.feedback,
       changed,
       files: parts.files,
-      answers,
-      ...(parts.handoff !== undefined ? { handoff: parts.handoff, context } : {}),
+      answers: operatorAnswers(view.evidence),
+      context: contextDocuments(view.evidence, profile),
+      ...(parts.governing !== undefined ? { governing: parts.governing } : {}),
+      ...(parts.rulings !== undefined ? { rulings: parts.rulings } : {}),
+      ...(parts.rulingsMore !== undefined ? { rulingsMore: parts.rulingsMore } : {}),
+      ...(parts.handoff !== undefined ? { handoff: parts.handoff } : {}),
       ...(parts.record !== undefined ? { record: parts.record } : {}),
     }),
   );
 }
 
 /**
- * What a fresh implementer session is handed from the run's durable state (handoff.ts): the issue snapshot, the
- * candidate change's files against the base, the predecessor's last report and how its last turn ended, the regression
+ * What a fresh implementer session is handed from the run's durable state (handoff.ts): the candidate
+ * change's files against the base, the predecessor's last report and how its last turn ended, the regression
  * tests pinned to the change and the review issues still open.
  */
 function handoffFor(ctx: Context, view: RunView, fresh: { why: string; chain: SessionChain }): Handoff {
   const { profile } = ctx;
-  const issue = requestedIssue(view.task.request, profile)!;
-  const snapshot = issueSnapshot(view.evidence, issue);
-  const comments = issueComments(view.evidence);
-  const text = snapshot !== undefined && comments !== undefined ? snapshotText(profile, snapshot.issue, comments.comments, comments.complete) : undefined;
   // The candidate's files from its newest checkout; an earlier candidate's when the current one has not been checked yet.
   const current = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", view.candidateDigest);
   const checkout = current ?? commandRuns(view.evidence, COMMAND.regression).filter((r) => r.checkout?.from === "candidate" && r.checkout.reverted !== true && r.checkout.phase === "run").at(-1);
@@ -3509,9 +3533,6 @@ function handoffFor(ctx: Context, view: RunView, fresh: { why: string; chain: Se
   const last = lastTurn(view, fresh.chain.head);
   return {
     why: fresh.why,
-    ...(text !== undefined && "text" in text ? { snapshot: text.text } : {}),
-    issueRef: issueRef(profile, issue),
-    ...(requestWithoutOverride(view.task.request).trim() !== "" ? { request: requestWithoutOverride(view.task.request) } : {}),
     ...(checkout?.checkout?.base !== undefined ? { base: checkout.checkout.base } : {}),
     changed: checkout?.checkout?.paths ?? [],
     changedCurrent: current !== undefined,
