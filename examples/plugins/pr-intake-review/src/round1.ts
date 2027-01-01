@@ -110,6 +110,8 @@ export interface Round1Record {
   prior?: Round1Prior[];
   /** `existing-feature` answers that are not items. */
   noted?: Round1Noted[];
+  /** This review looked only at the questions an earlier review of this commit left open. */
+  recheck?: true;
 }
 
 const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim();
@@ -202,7 +204,7 @@ function reuseChecksOf(check: unknown): Map<number, string> {
   return new Map(list.flatMap((c) => (Number.isInteger(c.equivalent) && typeof c.verdict === "string" ? [[c.equivalent as number, c.verdict] as const] : [])));
 }
 
-function qaOf(json: string): { questions: QaQuestion[] } | undefined {
+function qaOf(json: string): { questions: QaQuestion[]; recheck?: string[] } | undefined {
   let v: unknown;
   try {
     v = JSON.parse(json);
@@ -223,7 +225,8 @@ function qaOf(json: string): { questions: QaQuestion[] } | undefined {
         : {}),
     };
   });
-  return { questions };
+  const recheck = isObj(v.incremental) && Array.isArray(v.incremental.recheck) ? v.incremental.recheck.filter((x): x is string => typeof x === "string") : undefined;
+  return { questions, ...(recheck !== undefined ? { recheck } : {}) };
 }
 
 /** What a bug question's finding adds to its item: the reproduction's command and output, or the quoted decision. */
@@ -238,8 +241,10 @@ function findingText(type: string, f: { outcome: string; command: string; observ
 
 const NOTED_REASON = "the equivalent it names is the code this pull request changes";
 export const NOTED_NOT_RUN = "the reproduction was not run here, which is the environment's to settle, not the author's; the report has what was tried";
-/** A question an earlier review left open and the author's reply settled, as the answer checker judged it (design §7.1). */
-export const NOTED_REPLY = "the author's reply to the earlier review settles it, as the answer checker found";
+/** A question an earlier review left open and the author's reply settled, as the answer checker or, without one, the reply judge found (design §7.1). */
+export const NOTED_REPLY = "the author's reply to the earlier review settles it, as an independent check found";
+/** An answer carried from the earlier review of this commit, which did not leave it open. */
+export const NOTED_CARRIED = "the earlier review of this commit answered it and left no open item for it";
 const NOTED_NONE = "the answer found no existing feature, mechanism or library the change could use";
 const NOTED_SEPARATE = "the answer shows a reason the pull request keeps its own";
 const NOTED_REUSED = "the pull request already reuses it";
@@ -473,6 +478,11 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
       else noted.push({ id: q.id, key: q.stable, note: NOTED_REASON });
     }
     if (kinds.length === 0) continue;
+    // A review of an already reviewed commit that looks at its open questions again raises no new item (recheck.ts).
+    if (qa.recheck !== undefined && !qa.recheck.includes(q.id)) {
+      if (!noted.some((n) => n.id === q.id)) noted.push({ id: q.id, key: q.stable, note: NOTED_CARRIED });
+      continue;
+    }
     if (a.settled === true) {
       replied.add(q.id);
       // One note per question: one it already has (an equivalent the change reuses) says both.
@@ -509,7 +519,7 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
     if (q !== undefined && replied.has(q.id)) return { id: p.id, key: p.key, status: "fixed", reason: NOTED_REPLY, settledBy: "reply" };
     return { id: p.id, key: p.key, status: "fixed", reason: p.id === NECESSITY_ID ? `N1 now concludes ${conclusion}` : q !== undefined ? `its question is now ${q.answer?.status ?? "answered"}, with no open kind` : "no question has its key on this head: its subject is no longer in the change" };
   });
-  return { schema: ROUND1_SCHEMA, head: i.head, necessity: conclusion, issues, ...(open.length > 0 ? { prior } : {}), ...(noted.length > 0 ? { noted } : {}) };
+  return { schema: ROUND1_SCHEMA, head: i.head, necessity: conclusion, issues, ...(open.length > 0 ? { prior } : {}), ...(noted.length > 0 ? { noted } : {}), ...(qa.recheck !== undefined ? { recheck: true as const } : {}) };
 }
 
 /**

@@ -36,7 +36,11 @@ import { reportMode } from "./kit/mode.js";
 import { claimTargets, readClaimCheck, type ClaimTarget } from "./kit/claims.js";
 import { ALPHA_GO, BETA_GO, GENERATED_GO, GUIDE_MD, LARGE_HEAD_FILES, LARGE_LIMITS, largeDoc, OMITTED_PATH } from "./rehearsal-large.js";
 import { diagramInputOf, DIAGRAM_CHECK, diagramCheckId } from "./kit/diagrams.js";
+import { LIST_ISSUE_COMMENTS, LIST_PULL_REVIEWS } from "./kit/constants.js";
+import { DELTA_END, priorFileCommand, priorFileTexts } from "./incremental.js";
 import { fixtureDiagrams } from "./rehearsal-diagrams.js";
+import { REVIEWED_LEDGER } from "./rehearsal-ledger.js";
+import { REPLY_JUDGE_SCHEMA_NAME } from "./replyjudge.js";
 import { assembleReport, numbered, type Cite, type FinalReport, type ReportContext, type ReportItem, type ReporterOutput, type StateEntry } from "./kit/report.js";
 import { detectStateCandidates } from "./kit/statecandidates.js";
 import { DOCS } from "./rehearsal-docs.js";
@@ -1175,9 +1179,29 @@ export function answeredRehearsal(config: unknown, answer: QaSpec["answer"]): Re
  * The `incremental-round1` scenario (design-pr-review-split §3.5): the `LIMIT_PULL` change with a clean Q&A. A test runs it on an
  * earlier head's ledger with a delta: every question but N1 is asked again, and N1 is carried when nothing it cites changed.
  */
-export function incrementalRehearsal(config: unknown, over: Pick<QaSpec, "necessityCarried" | "answer" | "checks"> = {}): RehearsalScenario {
+export function incrementalRehearsal(config: unknown, over: Pick<QaSpec, "necessity" | "necessityCarried" | "answer" | "checks" | "asked"> = {}, kind: "feature" | "fix" = "feature"): RehearsalScenario {
   const profile = parseProfile(config, "pr-intake-review");
+  if (kind === "fix") return build(profile, BUG_PULL, { toolId: "static-go-1", qa: { ...CLEAN_DESIGN, ...over } }).scenario;
   return build(profile, LIMIT_PULL, { toolId: "static-go-1", qa: { ...CLEAN_DESIGN, purposes: LIMIT_PULL.qa!.purposes!, ...over } }).scenario;
+}
+
+/**
+ * A second review of the same commit after its author replied in the conversation to the one open item, B2 (design §7.2): its first
+ * review's ledger is read, only B2 is asked again, and the reply judge says the reply settles it. With a report checker it is a full review.
+ */
+function repliedRehearsal(config: unknown): RehearsalScenario {
+  const profile = parseProfile(config, "pr-intake-review");
+  const answer: NonNullable<QaSpec["answer"]> = (q, _s, _r, dflt) =>
+    q.type === "design-decision" ? { ...dflt, none_found: false, answer: "The design says so.", short: "Yes. The design says so.", searches: [], citations: [{ path: "docs/concept/clustering.md", tree: "base", start: 1, end: 2, quote: "A write is acknowledged once it is buffered." }], finding: { outcome: "compromise", case: "", command: "", observed: "", statement: "A write is acknowledged once it is buffered." } } : dflt;
+  const s = incrementalRehearsal(config, { answer, ...(profile.checkers.report ? {} : { asked: (q) => q.type === "design-decision" }) }, "fix");
+  for (const [id, stdout] of Object.entries(REVIEWED_LEDGER.reads)) s.commands![id] = { exitCode: 0, stdout };
+  for (const file of ["qa", "necessity", "report"] as const) priorFileTexts(REVIEWED_LEDGER[file]).forEach((stdout, k) => (s.commands![priorFileCommand(file, REVIEWED_LEDGER.sha, "node", k).id] = { exitCode: 0, stdout }));
+  s.commands!["ledger-delta"] = { exitCode: 0, stdout: `${DELTA_END}\n` };
+  const at = { createdAt: "2026-10-22T10:00:00Z", updatedAt: "2026-10-22T10:00:00Z" };
+  s.reads![LIST_PULL_REVIEWS.id] = [{ items: [{ id: REVIEWED_LEDGER.reviewId, author: "graphloom-bot", state: "COMMENTED", body: "Changes requested: 1 open", bodyTruncated: false, commitId: REHEARSAL_HEAD, submittedAt: "2026-10-21T12:00:00Z", url: null }], page, rateLimit: {} }];
+  s.reads![LIST_ISSUE_COMMENTS.id] = [{ items: [{ id: 41, author: "contributor", body: "That was on purpose until now: the new design acknowledges a write once it is safe, and this is its first part.", bodyTruncated: false, ...at, url: null }], page, rateLimit: {} }];
+  s.results[REPLY_JUDGE_SCHEMA_NAME] = [{ output: { verdicts: [{ question: "B2", reply: "settles", note: "The reply gives the reason, and the design document agrees." }] } }];
+  return s;
 }
 
 /**
@@ -1334,6 +1358,8 @@ export function rehearsal(config: unknown): GraphRehearsal {
       "diagram-fallback": build(profile, REPORT_PULL, { toolId: "static-go-1", features: retentionFeatures, unsupported: ["F1.f2"], diagrams: "fallback" }).scenario,
       // A pull request of 1000 data files: report.json and review.html are past one write command, so each is written in parts.
       "large-artifacts": { ...build(profile, ARTIFACTS_PULL, {}).scenario, budgets: { jobs: 150 } },
+      // The author replied to a compromise (B2) the first review of this commit left open: only B2 is asked again, the reply settles it, and the rest is carried.
+      "re-review-after-reply": { ...repliedRehearsal(config), expect: CLEAN },
       // A later head: two new functions (Limit, Burst) with a clean Q&A, so a test can run it on an earlier head's ledger and a delta.
       "incremental-round1": { ...incrementalRehearsal(config), expect: CLEAN },
     },

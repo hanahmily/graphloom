@@ -48,7 +48,7 @@ import { chooseScope } from "./reviewscope.js";
 import { coarsestChanges, highLevelId } from "./kit/reportview.js";
 import { reportJson } from "./kit/output.js";
 import { priorChunkText } from "./kit/ledger.js";
-import { LEDGER_V2 } from "./kit/ledgerv2.js";
+import { LEDGER_V2, REVIEW_SCHEMA } from "./kit/ledgerv2.js";
 import { DELTA_END, designFileText } from "./context.js";
 import type { PullRequest } from "./kit/request.js";
 import type { Snapshot } from "./kit/snapshot.js";
@@ -64,7 +64,9 @@ export const REHEARSAL_REQUEST = `Review on ${REHEARSAL_PULL.owner}/${REHEARSAL_
 /** The same request with `--no-report` (design-pr-review-split §7.1): the `no-report` scenario runs with it. */
 export const REHEARSAL_REQUEST_NO_REPORT = `Review on ${REHEARSAL_PULL.owner}/${REHEARSAL_PULL.repo}#${REHEARSAL_PULL.number} at ${REHEARSAL_HEAD}, without a report.`;
 
-import { reviewScenarioParts } from "./rehearsal-review.js";
+import { LIST_ISSUE_COMMENTS, LIST_PULL_REVIEWS } from "./kit/constants.js";
+import { quotePrefix, REVIEW_SCHEMA_NAME, VERIFY_SCHEMA_NAME } from "./review.js";
+import { reviewScenarioParts, verifyReply } from "./rehearsal-review.js";
 
 export { FLAGS_GO, LARGE_LIMITS };
 
@@ -741,11 +743,13 @@ function designRecords(profile: Profile, pull: Pull, files: readonly PullFile[],
   return { report, qa, necessity, ledger };
 }
 
+/** A ledger section as the Fetch stage's read command prints it. */
+const extract = (doc: Record<string, unknown>): string => JSON.stringify({ schema: doc.schema, heads: doc.heads, qa: (Array.isArray(doc.qa) ? doc.qa : []).map((q: Record<string, unknown>) => ({ id: q.id, type: q.type, key: q.key, symbol: q.symbol, item: q.item, status: q.status, state: q.state })), findings: Array.isArray(doc.findings) ? doc.findings : [], items: doc.items }).replace(/[\u007f-￿]/g, (m) => `\\u${m.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
 /** The ledger reads of a design scenario's Fetch (design-pr-review-split §5.2): a v2 ledger with a design section and no review section, and the design head's files. */
 function ledgerStubs(context: ContextScenario, records: { report: string; qa: string; necessity: string; ledger: string }): NonNullable<RehearsalScenario["commands"]> {
   if (context === "prelude" || context === "none") return {};
   const ok = (stdout: string): { exitCode: number; stdout: string } => ({ exitCode: 0, stdout });
-  const extract = (doc: Record<string, unknown>): string => JSON.stringify({ schema: doc.schema, heads: doc.heads, qa: (Array.isArray(doc.qa) ? doc.qa : []).map((q: Record<string, unknown>) => ({ id: q.id, type: q.type, key: q.key, symbol: q.symbol, item: q.item, status: q.status, state: q.state })), findings: Array.isArray(doc.findings) ? doc.findings : [], items: doc.items }).replace(/[\u007f-￿]/g, (m) => `\\u${m.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return {
     "ledger-read": ok(`100644 blob ${"1".repeat(40)}\tledger.json\n040000 tree ${"2".repeat(40)}\tdesign\npresent ${REHEARSAL_LEDGER}\n`),
     "ledger-prior": ok(priorChunkText(extract({ schema: LEDGER_V2 }), 0)),
@@ -1115,6 +1119,40 @@ export function hugeRehearsal(config: unknown): { scenario: RehearsalScenario; h
 
 
 
+/** The author's reply of the `re-review-after-reply` scenario, which points at code that disproves the open finding. */
+export const REHEARSAL_REPLY = "The switch below the loop is what accepts the unit; the loop only reads the digits before it.";
+
+/**
+ * A second review of the same head (design §9.3): an earlier review of this graph left F3 open on it, and the author answered in the
+ * conversation. Its verifier refutes F3 with a quote of the head; no reviewer runs, and nothing else is scripted.
+ */
+function replied(s: RehearsalScenario): RehearsalScenario {
+  const [owner, repo, number] = [REHEARSAL_PULL.owner, REHEARSAL_PULL.repo, REHEARSAL_PULL.number];
+  const file = "pkg/schema/ttl.go";
+  const text = "**[P2] minor** · maintainability · non-behavioral\n\nThe loop that adds 0+1+2 to n has no purpose a reader can find; remove it or say what it is for.";
+  const review = {
+    schema: REVIEW_SCHEMA,
+    heads: [{ sha: REHEARSAL_HEAD, base: REHEARSAL_MERGE_BASE, context: { source: "intake-review", head: REHEARSAL_HEAD }, round1: null, leads: { given: 0, raised: 0 }, reviewId: 7001, verdict: "changes-requested", open: 1 }],
+    findings: [{ id: "F3", origin: "round2", key: `maintainability|${file}|L14`, head: REHEARSAL_HEAD, aspect: "maintainability", kind: "non-behavioral", severity: "P2", path: file, line: 14, endLine: 16, side: "RIGHT", text, state: "open", github: { head: REHEARSAL_HEAD, reviewId: 7001, commentId: 7101, inline: true }, history: [{ head: REHEARSAL_HEAD, status: "open" }] }],
+  };
+  const { [REVIEW_SCHEMA_NAME]: _passes, ...results } = s.results;
+  return {
+    ...s,
+    results: { ...results, [VERIFY_SCHEMA_NAME]: [verifyReply([{ finding: "F3", verdict: "refuted", kind: "non-behavioral", quotes: [{ path: file, line: 15, text: "for k := 0; k < 3; k++ {" }], reason: "the loop reads the digits before the unit" }])] },
+    commands: {
+      ...s.commands,
+      "ledger-read": { exitCode: 0, stdout: `100644 blob ${"1".repeat(40)}\tledger.json\n040000 tree ${"2".repeat(40)}\tdesign\n040000 tree ${"3".repeat(40)}\treview\npresent ${REHEARSAL_LEDGER}\n` },
+      "ledger-prior-review": { exitCode: 0, stdout: priorChunkText(extract(review), 0) },
+      [`${quotePrefix("maintainability", 0)}-1`]: { exitCode: 0, stdout: "1 ok\nchecked 1\n" },
+    },
+    reads: {
+      ...s.reads,
+      [LIST_PULL_REVIEWS.id]: [{ items: [{ id: 7001, author: "graphloom-bot", state: "COMMENTED", body: "", submittedAt: "2026-10-21T10:00:00Z", commitId: REHEARSAL_HEAD, url: `https://github.com/${owner}/${repo}/pull/${number}#pullrequestreview-7001` }], page, rateLimit: {} }],
+      [LIST_ISSUE_COMMENTS.id]: [{ items: [{ id: 8001, author: "contributor", body: REHEARSAL_REPLY, createdAt: "2026-10-21T12:00:00Z" }], page, rateLimit: {} }],
+    },
+  };
+}
+
 /** The scenarios, for the profile the run is described with (design §16). */
 export function rehearsal(config: unknown): GraphRehearsal {
   let profile: Profile;
@@ -1172,6 +1210,8 @@ export function rehearsal(config: unknown): GraphRehearsal {
       "linked-issue": build(profile, ISSUE_PULL, { toolId: "static-go-1" }).scenario,
       // The review layer (design §8): three aspect reviewers over one Go file; a confirmed P1, a refuted P2 (the checker's dismissal), a confirmed non-behavioral P2, and the draft.
       "review-layer": build(profile, COMPLEX_PULL, { toolId: "static-go-1" }).scenario,
+      // The author replied to an earlier review of this same head (design §9.3): its one open finding goes to its verifier with the reply, and no reviewer runs.
+      "re-review-after-reply": replied(build(profile, COMPLEX_PULL, { toolId: "static-go-1", context: "intake-review" }).scenario),
     },
   };
 }

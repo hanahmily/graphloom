@@ -10,6 +10,8 @@ import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
 import { ASPECTS, ruleFileText, ruleGroups, type Aspect, type RuleGroups } from "./kit/aspects.js";
 import type { Analysis } from "./kit/analysis.js";
 import { DRAFT_JSON, DRAFT_MD, PART_BASE, REVIEW_APPENDIX_HTML, REVIEW_HTML, REVIEW_MD, ruleFilePath, REVIEW_DIR } from "./kit/constants.js";
+import { isRecheck } from "./recheck.js";
+import { registryFromEvidence } from "./prior.js";
 import { composeDraft, draftJson, draftMarkdown, withReview, type Draft } from "./draft.js";
 import { htmlPagesFrom, parseReportDoc } from "./html.js";
 import { partCommands, readParts, recordedRecord, recordedReport, type Written } from "./kit/parts.js";
@@ -103,6 +105,7 @@ export function draftWrites(evidence: readonly EvidenceRecord[], analysis: Analy
   const md = context.source === "prelude" ? recordedReport(evidence) : recordedSeed(evidence);
   if (md.state !== "read") return { state: "pending", reason: "review.md was not written" };
   const markdownBefore = typeof md.value === "string" ? md.value : md.value.markdown;
+  const recheck = isRecheck(evidence, pr, analysis, scope.value.files);
   const draft = composeDraft({
     pull: { owner: pr.owner, repo: pr.repo, number: pr.number },
     head: pr.head,
@@ -113,6 +116,7 @@ export function draftWrites(evidence: readonly EvidenceRecord[], analysis: Analy
     context: { source: context.source, ...(context.head !== undefined ? { head: context.head } : {}) },
     round1: round1Of(evidence, pr, report.records),
     ...(profile.comments.floor !== undefined ? { floor: profile.comments.floor } : {}),
+    ...(recheck ? { recheck: { drafted: registryFromEvidence(evidence).items.filter((i) => i.origin === "round2" && i.status === "drafted").map((i) => i.id) } } : {}),
   });
   const dj = draftJson(draft);
   const dm = draftMarkdown(draft);

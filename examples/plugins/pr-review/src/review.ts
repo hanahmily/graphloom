@@ -644,6 +644,8 @@ export interface AspectSpec {
   firstId?: number;
   /** The earlier heads' open findings of this aspect that this head's first pass judges. */
   prior?: readonly PriorFinding[];
+  /** A review that only judges the open findings again (design §9.3, `recheck.ts`): they go to the verifier at once, and no pass runs. */
+  recheck?: boolean;
   /** Places where a new comment is not raised again: closed earlier findings and the ones judged here, re-anchored to this head. */
   suppress?: ReadonlyArray<{ path: string; side: CommentSide; start: number; end: number }>;
   base: string | undefined;
@@ -698,6 +700,10 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
   let verifyRetries = 0;
   let verifyFeedback: string[] = [];
   const refs: string[] = [];
+  if (spec.recheck === true) {
+    awaiting = priors.map((f) => f.id);
+    phase = awaiting.length > 0 ? "verify" : "saturated";
+  }
 
   /** The latest pass's behavioral findings that carry a test: they run before they are verified. */
   let reproFor: Finding[] = [];

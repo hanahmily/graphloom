@@ -301,7 +301,7 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
     jobs.push(job);
     // As the controller stamps it (loop.ts producerAttempt): the current stage's attempt, else the stage's latest.
     const producerAttempt = job.stageId === current.stageId ? current.attempt : (attempts.get(job.stageId) ?? 1);
-    const producer = { operationId: `op${(n += 1)}`, stageId: job.stageId, attempt: producerAttempt, purpose: job.purpose, readOnly: job.readOnly === true, kind: job.kind, ...(job.executor !== undefined ? { executorId: job.executor.id } : {}) };
+    const producer = { operationId: `op${(n += 1)}`, stageId: job.stageId, attempt: producerAttempt, purpose: job.purpose, readOnly: job.readOnly === true, kind: job.kind, ...(job.executor !== undefined ? { executorId: job.executor.id } : {}), ...(job.tag !== undefined ? { tag: job.tag } : {}) };
     if (job.purpose === "work") {
       lastWork = producer.operationId;
       // A job that changes the worktree changes the workspace digest, and its own evidence carries the new one.

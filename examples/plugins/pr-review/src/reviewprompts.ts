@@ -285,6 +285,8 @@ export interface VerifierAssignment {
   pass: number;
   findings: readonly Finding[];
   feedback: readonly string[];
+  /** No pass raised them: the findings an earlier review of this same commit left open, judged again with the author's replies (design §9.3). */
+  recheck?: boolean | undefined;
   /** What the author replied about the earlier findings among them (design §9.3); untrusted data. */
   replies?: AuthorReplies | undefined;
   /** The design principles the findings may name, by id (design §8.1). */
@@ -308,9 +310,9 @@ function testLines(f: Finding, full: boolean): string[] {
   ];
 }
 
-const findingBlock = (f: Finding, full: boolean, principles?: ReadonlyMap<string, Principle>): string =>
+const findingBlock = (f: Finding, full: boolean, principles?: ReadonlyMap<string, Principle>, recheck = false): string =>
   [
-    `${f.id} [${f.aspect}, ${f.kind}, ${f.severity}] ${f.path}:${f.startLine}-${f.endLine} (${f.side === "RIGHT" ? "head" : "base"})${f.prior === true ? " (an earlier head's finding, which the reviewer judged still present: its lines are the head's now)" : ""}`,
+    `${f.id} [${f.aspect}, ${f.kind}, ${f.severity}] ${f.path}:${f.startLine}-${f.endLine} (${f.side === "RIGHT" ? "head" : "base"})${f.prior !== true ? "" : recheck ? " (left open by the earlier review of this commit)" : " (an earlier head's finding, which the reviewer judged still present: its lines are the head's now)"}`,
     `  Claim: ${full ? f.content.replace(/\s*\n\s*/g, " ") : clipText(f.content, 300)}`,
     ...(f.principle !== undefined ? [`  Says it breaks the design principle ${f.principle}: "${principles?.has(f.principle) ? (full ? oneLine(principles.get(f.principle)!.statement) : clipText(principles.get(f.principle)!.statement, 300)) : "(statement not available)"}"`] : []),
     ...(f.evidence !== "" ? [`  The reviewer read: ${full ? f.evidence : clipText(f.evidence, 200)}`] : []),
@@ -322,12 +324,12 @@ const findingBlock = (f: Finding, full: boolean, principles?: ReadonlyMap<string
 /** A verifier's assignment: the findings one pass raised, each to be confirmed, refuted or left uncertain, in a fresh read-only session. */
 export function planVerifier(a: VerifierAssignment): Fitted {
   return shrinkToFit((scale) => {
-    const full = a.findings.map((f) => findingBlock(f, true, a.principles));
+    const full = a.findings.map((f) => findingBlock(f, true, a.principles, a.recheck));
     const fb = feedbackBlock(a.feedback, scale, a.reviewDir);
     const inline = full.join("\n").length <= 30_000 * scale;
     const spill = spillOf("review-findings", full.join("\n"));
     const text = [
-      `You verify findings for ${a.pr.owner}/${a.pr.repo}#${a.pr.number} at head ${a.pr.head}. Another agent, the ${a.aspect} reviewer, raised the ${a.findings.length} finding${a.findings.length === 1 ? "" : "s"} below in its pass ${a.pass}. Judge each against the code, as an independent reader in a fresh session. You are read-only: change nothing, run no code from the repository.`,
+      `You verify findings for ${a.pr.owner}/${a.pr.repo}#${a.pr.number} at head ${a.pr.head}. ${a.recheck === true ? `An earlier review of this same commit left the ${a.findings.length} ${a.aspect} finding${a.findings.length === 1 ? "" : "s"} below open, and the pull request's author has replied since. No code changed.` : `Another agent, the ${a.aspect} reviewer, raised the ${a.findings.length} finding${a.findings.length === 1 ? "" : "s"} below in its pass ${a.pass}.`} Judge each against the code, as an independent reader in a fresh session. You are read-only: change nothing, run no code from the repository.`,
       "",
       UNTRUSTED_PREAMBLE,
       "",
@@ -351,7 +353,7 @@ export function planVerifier(a: VerifierAssignment): Fitted {
             // The short index is bounded too (at any scale): past its budget, the remaining findings are named by id only,
             // and the file holds every one of them whole.
             ...fitLines(
-              a.findings.map((f) => findingBlock(f, false, a.principles)),
+              a.findings.map((f) => findingBlock(f, false, a.principles, a.recheck)),
               20_000 * scale,
               (left) => `- … and ${left} more finding${left === 1 ? "" : "s"}, in the file only: ${a.findings.slice(a.findings.length - left).map((f) => f.id).join(", ")}. Each still gets a verdict.`,
             ),

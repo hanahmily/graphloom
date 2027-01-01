@@ -1152,7 +1152,7 @@ function withInventoryNotes(idNotes: ReadonlyMap<string, string[]>, ctx: AnswerC
 }
 
 /** What the report says of a question the author's reply settled: the fact, never the reply's words. */
-export const REPLY_SETTLES = "an earlier review left this question open; the author has replied since, and the answer checker found that the reply settles it";
+export const REPLY_SETTLES = "an earlier review left this question open; the author has replied since, and an independent check found that the reply settles it";
 
 /** The answers as the Q&A holds them: what the checker did not support, after the one correction, is `needs author` with both statements. */
 export function assemble(questions: readonly Question[], current: ReadonlyMap<string, Answer>, original: ReadonlyMap<string, Answer>, reading: AnswerReading, revised: boolean, measure: SearchMeasurer = () => ({}), idNotes: ReadonlyMap<string, string[]> = new Map(), words: AnswerWords = {}, replied: ReadonlySet<string> = new Set()): FinalAnswer[] {

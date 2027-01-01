@@ -31,6 +31,7 @@ import { correctionMismatch, priorityMismatch } from "./draft.js";
 import { ledgerPriorityMismatch, publishFlow, publishPlan } from "./publish.js";
 import { aspectOfItem, registryFromEvidence } from "./prior.js";
 import { aspectPrior } from "./priorreview.js";
+import { isRecheck, openOnly } from "./recheck.js";
 import { secretFindings } from "./kit/secrets.js";
 import { computeLeads, fixedP0Lead, NOT_GIVEN, type Lead, type LeadRecord } from "./kit/leads.js";
 import { contextLine, type ContextRecord } from "./context.js";
@@ -75,14 +76,16 @@ function runOf(input: ValidationInput, profile: Profile): Run | ValidationResult
 const isResult = (r: Run | ValidationResult): r is ValidationResult => "status" in r;
 
 /** The problems of one aspect's record against the scope and the profile, empty when it keeps every rule. */
-function aspectProblems(r: AspectRecord, aspect: Aspect, files: number, reason: string, profile: Profile, firstId: number): string[] {
+function aspectProblems(r: AspectRecord, aspect: Aspect, files: number, reason: string, profile: Profile, firstId: number, recheck: boolean): string[] {
   const out: string[] = [];
   const at = `${aspect}:`;
   if (r.reviewer !== profile.roles[reviewerRole(aspect)] || r.verifier !== profile.roles[verifierRole(aspect)]) out.push(`${at} the recorded harnesses (${r.reviewer}, ${r.verifier}) are not the profile's`);
   if (r.reviewer === r.verifier) out.push(`${at} the verifier ran on the reviewer's harness (${r.reviewer})`);
   if (r.context.kind !== "seeded" || r.context.reason !== reason) out.push(`${at} the passes were not recorded as seeded with the review's reason`);
   if (r.scopeFiles !== files) out.push(`${at} it reviewed ${r.scopeFiles} files, the scope has ${files}`);
-  if (r.passes.length < 1 || r.passes.length > MAX_SWEEP_PASSES) out.push(`${at} ${r.passes.length} passes, not 1 to ${MAX_SWEEP_PASSES}`);
+  if (recheck) {
+    if (r.passes.length > 0 || r.findings.length > 0) out.push(`${at} ${r.passes.length} passes and ${r.findings.length} new findings in a review that only judges this commit's open findings again`);
+  } else if (r.passes.length < 1 || r.passes.length > MAX_SWEEP_PASSES) out.push(`${at} ${r.passes.length} passes, not 1 to ${MAX_SWEEP_PASSES}`);
   for (const p of r.passes) if (p.reviewed !== files) out.push(`${at} pass ${p.n} reviewed ${p.reviewed} of ${files} files`);
   r.findings.forEach((f, i) => {
     if (f.id !== `F${firstId + i}`) out.push(`${at} finding ${f.id} is out of order`);
@@ -116,6 +119,7 @@ export const codeReview: Validator = profiled((input, profile) => {
   const problems: string[] = [];
   const registry = registryFromEvidence(input.evidence);
   let firstId = registry.nextF;
+  const recheck = isRecheck(input.evidence, run.pr, run.analysis, s.files);
   const records: AspectRecord[] = [];
   for (const a of ASPECTS) {
     const rules = recordedRules(input.evidence, a, s.files);
@@ -125,13 +129,14 @@ export const codeReview: Validator = profiled((input, profile) => {
     const r = recordedAspect(input.evidence, a);
     if (r.state === "none") return inconclusive(`the ${a} review is not finished`);
     if (r.state === "failed") return failed(r.reason);
-    problems.push(...aspectProblems(r.value, a, s.files.length, s.context.reason, profile, firstId));
+    problems.push(...aspectProblems(r.value, a, s.files.length, s.context.reason, profile, firstId, recheck));
     // Every earlier finding of the aspect that was open is judged on this head, once.
     const owed = registry.items.filter((x) => x.origin === "round2" && x.status === "open" && aspectOfItem(x) === a).map((x) => x.id).sort();
     const judged = (r.value.prior ?? []).map((x) => x.id).sort();
     if (JSON.stringify(owed) !== JSON.stringify(judged)) problems.push(`${a}: the earlier findings ${owed.join(", ") || "(none)"} are open, and the record judges ${judged.join(", ") || "none"}`);
     // Every earlier drafted finding the aspect can judge on this head is re-judged under its id, once (design §9.3).
-    const drafted = aspectPrior(registry, a, run.analysis.snapshot.files, new Set(s.files)).given.filter((g) => g.drafted !== undefined).map((g) => g.id).sort();
+    const prior = aspectPrior(registry, a, run.analysis.snapshot.files, new Set(s.files));
+    const drafted = (recheck ? openOnly(prior) : prior).given.filter((g) => g.drafted !== undefined).map((g) => g.id).sort();
     const carried = r.value.carried ?? [];
     const rejudged = carried.map((f) => f.id).sort();
     if (JSON.stringify(drafted) !== JSON.stringify(rejudged)) problems.push(`${a}: the earlier drafted findings ${drafted.join(", ") || "(none)"} can be judged on this head, and the record re-judges ${rejudged.join(", ") || "none"}`);
@@ -146,6 +151,10 @@ export const codeReview: Validator = profiled((input, profile) => {
   if (problems.length > 0) return failed(problems.slice(0, 4).join("; "));
   const findings = records.flatMap((r) => r.findings);
   const count = (state: string): number => findings.filter((f) => f.state === state).length;
+  if (recheck) {
+    const again = records.flatMap((r) => r.prior ?? []);
+    return passed(`the author replied to an earlier review of this same commit, so only its ${again.length} open finding(s) were judged again, by each aspect's verifier: ${again.filter((x) => x.status === "open").length} stay open; no reviewer swept the scope and nothing new was raised`);
+  }
   return passed(
     `${s.files.length} file(s) of ${s.source === "whole" ? "the whole pull request" : `${s.areas.map((a) => a.id).join(", ")} (${s.source === "all-areas" ? "every readable area: the context's report cites none, or there is none" : "cited by the context report's risks, behavior and compatibility entries"})`} were reviewed for correctness, maintainability and security from ${contextLine(run.context, run.pr.head)} (${s.context.reason}); ${records.map((r) => `${r.aspect}: ${r.passes.length} pass(es)${r.unsaturated ? " (unsaturated)" : ""}`).join(", ")}; ${findings.length} finding(s), each judged by a verifier on another harness than its reviewer's: ${count("confirmed")} confirmed, ${count("disputed")} disputed, ${count("dismissed")} dismissed`,
   );
@@ -156,6 +165,8 @@ function recomputedLeads(input: ValidationInput, profile: Profile, run: Run): Le
   const scope = recordedScope(input.evidence);
   if (scope.state === "none") return inconclusive("the review's scope was not recorded");
   if (scope.state === "failed") return failed(scope.reason);
+  // A review that only judges this commit's open findings again gives no lead.
+  if (isRecheck(input.evidence, run.pr, run.analysis, scope.value.files)) return [];
   const base = pinnedBase(input.evidence);
   if (base === undefined) return inconclusive("the pinned base is not recorded");
   const g = groundworkState(groundworkOptions(input.evidence, run.analysis, profile, base));

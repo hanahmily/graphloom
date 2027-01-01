@@ -29,6 +29,7 @@ import { intakeReviewMarker, findingMarker, markedBody, MAX_INLINE_COMMENTS, MAX
 import type { CommentsConfig } from "./kit/profile.js";
 import { reportLine, reportStatus } from "./kit/reportpages.js";
 import type { PullRequest } from "./kit/request.js";
+import { RECHECK_LINE } from "./incremental.js";
 import { registryFromEvidence, type PriorItem, type PriorRegistry } from "./prior.js";
 import { recordedNecessityJson, recordedQa, recordedReport } from "./kit/parts.js";
 import { parseNecessityRecord, supportedFindingTexts } from "./necessity.js";
@@ -237,13 +238,15 @@ export function planReview(i: {
   const footer = i.comments?.footer !== undefined ? [neutralize(i.comments.footer)] : [];
   const link = i.reportUrl !== undefined ? [reportLine(i.reportUrl)] : [];
   const summary = (i.summary ?? []).map((l) => neutralize(oneLine(l)));
+  const again = i.round1.recheck === true ? [RECHECK_LINE] : [];
   if (note) {
     const marker = intakeReviewMarker(i.head, i.nonce);
-    return { verdict, open, post, note, body: [`${PASSED_LINE}\n${marker}`, ...(summary.length > 0 ? [summary.join("\n")] : []), ...link, NOTE_LINE, ...footer].join("\n\n"), comments: [], items: [], firstLine: PASSED_LINE, priors, listed: [] };
+    return { verdict, open, post, note, body: [`${PASSED_LINE}\n${marker}`, ...again, ...(summary.length > 0 ? [summary.join("\n")] : []), ...link, NOTE_LINE, ...footer].join("\n\n"), comments: [], items: [], firstLine: PASSED_LINE, priors, listed: [] };
   }
   const firstLine = verdictLine(open);
   const sections = [
     `${firstLine}\n${intakeReviewMarker(i.head, i.nonce)}\n${ROUND_LINE}`,
+    ...again,
     ...(summary.length > 0 ? [summary.join("\n")] : []),
     ...link,
     ...(priors.length > 0 || closed.length > 0 ? [priorSection(priors, closed, i.head)] : []),

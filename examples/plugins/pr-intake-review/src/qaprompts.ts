@@ -202,6 +202,9 @@ const REPLIES_ANSWER = "When a reply speaks to a question you are asked, look at
 /** What the answer checker does with them, beyond checking the answer: a reply may settle what the code alone leaves open. */
 const REPLIES_CHECK = "For each of those questions say in the reply of your verdict whether the author's reply settles it. settles: the reply gives what the question asks for (the intent, the reason, the decision), it is specific, and the code at the head agrees with everything in it that the code can show. does-not-settle: it is about the question but says only that it is done or will be, promises a later change, contradicts the code, or leaves part of the question open. none: no reply is about the question. Your verdict on the answer stays a judgment of the answer alone. Say nothing of the reply's wording in your note.";
 
+/** What the judge of the replies does with them, when no answer checker is configured (replyjudge.ts): the checker's own standard. */
+const REPLIES_JUDGE = "For each of those questions say whether the author's reply settles it. settles: the reply gives what the question asks for (the intent, the reason, the decision), it is specific, and the code and the documents in the trees agree with everything in it that they can show. does-not-settle: no reply is about the question, or it says only that it is done or will be, promises a later change, contradicts the code, or leaves part of the question open. When you are not sure, it does not settle.";
+
 const questionLine = (q: Question): string => `${q.id} [${q.type}] item ${q.item}${q.symbol !== undefined ? ` symbol ${q.symbol}` : ""}${q.fn !== undefined ? ` function ${q.fn}` : ""}: ${oneLine(q.text)}`;
 
 /** The characters of questions an answerer's assignment lists before the rest go to a file (a large run asks a batch of at most 15). */
@@ -357,6 +360,42 @@ export function planAnswerChecker(a: CheckerAssignment): Fitted {
     ...(a.retry ? ["", "Your previous result left questions without a verdict, left out the searches of your own that a none-found or test answer needs, or did not follow the contract. Judge every question."] : []),
   ].join("\n");
     return { text, spills: inline ? [] : [full] };
+  });
+}
+
+export interface ReplyJudgeAssignment {
+  pr: PullRequest;
+  questions: readonly Question[];
+  answers: ReadonlyMap<string, Answer>;
+  /** What the author replied; untrusted data. */
+  replies: AuthorReplies;
+  baseDir?: string;
+}
+
+/** The reply judge's assignment (design §7.1): does what the author replied settle the questions an earlier review left open? */
+export function planReplyJudge(a: ReplyJudgeAssignment): Fitted {
+  return shrinkToFit((scale) => {
+    const blocks = a.questions.flatMap((q) => {
+      const x = a.answers.get(q.id);
+      const f = x?.finding;
+      return [`${q.id} [${q.type}] ${oneLine(q.text)}`, `  What the review found: ${x === undefined ? "(none)" : answerText(x)}${f !== undefined ? ` | outcome ${f.outcome}${f.statement !== "" ? `, stated: ${oneLine(f.statement)}` : ""}${f.observed !== "" ? `, observed: ${oneLine(f.observed)}` : ""}` : ""}`];
+    });
+    const text = [
+      `You judge the author's replies on ${a.pr.owner}/${a.pr.repo}#${a.pr.number} at head ${a.pr.head}. A review of this pull request left the questions below open for its author. Another agent answered them from the code; the author has replied since. Say of each question whether the reply settles it. You are read-only: change nothing, and run no code from the repository.`,
+      "",
+      UNTRUSTED_PREAMBLE,
+      "",
+      howToRead(a.baseDir),
+      "",
+      "What the review found may be right and the reply may settle the question all the same: a behavior that is a documented compromise is settled by an author who says why this change is made anyway. Check what the reply says against the trees yourself, the design documents it speaks of included. Judge only the reply, never the review's answer.",
+      "",
+      `The open questions (${a.questions.length}):`,
+      ...fitLines(blocks, ANSWERS_INLINE_CHARS * scale, (n) => `… and ${n} more lines of the questions, left out here for length: a question you cannot read is not settled`),
+      ...repliesBlock(a.replies, new Set(a.questions.map((q) => q.id)), REPLIES_JUDGE, scale),
+      "",
+      "Return the verdicts of your result: one for every question, its question field the bare id exactly as listed above (for example Q1). Say in note, in your own words and without the reply's wording, what you checked and why.",
+    ].join("\n");
+    return { text, spills: [] };
   });
 }
 

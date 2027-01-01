@@ -743,8 +743,8 @@ never again.
 ### 7.1 The author's replies (0.21.0)
 
 An author may answer an open item in words, without a commit, and the intake review then runs again, often on the same head
-([triage loop §2](design-pr-triage-loop.md#a-trigger-label-set-again-on-a-reviewed-head)). Its questions are asked again as on a later
-head, and the jobs now see what the author wrote (kit `replies.ts`).
+([triage loop §2](design-pr-triage-loop.md#a-trigger-label-set-again-on-a-reviewed-head)). On a later head its questions are asked again as
+[§7](#7-a-later-head) says, on the same head only the open ones ([§7.2](#72-the-same-head-after-a-reply-0220)), and the jobs now see what the author wrote (kit `replies.ts`).
 
 - **Where they are read.** In the thread of an item's inline comment, and, because an item in the review's body has no
   thread, in the pull request's conversation since the earliest review that posted a still-open item. Fetch reads the conversation
@@ -758,13 +758,51 @@ head, and the jobs now see what the author wrote (kit `replies.ts`).
   what the question asks for (the intent, the reason, the decision), it is specific, and the code agrees with everything in it that the
   code can show. "Done", a promise or a claim the code contradicts is `does-not-settle`. A settled question is recorded under
   `noted`, its earlier item is closed with `settledBy: "reply"`, and the posted review says "settled by the author's reply".
-- **Without an answer checker** ([§10.1](#101-running-without-the-checkers)) a reply closes nothing by itself. The answerer still reads it, and the item closes when the new
-  answer needs nothing from the author.
+- **Without an answer checker** ([§10.1](#101-running-without-the-checkers)) one small read-only job, the reply judge, gives that verdict by the
+  same standard (`src/replyjudge.ts`, contract `reply-judgment-v1`, since 0.22.0). Before, only the new answer's outcome counted, and some outcomes
+  are facts about the code that no reply changes: a `compromise` was a `by-design` item every time, so no reply could ever close it (found on
+  apache/skywalking-banyandb#1654). The answerer does not judge, since it would judge its own answer.
+  - It runs only when a replied question, N1 aside, would still be an item. It gets the questions, the new answers, why each would stay open and the replies,
+    and runs in a fresh session on the answerer's harness.
+  - A question without a verdict stays open, and so does every one when the job fails. A failure known to have had no effect comes
+    back to the graph at once; any other first takes the run's normal recovery.
+  - Its notes stay in the run's evidence and are not published.
 - **N1** never closes by a reply. Its jobs read the replies, and its conclusion decides.
 - **The public report repeats none of it.** The check that keeps the description's words out of the report ([PR review §6.14](design-pr-review-graph.md#614-a-report-a-newcomer-can-read))
   covers the author's replies too, and the report says only that the author replied and what the code shows.
 
 On the same head nothing was pushed, so the posted review says an item is "no longer open", not "fixed in `<sha>`".
+
+### 7.2 The same head after a reply (0.22.0)
+
+Two answers to one question from the same code may differ. Until 0.21.0 a second review of a head asked every question again, so an
+unchanged pull request could get a new open item because its author had replied (B3 on apache/skywalking-banyandb#1654). Now such a review only
+looks at the earlier open items (`src/recheck.ts`), which is the convergence rule of [triage loop §7](design-pr-triage-loop.md#7-re-review).
+
+**When.** All of these hold, decided on the first ledger value Fetch read:
+
+- the ledger's latest head is this commit, over the same base, and its review left items open;
+- the author replied to at least one of them: in its thread, or in the conversation since the earliest review that posted a still-open item;
+- that review asked every question, and its `report.json`, `qa.json` and `necessity.json` read back;
+- `questions.incremental` is not `false`, the operator did not ask for every question, and the profile has no report checker. The controller accepts
+  the Report stage of a graph with that checker only on a fresh independent check, which a carried report has not.
+
+Every other case is a full review as before: a new head, and a label set again with no reply. A reply counts as long as the item it may answer is open,
+also when a later review has seen it, so a full review of that commit then needs the operator's request for every question.
+
+**What it does.**
+
+| Part | From |
+|---|---|
+| The questions the open items stand for | asked again, and judged with the reply ([§7.1](#71-the-authors-replies-0210)) |
+| Every other question and its answer | carried from the earlier round, marked with the commit it was given on |
+| N1 | carried with its decision, unless it is an open item: then it is asked again, and its conclusion decides. An `unnecessary` ends none of the other answers here; only the maintainer's `invalid` does |
+| The report, its briefing and drawings | carried whole from the ledger's `report.json`; no reporter or diagram job runs |
+| The title, the checks on GitHub and the measurements | read again |
+
+The items of the new round are the asked questions that stay open. No other question can become one, whatever its carried answer says, so the verdict
+counts nothing new. The posted review, the report's first page and its questions say that only the open questions were looked at again. The ledger
+keeps the earlier review's ids for the head until the new one is posted.
 
 ## 8. The gate
 
@@ -961,6 +999,7 @@ When a role is absent:
 - nothing unchecked is called verified: `review.md`, `review.html` and the posted
   review say "not checked (no answer checker ran)", and each answer's
   `check.verdict` is `unchecked`;
+- whether the author's reply settles an open item is judged by one small job instead ([§7.1](#71-the-authors-replies-0210));
 - **N1 stays questionable.** An answerer's `unnecessary` is its own word; without
   a checker it is not relied on to skip the other questions, so the conclusion is
   `questionable` and every question is asked (decision `ask-all`). Its `breaks`
@@ -1005,6 +1044,7 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 | `necessity-unnecessary`, `necessity-disputed`, `necessity-necessary` | The skip; the downgrade to `questionable` after two refutations; every question after `necessary` |
 | `necessity-principles`, `necessity-principle-broken`, `necessity-principle-unsupported` | Principle verdicts; a supported break makes N1 `questionable`; an unsupported one changes nothing |
 | `incremental-round1` | A later head: N1 carried, every other question asked |
+| `re-review-after-reply` | The same head after the author's reply: one question asked again, the reply judged, the rest carried ([§7.2](#72-the-same-head-after-a-reply-0220)) |
 | `finding-rare-edge-case`, `finding-over-strict-scope` | A supported finding: the run stops on `pr-validity` after Report; `valid` continues with every question, `invalid` posts the verdict and closes; a decline keeps waiting |
 | `finding-partial`, `finding-uncited` | With a checker, a partial finding is recorded and changes nothing (without one, a cited finding stops like any); an uncited one is dropped and never stops |
 
@@ -1119,6 +1159,9 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 - **0.9.0:** `comments.reportPages`: the report page is published to a Pages repository (`graphloom.github/publish-report`, executor-github 0.12.0, the runner config's `github.reportTokenEnv`) and linked from the posted review ([PR review §6.11.1](design-pr-review-graph.md#6111-publishing-the-report)). The review kit gained the key and the publication plan (pr-review 1.3.8, pr-maintain 0.8.10, issue-fix 0.37.6).
 - **0.10.0:** the report page leads with a summary box (kind, the verdicts, what it does and why, open items, size), then the open items with their evidence (the reproduction run on the base: command, output, the case folded; a quoted design decision), then what changed, the risk folded, and the questions and answers as one table in plain words ([PR review §6.11](design-pr-review-graph.md#611-the-html-report)); `qa.json` gains `kind` and `kindWhy`; `review.md` starts with the kind and the verdicts; the reporter's prompt gains a precision paragraph (review kit: pr-review 1.3.9, pr-maintain 0.8.11, issue-fix 0.37.7).
 - **0.11.0:** a leaner Report stage. (1) The diagram job is decided by plugin code (`diagramplan.ts`): a fix draws no data flow, a feature or an unsure kind draws the features that have a path (two stages and a flow), and only a lifecycle with at least two transitions counts as a state machine; when nothing is worth drawing no job is dispatched, and a job that returns no diagram at all is not asked again (the plugin's own drawing stands). (2) The reporter's result is repaired in code before it is validated (review kit `repair.ts`): an overview over six sentences keeps its first four, a change's two sentences are joined into one, a cite's `symbol` hint the patch does not contain is cleared, an item over its bound is cut at a sentence, a feature named by two changes stays with the first, a core file no cite names is left out; before, each of these sent the reporter a correction (every run of #1551 and #1552 had one). What code cannot fix (a cite outside the hunks, no cite for the only core file) still goes back. (3) `areas` is already `[]` outside large mode and costs no work. Review kit: pr-review 1.3.10, pr-maintain 0.8.12, issue-fix 0.37.8.
+- **0.22.0:** A reply can close an item without an answer checker: one read-only job judges whether it settles the question
+  ([§7.1](#71-the-authors-replies-0210)). A second review of the same head after a reply asks only the open questions again, carries the report and every
+  other answer, and raises no new item ([§7.2](#72-the-same-head-after-a-reply-0220)). New result contract `reply-judgment-v1`; no node, edge or outcome changes (pr-review 1.11.0).
 - **0.21.0:** A review that runs again sees the author's replies ([§7.1](#71-the-authors-replies-0210)): those in an item's thread and, for an item of the review's body, in the conversation. The answer checker judges whether a reply settles a question (`reply` in its verdicts), and a settled one closes its item. The report may not repeat a reply. The loop starts one more review when the trigger label is set again on a reviewed head ([triage loop §2](design-pr-triage-loop.md#a-trigger-label-set-again-on-a-reviewed-head)). Review kit: `replies.ts`, `reviewloop.ts`, `overlap.ts` (pr-review 1.10.0, pr-maintain 0.28.0, issue-fix 0.44.1); executor-github 0.23.0.
 - **0.20.1:** Carries the review kit change of issue-fix 0.44.0 (its profile's `pullRequest.releaseNote`, [the release note section](design-issue-fix-graph.md#the-release-note-section-0440)); nothing in the graph changed.
 - **0.20.0:** A report a newcomer can read ([PR review §6.14](design-pr-review-graph.md#614-a-report-a-newcomer-can-read), [§5.8](#58-short-answers-and-the-description-as-a-claim), [#575](https://github.com/hanahmily/graphloom/issues/575)). (1) No text a person reads is cut: over its budget `review.html` folds whole blocks in a fixed order, never the problem, the example or what the change does. (2) Nothing of the pull request's description is in a report or a posted review: the reporter and the diagram job are not given it, a text that shares a run of eight words with it is sent back once and then loses the sentence, and the answerers read it only as a claim to check, so an author is not asked for what it states. (3) `review.html` has no path, identifier or code; the appendix has them all, the cards' code, the files to read first and the risk map included. (4) Everyday words, checked against `report.glossary` and the names of the diff; every answer has a `short` form (`answers-v1` and `necessity-v1` gain `short`, answers gain `stated`). Fetch reads the linked issue. The `claims` section, the purpose's source and quote and the **Terms** line of the review are gone. Records and reports of earlier versions still load. Kit: pr-review 1.9.0, issue-fix 0.43.3, pr-maintain 0.22.1.

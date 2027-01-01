@@ -1912,7 +1912,9 @@ without a judge.
 **The review that follows.** The label is set on a head that was already reviewed. The review loops start one new review for it
 ([triage loop §2](design-pr-triage-loop.md#a-trigger-label-set-again-on-a-reviewed-head)), and the review graphs read the
 replies ([intake review §7.1](design-pr-intake-review.md#71-the-authors-replies-0210), [PR review §9.3](design-pr-review-graph.md#93-re-checking-earlier-findings)).
-Deploy those versions before turning `onReply` on. With older ones the label stays and no review starts.
+Deploy pr-intake-review 0.22.0 and pr-review 1.11.0 before turning `onReply` on: they look only at the open items again and raise nothing new
+([intake review §7.2](design-pr-intake-review.md#72-the-same-head-after-a-reply-0220)). The versions before asked everything again, and with ones before 0.21.0 and
+1.10.0 the label stays and no review starts.
 
 **Limits.** An edited comment is not a new reply. The text of a review the author submits is not one either; the thread replies in it are.
 

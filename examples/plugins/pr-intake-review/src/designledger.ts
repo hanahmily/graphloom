@@ -43,6 +43,8 @@ export interface LedgerInput {
   questions: readonly Question[];
   answers: readonly FinalAnswer[];
   purposes: readonly PurposeRecord[];
+  /** This review carries the report and answers of the head's posted one (recheck.ts): what that one's post recorded stays until this one's replaces it, so a run that ends before its post leaves the head as reviewed. */
+  sameReview?: boolean;
 }
 
 /**
@@ -57,7 +59,8 @@ export function ledgerJson(i: LedgerInput, priorDesign: unknown): string {
   const current = new Set(i.questions.map((q) => q.id));
   const carried = Array.isArray(prior.qa) ? (prior.qa as unknown[]).filter((q) => isObject(q) && typeof q.id === "string" && !current.has(q.id)) : [];
   const items = Array.isArray(prior.items) ? prior.items : [];
-  const head: LedgerHead = { sha: i.pr.head, base: i.base, files: i.files, commits: i.commits, facts: i.facts };
+  const posted = i.sameReview === true && Array.isArray(prior.heads) ? (prior.heads as unknown[]).filter(isObject).find((h) => h.sha === i.pr.head) : undefined;
+  const head: LedgerHead = { ...posted, sha: i.pr.head, base: i.base, files: i.files, commits: i.commits, facts: i.facts };
   return JSON.stringify({
     schema: DESIGN_SCHEMA,
     heads: [...priorHeads, head],

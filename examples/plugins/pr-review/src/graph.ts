@@ -39,7 +39,8 @@ import {
 import { attemptEvidence, noteAttempt, readAttempts } from "./kit/attempt.js";
 import { commandJobProblem, fitJob } from "./kit/bounds.js";
 import { analyze, reportFlowOf, type Analysis } from "./kit/analysis.js";
-import { authorReplies, nextConversationRead } from "./kit/replies.js";
+import { copyCheck } from "./kit/overlap.js";
+import { authorReplies, authorTexts, nextConversationRead } from "./kit/replies.js";
 import { linkedIssueRefs, nextIssueRead, readableIssues } from "./kit/linkedissue.js";
 import { STAGE_CODE_REVIEW, STAGE_LABELS, TRANSITION_STAGE_LABEL, transitionJob, transitionState } from "./kit/stagelabels.js";
 import { checkoutCommand, GIT_ENV, GUARD_REFUSED, guardCommand, headTreeCommand, ledgerReadCommand, pinnedBase, reviewDirCommand } from "./kit/commands.js";
@@ -117,6 +118,7 @@ import { planReviewer, planVerifier, round1Verdicts } from "./reviewprompts.js";
 import { draftWrites, readingOrder, recordedAspect, recordedRules, recordedScope, ruleCommands } from "./reviewdraft.js";
 import { openFindings, registryFromEvidence } from "./prior.js";
 import { aspectPrior } from "./priorreview.js";
+import { isRecheck, openOnly } from "./recheck.js";
 import { COMMENTS_READ, createInput, publishFlow, publishPlan, REVIEWS_READ } from "./publish.js";
 import { scopeLine, DRAFT_SCHEMA } from "./draft.js";
 import { prepareTask } from "./prepare.js";
@@ -200,12 +202,12 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_CODE_REVIEW,
-      statement: `For each of the aspects correctness, maintainability and security, a read-only reviewer (${ASPECTS.map((a) => `${a}: ${harnessName(profile.roles[reviewerRole(a)])}`).join(", ")}) swept the review's scope with the aspect's rule file, and every finding it raised has a verdict from the aspect's verifier (${ASPECTS.map((a) => `${a}: ${harnessName(profile.roles[verifierRole(a)])}`).join(", ")}), a fresh read-only session on a harness other than the reviewer's. The scope is the whole pull request; in large mode it is the files of the areas that the context report's risks, behavior and compatibility entries cite (an intake review's cites mapped to this head, a cite whose file left the pull request dropped), every readable area when it cites none or there is no report. It is recorded once, in a review-scope record that names the context source, which equals ${CONTEXT_JSON}'s, with the reason every reviewer starts as it does: a fresh session seeded with ${REVIEW_MD} only. Each aspect's effective rule file is written to .graphloom/review/rules/<aspect>.json and covers the scope (the maintainability rule's focus includes reuse, complexity, test coverage and test quality, and the leads it is given; whether a whole feature already exists is out of its scope only when the context is the intake review). The design principles that apply to the scope are listed with round 1's verdicts from D's necessity record when the source is intake-review, and "round 1: not run" otherwise. The sweep follows issue-fix's review convergence (a confirmation needs its own path:line witness, a refutation one to three quotes the head shows, at most 4 passes; a sweep that ends at the cap is recorded unsaturated). The groundwork the leads rest on (symbols, the test map, and, up to ${profile.limits.maxNewSymbols} new symbols, the whole-repository searches over the pinned base) was read by read-only commands.`,
+      statement: `For each of the aspects correctness, maintainability and security, a read-only reviewer (${ASPECTS.map((a) => `${a}: ${harnessName(profile.roles[reviewerRole(a)])}`).join(", ")}) swept the review's scope with the aspect's rule file, and every finding it raised has a verdict from the aspect's verifier (${ASPECTS.map((a) => `${a}: ${harnessName(profile.roles[verifierRole(a)])}`).join(", ")}), a fresh read-only session on a harness other than the reviewer's. When the ledger's review section holds a review of this same head over this same base that left findings open, and the pull request's author replied since, no reviewer sweeps the scope and nothing new is raised: those findings alone are judged again, by the same verifiers with the replies (design §9.3). The scope is the whole pull request; in large mode it is the files of the areas that the context report's risks, behavior and compatibility entries cite (an intake review's cites mapped to this head, a cite whose file left the pull request dropped), every readable area when it cites none or there is no report. It is recorded once, in a review-scope record that names the context source, which equals ${CONTEXT_JSON}'s, with the reason every reviewer starts as it does: a fresh session seeded with ${REVIEW_MD} only. Each aspect's effective rule file is written to .graphloom/review/rules/<aspect>.json and covers the scope (the maintainability rule's focus includes reuse, complexity, test coverage and test quality, and the leads it is given; whether a whole feature already exists is out of its scope only when the context is the intake review). The design principles that apply to the scope are listed with round 1's verdicts from D's necessity record when the source is intake-review, and "round 1: not run" otherwise. The sweep follows issue-fix's review convergence (a confirmation needs its own path:line witness, a refutation one to three quotes the head shows, at most 4 passes; a sweep that ends at the cap is recorded unsaturated). The groundwork the leads rest on (symbols, the test map, and, up to ${profile.limits.maxNewSymbols} new symbols, the whole-repository searches over the pinned base) was read by read-only commands.`,
       evidenceSchema: VERIFY_SCHEMA_NAME,
     },
     {
       id: REQUIREMENT_LEADS,
-      statement: `Before the first pass, plugin code computed the leads of the review's scope from the measurement records, the test map and the search reports: untested-feature (a high-level change of the context report whose every new or modified function in the files its cites name has no covering test: the test map finds none and coverage, when measured, executed none of their statements; none without a report), missing-test (such a function outside an untested-feature lead), weak-test (a surviving mutant at a covered site; none when coverage was not measured), split-function (complexity of ${LIMITS.complexity} or more or nesting over ${LIMITS.nesting}, with whether the excess is inherited, made worse or introduced), crap (measured coverage and CRAP of ${LIMITS.crap} or more, or unknown coverage and complexity of ${LIMITS.complexity} or more) and reuse (a new symbol whose search found a name or signature hit, or a body at least ${profile.questions.similarity} similar, outside the changed files, or another new symbol over that similarity; none past ${profile.limits.maxNewSymbols} new symbols). At most ${MAX_LEADS} are given to the maintainability reviewer's first pass, untested-feature first, then by kind and path; the rest are recorded as not given. Every lead given has exactly one status from that reviewer: raised (naming the comment it raised, which is then an ordinary finding, verified and prioritized; one raising a weak-test, split-function, crap or reuse lead is a finding even at P3) or not-an-issue (with a reason); a missing, repeated or unknown lead goes back to the same session as a correction. The correctness reviewer was given the surviving mutants and untested functions of its scope as context. The leads and their statuses are recorded in review-aspect-maintainability (pr-review-aspect-v2) and recompute from the evidence.`,
+      statement: `Before the first pass (a review that only judges the open findings of this same head again has none, and no leads), plugin code computed the leads of the review's scope from the measurement records, the test map and the search reports: untested-feature (a high-level change of the context report whose every new or modified function in the files its cites name has no covering test: the test map finds none and coverage, when measured, executed none of their statements; none without a report), missing-test (such a function outside an untested-feature lead), weak-test (a surviving mutant at a covered site; none when coverage was not measured), split-function (complexity of ${LIMITS.complexity} or more or nesting over ${LIMITS.nesting}, with whether the excess is inherited, made worse or introduced), crap (measured coverage and CRAP of ${LIMITS.crap} or more, or unknown coverage and complexity of ${LIMITS.complexity} or more) and reuse (a new symbol whose search found a name or signature hit, or a body at least ${profile.questions.similarity} similar, outside the changed files, or another new symbol over that similarity; none past ${profile.limits.maxNewSymbols} new symbols). At most ${MAX_LEADS} are given to the maintainability reviewer's first pass, untested-feature first, then by kind and path; the rest are recorded as not given. Every lead given has exactly one status from that reviewer: raised (naming the comment it raised, which is then an ordinary finding, verified and prioritized; one raising a weak-test, split-function, crap or reuse lead is a finding even at P3) or not-an-issue (with a reason); a missing, repeated or unknown lead goes back to the same session as a correction. The correctness reviewer was given the surviving mutants and untested functions of its scope as context. The leads and their statuses are recorded in review-aspect-maintainability (pr-review-aspect-v2) and recompute from the evidence.`,
       evidenceSchema: VERIFY_SCHEMA_NAME,
     },
     {
@@ -1006,7 +1008,9 @@ function review(ctx: Context, view: RunView): GraphDecision {
   if (scope.state === "none") return startReview(ctx, view, analysis, report.check, context);
   const s = scope.value;
   const files = new Set(s.files);
-  const leads = leadsOf(analysis, profile, s.files, report, m, g.groundwork);
+  // The author replied to a review of this same commit: its open findings are judged again, and nothing else is reviewed (design §9.3).
+  const recheck = isRecheck(view.evidence, pr, analysis, s.files);
+  const leads = recheck ? [] : leadsOf(analysis, profile, s.files, report, m, g.groundwork);
   // The design principles that apply to the review's scope, and what round 1 concluded of them when it is the context (design §8.1).
   const configured = profile.questions.principles;
   const reading = configured !== undefined ? principlesReading(view.evidence, configured, base) : undefined;
@@ -1019,6 +1023,8 @@ function review(ctx: Context, view: RunView): GraphDecision {
   const registry = registryFromEvidence(view.evidence);
   // What the author replied about them since (kit/replies.ts): leads for the reviewer that re-judges them and for its verifier.
   const replies = authorReplies(openFindings(registry), analysis.snapshot);
+  // Why a finding stays or closes is posted and in the report: it repeats no sentence of the author's (the finding's own text, which a reply may quote, is ours).
+  const theirs = copyCheck("", openFindings(registry).map((i) => i.text ?? ""), authorTexts(analysis.snapshot));
   let from = view.evidence.findIndex((e) => e.ref === scope.refs.at(-1));
   const mounted: string[] = [];
   for (const aspect of ASPECTS) {
@@ -1032,9 +1038,10 @@ function review(ctx: Context, view: RunView): GraphDecision {
       continue;
     }
     const earlier = raisedOf(records);
-    const ap = aspectPrior(registry, aspect, analysis.snapshot.files, files, pr.head);
+    const given = aspectPrior(registry, aspect, analysis.snapshot.files, files, pr.head);
+    const ap = recheck ? openOnly(given) : given;
     const mine = aspect === "maintainability" ? leads : [];
-    const f = aspectFlow(view.evidence.slice(from + 1), { aspect, scope: files, principles: principleIds, earlier, firstId: registry.nextF, prior: ap.given, suppress: ap.suppress, base, head: pr.head, retryable: (r) => isStaleFailure(r.record, view), repro: reproEnv(view.evidence, profile, reproRunsIn(view.evidence.slice(0, from + 1))), leads: mine });
+    const f = aspectFlow(view.evidence.slice(from + 1), { aspect, scope: files, principles: principleIds, earlier, firstId: registry.nextF, prior: ap.given, recheck, suppress: ap.suppress, base, head: pr.head, retryable: (r) => isStaleFailure(r.record, view), repro: reproEnv(view.evidence, profile, reproRunsIn(view.evidence.slice(0, from + 1))), leads: mine });
     const reviewDir = reviewDirOf(view);
     const baseDir = baseTreeDir(view, g.groundwork);
     switch (f.state) {
@@ -1084,12 +1091,12 @@ function review(ctx: Context, view: RunView): GraphDecision {
       }
       case "verify": {
         const role = verifierRole(aspect);
-        const planned = planVerifier({ pr, snapshot: analysis.snapshot, aspect, pass: f.n, findings: f.findings, feedback: f.feedback, ...(replies !== undefined ? { replies } : {}), ...(scoped !== undefined ? { principles: new Map(scoped.parsed.principles.map((p) => [p.id, p] as const)) } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDir !== undefined ? { reviewDir } : {}) });
+        const planned = planVerifier({ pr, snapshot: analysis.snapshot, aspect, pass: f.n, findings: f.findings, feedback: f.feedback, recheck, ...(replies !== undefined ? { replies } : {}), ...(scoped !== undefined ? { principles: new Map(scoped.parsed.principles.map((p) => [p.id, p] as const)) } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDir !== undefined ? { reviewDir } : {}) });
         const written = writeSpills(view, REVIEW_STAGE, planned.spills);
         if (written !== undefined) return written;
-        const job = agentJob(ctx, view, { jobId: role, stageId: REVIEW_STAGE, purpose: "review", instruction: `Verify the ${aspect} pass ${f.n} findings`, schema: VERIFY_SCHEMA_NAME, harness: profile.roles[role], role, assignment: planned.text, readOnlyBinds: mounted, references: idRefs({ [VERIFY_REFERENCES[0]!]: idSet(f.findings.map((x) => x.id)) }) }, analysis.snapshot.files);
+        const job = agentJob(ctx, view, { jobId: role, stageId: REVIEW_STAGE, purpose: "review", instruction: recheck ? `Verify the open ${aspect} findings again` : `Verify the ${aspect} pass ${f.n} findings`, schema: VERIFY_SCHEMA_NAME, harness: profile.roles[role], role, assignment: planned.text, readOnlyBinds: mounted, references: idRefs({ [VERIFY_REFERENCES[0]!]: idSet(f.findings.map((x) => x.id)) }) }, analysis.snapshot.files);
         if ("problem" in job) return refused(job);
-        return dispatchAgent(view, job, `verify the ${aspect} findings with a fresh read-only ${harnessName(profile.roles[role])} session on another harness than the reviewer's`);
+        return dispatchAgent(view, job, `${recheck ? "the author replied to this commit's review: " : ""}verify the ${aspect} findings with a fresh read-only ${harnessName(profile.roles[role])} session on another harness than the reviewer's`);
       }
       case "done": {
         const record: AspectRecord = {
@@ -1102,7 +1109,7 @@ function review(ctx: Context, view: RunView): GraphDecision {
           passes: f.passes,
           findings: f.findings,
           unsaturated: f.unsaturated,
-          ...(f.prior.length + ap.settled.length > 0 ? { prior: [...f.prior, ...ap.settled].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1))) } : {}),
+          ...(f.prior.length + ap.settled.length > 0 ? { prior: [...f.prior.map((p) => ({ ...p, reason: theirs.drop(p.reason) })), ...ap.settled].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1))) } : {}),
           ...(f.carried.length > 0 ? { carried: f.carried } : {}),
           leads: f.leads,
         };

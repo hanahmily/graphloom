@@ -16,7 +16,7 @@ import { carryNecessity, incrementalReads, openIssueIds, type CarriedNecessity, 
 import { isLarge, type ReviewMode } from "./kit/mode.js";
 import { COMMAND, QUESTION_BATCH_SIZE, REVIEW_DIR } from "./kit/constants.js";
 import { commandRuns, succeeded, type CommandRun } from "./kit/evidence.js";
-import { necessityDecision, necessityJson, necessityQuestion, parseNecessityRecord, type NecessityRecord, type ValidityDecision } from "./necessity.js";
+import { NECESSITY_ID, necessityDecision, necessityJson, necessityQuestion, parseNecessityRecord, type NecessityRecord, type ValidityDecision } from "./necessity.js";
 import { principlesContext, principlesReading, principlesRecord, type PrinciplesContext } from "./kit/principles.js";
 import { answerableItems, continueIds, questionKeys, registryFromEvidence, type PriorRegistry } from "./prior.js";
 import { ledgerJson, ledgerMarkdown } from "./designledger.js";
@@ -32,6 +32,7 @@ import { prKindOf, type PrKindReading } from "./kit/prkind.js";
 import { designLink, type DesignLink } from "./designlink.js";
 import { briefingQa, qaJson, renderNecessity, renderQa, type QaInput } from "./qa.js";
 import { finalQuestions, highLevelChanges, itemOfSymbol, pinnedTexts, requiredQuestions, type PinnedText, type PurposeRecord, type Question } from "./questions.js";
+import { recheckAnswers, recheckOf, recheckQuestions, type Recheck } from "./recheck.js";
 import { authorReplies, repliedItems, type AuthorReplies } from "./kit/replies.js";
 import { reportView, type ReportView } from "./kit/reportview.js";
 import type { PullRequest } from "./kit/request.js";
@@ -58,6 +59,8 @@ export interface QaContext {
   incremental: Exclude<IncrementalReads, { state: "run" }>;
   /** What the author replied since an earlier review left items open (kit/replies.ts); absent when there is nothing. */
   replies?: AuthorReplies;
+  /** Set when this review only looks at the questions an earlier review of this commit left open (design §7.2, recheck.ts). */
+  recheck?: Recheck;
   /** The profile names no answer checker: the answers stand unchecked (design §10.1). */
   unchecked?: boolean;
   /** Which question set this pull request gets, from its labels and the profile's `kind` lists (prkind.ts). */
@@ -105,8 +108,13 @@ export function qaContext(evidence: readonly EvidenceRecord[], profile: Profile,
   // Fetch reads the earlier Q&A and the delta before it passes. A ledger value later than Fetch's (the compare-and-swap lost a race, and the operator
   // resumed) has none of that read: until its registry is loaded nothing is said of it, and after, the round is a full one.
   const loaded = read === undefined || !read.ledger.present || priorState(evidence, read.ledger.sha).state === "read";
+  const again = recheckOf(evidence, profile, pr, a.analysis);
+  if (again.state === "run") return { state: "pending", reason: "the earlier review's report.json has not been read" };
+  const recheck = again.state === "ready" ? again.recheck : undefined;
   const incremental: QaContext["incremental"] =
-    !loaded
+    recheck !== undefined
+      ? { state: "usable", prior: recheck.prior }
+    : !loaded
       ? { state: "none" }
       : reads.state === "run"
         ? { state: "full", reason: "the ledger moved after Fetch read it, and the earlier Q&A of its new latest commit was not read" }
@@ -114,7 +122,7 @@ export function qaContext(evidence: readonly EvidenceRecord[], profile: Profile,
   const pinned = pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits, a.analysis.snapshot.issues);
   const replies = authorReplies(answerableItems(registry), a.analysis.snapshot);
   const design = designLink({ paths: profile.design.paths, files: a.analysis.snapshot.files, pinned, repo: { owner: pr.owner, repo: pr.repo } });
-  return { state: "ready", ctx: { kind: prKindOf(a.analysis.snapshot.pull.labels, profile.kind), glossary: profile.glossary, ...(design !== undefined ? { design } : {}), analysis: a.analysis, mode, pr, base, view, groundwork, pinned, packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}), ...(replies !== undefined ? { replies } : {}) } };
+  return { state: "ready", ctx: { kind: prKindOf(a.analysis.snapshot.pull.labels, profile.kind), glossary: profile.glossary, ...(design !== undefined ? { design } : {}), analysis: a.analysis, mode, pr, base, view, groundwork, pinned, packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, ...(recheck !== undefined ? { recheck } : {}), designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}), ...(replies !== undefined ? { replies } : {}) } };
 }
 
 export interface QuestionSet {
@@ -127,14 +135,24 @@ export interface QuestionSet {
   carried: FinalAnswer[];
 }
 
+/** An answer an earlier version recorded may quote the description: it is carried without its words. */
+const settled = (ctx: QaContext, f: FinalAnswer): FinalAnswer => settleAnswer(f, { copies: ctx.analysis.ctx.copies, glossary: ctx.glossary, pinned: ctx.pinned });
+
+/** Every answer of the set in the order of its questions: N1's, the ones this run gave and the carried ones. */
+export function allAnswers(set: QuestionSet, n1: FinalAnswer, given: readonly FinalAnswer[]): FinalAnswer[] {
+  const by = new Map([n1, ...given, ...set.carried].map((a) => [a.question, a] as const));
+  return set.carried.length === 0 ? [n1, ...given] : set.questions.flatMap((q) => by.get(q.id) ?? []);
+}
+
 /**
  * The questions the Q&A asks, all in the plugin's own wording.
  * N1, the necessity question, is always first; when it is skipped past, it is the only one.
  */
 export function questionSet(ctx: QaContext, skipped = false): QuestionSet {
   if (skipped) return { questions: [{ ...necessityQuestion(), stable: "necessity|N1" }], purposes: [], skipped: true, carried: [] };
-  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork, kind: ctx.kind.kind, design: ctx.design });
   const purposes: PurposeRecord[] = highLevelChanges(ctx.view).map((i) => ({ item: i.id, status: "asked" }));
+  if (ctx.recheck !== undefined) return { questions: recheckQuestions(ctx.recheck), purposes, skipped: false, carried: recheckAnswers(ctx.recheck).map((f) => settled(ctx, f)) };
+  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork, kind: ctx.kind.kind, design: ctx.design });
   const { questions, carried } = withCarried(ctx, continued(ctx, [necessityQuestion(), ...finalQuestions(required)]));
   return { questions, purposes, skipped: false, carried };
 }
@@ -155,13 +173,16 @@ export function carryEnvOf(ctx: QaContext): CarryEnv | undefined {
 
 /** N1's earlier answer when this head carries it instead of asking N1 again (design §9.3, item 4). */
 export function carriedNecessityOf(ctx: QaContext): CarriedNecessity | undefined {
+  if (ctx.recheck !== undefined) {
+    // Asked again when it is an open item; else the earlier review's record stands whole, with the decision it led to.
+    const p = ctx.recheck.prior;
+    return ctx.recheck.open.has(NECESSITY_ID) ? undefined : { record: { ...p.necessity, final: settled(ctx, p.necessity.final), carried: { head: p.necessityHead } }, head: p.necessityHead };
+  }
   const env = carryEnvOf(ctx);
   if (env === undefined) return undefined;
   const r = carryNecessity(env);
   if (!("record" in r)) return undefined;
-  // An answer an earlier version recorded may quote the description: it is carried without its words.
-  const final = settleAnswer(r.record.final, { copies: ctx.analysis.ctx.copies, glossary: ctx.glossary, pinned: ctx.pinned });
-  return { ...r, record: { ...r.record, final } };
+  return { ...r, record: { ...r.record, final: settled(ctx, r.record.final) } };
 }
 
 /**
@@ -181,7 +202,9 @@ export function incrementalNote(ctx: QaContext, set: QuestionSet): IncrementalNo
   if (inc.state === "full") return { full: inc.reason };
   const open = openIssueIds(ctx.prior.items);
   const asked = set.questions.filter((q) => q.carried === undefined);
-  return { from: inc.prior.from, to: ctx.pr.head, asked: asked.length, rechecks: asked.filter((q) => open.has(q.id)).length, carried: set.questions.length - asked.length };
+  const note = { from: inc.prior.from, to: ctx.pr.head, asked: asked.length, rechecks: asked.filter((q) => open.has(q.id)).length, carried: set.questions.length - asked.length };
+  // `recheck` is every open question, asked or (when N1 now ends the questions) not: the gate raises no other item.
+  return ctx.recheck === undefined ? note : { ...note, recheck: [...ctx.recheck.open] };
 }
 
 /** The first head cite's path of each report item and high-level change: the subject a question about it keeps from head to head. */
@@ -208,8 +231,11 @@ export const answerContext = (ctx: QaContext, questions: readonly Question[]): A
 /** N1's own answer context: the principles that apply to the change must each be judged once. */
 export const necessityContext = (ctx: QaContext): AnswerContext => ({ ...answerContext(ctx, [necessityQuestion()]), principles: ctx.principles?.applicable ?? [] });
 
+/** N1's record when this review carries the whole of it, the decision included: nothing of it is decided again. */
+export const recheckNecessity = (ctx: QaContext): NecessityRecord | undefined => (ctx.recheck === undefined ? undefined : carriedNecessityOf(ctx)?.record);
+
 /** N1's checked answer with its decision and the principles file it was judged against: what `necessity.json` records. */
-export const necessityRecordOf = (ctx: QaContext, final: FinalAnswer, askAll: boolean, validity?: ValidityDecision): NecessityRecord => ({ final, decision: necessityDecision(final, askAll, validity), ...(ctx.principles !== undefined ? { principles: principlesRecord(ctx.principles) } : {}), ...(carriedNecessityOf(ctx) !== undefined ? { carried: carriedNecessityOf(ctx)!.record.carried! } : {}) });
+export const necessityRecordOf = (ctx: QaContext, final: FinalAnswer, askAll: boolean, validity?: ValidityDecision): NecessityRecord => recheckNecessity(ctx) ?? ({ final, decision: necessityDecision(final, askAll || (ctx.recheck !== undefined && "recheck"), validity), ...(ctx.principles !== undefined ? { principles: principlesRecord(ctx.principles) } : {}), ...(carriedNecessityOf(ctx) !== undefined ? { carried: carriedNecessityOf(ctx)!.record.carried! } : {}) });
 
 /** The questions the answerer answers after N1: every one but N1, which has its own flow and its own answerer job. */
 export const afterNecessity = (set: QuestionSet): Question[] => set.questions.filter((q) => q.type !== "necessity" && q.carried === undefined);
@@ -247,6 +273,9 @@ export function qaOutputs(ctx: QaContext, set: QuestionSet, answers: FinalAnswer
   return { json: qaJson(input), markdown: renderQa(input), ...briefingQa(input), ...(necessity !== undefined ? { necessity: renderNecessity(necessity) } : {}) };
 }
 
+/** `qa.json` as these answers make it, before it is written: what the gate would read. */
+export const answerWritesJson = (ctx: QaContext, set: QuestionSet, answers: FinalAnswer[], necessity: NecessityRecord): string => qaOutputs(ctx, set, answers, necessity).json;
+
 export interface AnswerWrites {
   /** The commands that write `qa.json`, the whole `review.md`, `review.html` and `review-appendix.html`: each a single command when it fits one, else a part set (design §6.6). */
   qa?: EnvironmentCommand[];
@@ -269,10 +298,10 @@ export interface AnswerWrites {
 /** The writes the Answers stage makes, recomputed from the evidence: what `qa-write` and `ledger-write` must carry. */
 export function answerWrites(evidence: readonly EvidenceRecord[], ctx: QaContext, set: QuestionSet, final: FinalAnswer[], necessity?: NecessityRecord): AnswerWrites {
   const out = qaOutputs(ctx, set, final, necessity);
-  return finishWrites(evidence, { pr: ctx.pr, base: ctx.base, analysis: ctx.analysis }, out, necessity !== undefined ? necessityJson(necessity) : undefined, { questions: set.questions, answers: final, purposes: set.purposes });
+  return finishWrites(evidence, { pr: ctx.pr, base: ctx.base, analysis: ctx.analysis }, out, necessity !== undefined ? necessityJson(necessity) : undefined, { questions: set.questions, answers: final, purposes: set.purposes, sameReview: ctx.recheck !== undefined });
 }
 
-function finishWrites(evidence: readonly EvidenceRecord[], at: { pr: PullRequest; base: string | undefined; analysis: Analysis }, out: { json: string; markdown: string; verdict: string; open: string; necessity?: string }, necessityText: string | undefined, qa: { questions: readonly Question[]; answers: readonly FinalAnswer[]; purposes: readonly PurposeRecord[] }): AnswerWrites {
+function finishWrites(evidence: readonly EvidenceRecord[], at: { pr: PullRequest; base: string | undefined; analysis: Analysis }, out: { json: string; markdown: string; verdict: string; open: string; necessity?: string }, necessityText: string | undefined, qa: { questions: readonly Question[]; answers: readonly FinalAnswer[]; purposes: readonly PurposeRecord[]; sameReview: boolean }): AnswerWrites {
   const report = recordedReport(evidence);
   if (report.state !== "read") return { problem: report.state === "failed" ? `the report was not written whole: ${report.reason}` : "the report was not written" };
   const markdown = withQa(report.value.markdown, { markdown: out.markdown, verdict: out.verdict, open: out.open }, out.necessity);
@@ -289,7 +318,7 @@ function finishWrites(evidence: readonly EvidenceRecord[], at: { pr: PullRequest
   const prior = priorState(evidence, old);
   if (prior.state === "missing") return { qa: written, texts, old, prior, problem: "the prior ledger's ledger.json has not been read" };
   if (prior.state === "unreadable") return { qa: written, texts, old, prior, problem: `the prior ledger's ledger.json cannot be read (${prior.reason}); the ledger is not overwritten` };
-  const input = { pr: at.pr, base: at.base, files: at.analysis.snapshot.files.length, commits: at.analysis.snapshot.commits.length, facts: at.analysis.facts.length, questions: qa.questions, answers: qa.answers, purposes: qa.purposes };
+  const input = { pr: at.pr, base: at.base, files: at.analysis.snapshot.files.length, commits: at.analysis.snapshot.commits.length, facts: at.analysis.facts.length, questions: qa.questions, answers: qa.answers, purposes: qa.purposes, sameReview: qa.sameReview };
   // The design section is advanced from what the read saw of it (design-pr-review-split §5.2); a v1 ledger is migrated by this write (§5.4).
   const baselines = readBaselines(read.ledger, prior, at.pr);
   if (baselines === undefined) return { qa: written, texts, old, prior, problem: "the prior ledger's sections have not been read" };
