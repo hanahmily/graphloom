@@ -195,7 +195,7 @@ record(prompt);
 
 let connected = false;
 if (server) connected = (await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {} })) !== undefined;
-emit({ type: "system", subtype: "init", session_id: sessionId, mcp_servers: script.malformedInit ? [null] : server ? [{ name: "graphloom", status: connected ? "connected" : "failed" }] : [] });
+emit({ type: "system", subtype: "init", session_id: sessionId, model: flag("--model") === "opus" ? "claude-opus-full-name" : (flag("--model") ?? "claude-own-default"), mcp_servers: script.malformedInit ? [null] : server ? [{ name: "graphloom", status: connected ? "connected" : "failed" }] : [] });
 
 let responses = 0;
 let turnResponses = 0;

@@ -98,8 +98,10 @@ describe("Codex harness", () => {
     vi.stubEnv("GRAPHLOOM_CODEX_REASONING_EFFORT", "low");
     const h = await setup({ reasoningEffort: "high" });
     await h.script(turn());
-    await h.executor.execute({ assignment: "a", resultSchema: SCHEMA, harnessOptions: { model: "gpt-job", effort: "xhigh" } }, h.ctx());
-    await h.executor.execute({ assignment: "b", resultSchema: SCHEMA }, h.ctx());
+    const own = await h.executor.execute({ assignment: "a", resultSchema: SCHEMA, harnessOptions: { model: "gpt-job", effort: "xhigh" } }, h.ctx());
+    const operators = await h.executor.execute({ assignment: "b", resultSchema: SCHEMA }, h.ctx());
+    expect(payload(own).settings).toEqual({ model: { value: "gpt-job", source: "job" }, effort: { value: "xhigh", source: "job" } });
+    expect(payload(operators).settings).toEqual({ model: { value: null, source: "inherited" }, effort: { value: "high", source: "inherited" } });
     const [overridden, inherited] = await h.invocations();
     expect(flagValue(overridden!.argv, "--config")).toBe('model_reasoning_effort="xhigh"');
     expect(flagValue(overridden!.argv, "--model")).toBe("gpt-job");

@@ -303,6 +303,10 @@ export function createCodingAgentExecutor(
               payload: {
                 codingAgent: {
                   harness: h.name,
+                  // The model and effort the job ran with, and whether the job set them or inherited them.
+                  ...(session.settings !== undefined
+                    ? { settings: { ...session.settings, model: { ...session.settings.model, value: result.model ?? session.settings.model.value } } }
+                    : {}),
                   status: result.status,
                   output: result.output ?? null,
                   // The agent's final message when it was asked for no structured result: what it concluded.

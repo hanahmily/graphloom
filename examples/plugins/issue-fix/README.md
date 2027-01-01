@@ -369,7 +369,8 @@ the design level (`finding-verification-v2` adds `designLevel` and
 hands the review's conflicts to the supervisor from Review, and the fixer's
 from Fix once Fix is accepted on its other work. The supervisor may `enter`
 Arbitrate, where an independent arbiter (`harnesses.arbiter`, default Codex,
-with `review.arbiter`'s model and effort, default `gpt-6-astra` at `high`)
+with `review.arbiter`'s model and effort, default `gpt-6-astra` at `high`;
+`harnesses.arbiter` may name its own)
 rules in a fresh read-only session with `design-ruling-v1`: design statements
 quoted from the issue, its comments, the pinned context documents or
 `review.principles`, code citations that match the candidate, and up to two
@@ -546,6 +547,10 @@ falling back. The supervisor preference is independent of `harnesses`, which
 assign the jobs' agents.
 
 ## Agent roles for `graphloom doctor --task` (0.15.0)
+
+Each role may also set its model and effort (since 0.45.0):
+`"implementer": { "harness": "claude-code", "model": "claude-sonnet-5-6", "effort": "high" }`
+([design](../../../docs/design-issue-fix-graph.md#model-and-effort-per-role-0450)).
 
 The graph declares the roles its profile assigns harnesses to, in
 `GraphDefinition.agentRoles`: the implementer (write, `harnesses.implementer`),

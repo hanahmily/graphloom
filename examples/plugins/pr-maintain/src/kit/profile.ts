@@ -204,7 +204,7 @@ export interface RoleSettings {
 export type RoleHarness = string | ({ harness: string } & RoleSettings);
 
 /** The effort levels each harness accepts: `claude --help` (`--effort`), and Codex's `model_reasoning_effort`. */
-const EFFORTS: Readonly<Record<string, readonly string[]>> = {
+export const EFFORTS: Readonly<Record<string, readonly string[]>> = {
   "claude-code": ["low", "medium", "high", "xhigh", "max"],
   codex: ["minimal", "low", "medium", "high", "xhigh"],
 };

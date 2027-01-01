@@ -147,6 +147,27 @@ export interface NativeToolUse {
   name: string;
 }
 
+/**
+ * What a session's model or reasoning effort is, for the job's evidence: `job`
+ * when the job's own `harnessOptions` set it, else `inherited` from the
+ * operator's settings or the CLI's own. `value` is null when the harness runs
+ * on its own default and does not say which.
+ */
+export interface SessionSetting {
+  value: string | null;
+  source: "job" | "inherited";
+}
+
+export interface SessionSettings {
+  model: SessionSetting;
+  effort: SessionSetting;
+}
+
+/** A setting as the harness resolved it: `value` in force, and whether the job named it. */
+export function sessionSetting(jobValue: string | undefined, value: string | undefined): SessionSetting {
+  return { value: value ?? null, source: jobValue !== undefined ? "job" : "inherited" };
+}
+
 export interface CodingRunResult {
   status: "completed" | "failed";
   summary: string;
@@ -161,6 +182,8 @@ export interface CodingRunResult {
   text?: string;
   /** Identifies the saved session in `sessionDir`, so a later job can continue it. */
   sessionRef?: string;
+  /** The model the harness says this run used, which resolves an alias or its own default. */
+  model?: string;
   /** Token usage, when the harness can report it. */
   usage?: CodingUsage;
   /**
@@ -175,6 +198,8 @@ export interface CodingRunResult {
 }
 
 export interface CodingSession {
+  /** The model and effort the session runs with; absent for a harness that has neither. */
+  readonly settings?: SessionSettings;
   run(request: CodingRunRequest): Promise<CodingRunResult>;
   dispose?(): Promise<void>;
 }

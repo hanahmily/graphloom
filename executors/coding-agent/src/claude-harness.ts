@@ -35,6 +35,7 @@ import {
   JOB_IDENTITY_ENV,
   JOB_REFERENCES_ENV,
   fitWatchdog,
+  sessionSetting,
   type CodingHarness,
   type CodingRunRequest,
   type CodingRunResult,
@@ -157,6 +158,7 @@ export function createClaudeCodeHarness(harnessOptions: ClaudeCodeHarnessOptions
       const redact = (text: string) => (apiKey ? text.replaceAll(apiKey, "[REDACTED]") : text);
 
       return {
+        settings: { model: sessionSetting(jobModel, model), effort: sessionSetting(jobEffort, effort) },
         async run(request) {
           const { value: result, sessionRef } = await captureClaudeTurn(
             store,
@@ -281,6 +283,7 @@ async function runClaude(args: RunArgs): Promise<CodingRunResult> {
     if (request.identity !== undefined) childEnv[JOB_IDENTITY_ENV] = JSON.stringify(request.identity);
     if (request.resultContract?.knownReferences !== undefined) childEnv[JOB_REFERENCES_ENV] = JSON.stringify(request.resultContract.knownReferences);
 
+    let model: string | undefined;
     const run = await runClaudeProcess({
       command: args.command,
       args: cli,
@@ -293,6 +296,9 @@ async function runClaude(args: RunArgs): Promise<CodingRunResult> {
       startupTimeoutMs: args.startupTimeoutMs,
       responseTimeoutMs: args.responseTimeoutMs,
       toolPolicy: (toolName, input) => evaluateClaudePermission(toolName, input, options),
+      onEvent: (event) => {
+        if (event.type === "system" && event.subtype === "init" && typeof event.model === "string") model = event.model;
+      },
       reserveModelCall: () => options.reserveModelCall(),
       modelCallRefusal: () => options.modelCallRefusal?.(),
       ...(bridge !== undefined
@@ -303,7 +309,7 @@ async function runClaude(args: RunArgs): Promise<CodingRunResult> {
     });
     const outcome: CodingRunResult =
       run.outcome.kind === "failed" ? { status: "failed", summary: run.outcome.summary } : interpretResult(run.outcome.result, request);
-    const tooled: CodingRunResult = run.nativeTools === undefined ? outcome : { ...outcome, nativeTools: run.nativeTools };
+    const tooled: CodingRunResult = { ...outcome, ...(run.nativeTools !== undefined ? { nativeTools: run.nativeTools } : {}), ...(model !== undefined ? { model } : {}) };
     return run.usage !== undefined ? { ...tooled, usage: run.usage } : tooled;
   } finally {
     await bridge?.close();

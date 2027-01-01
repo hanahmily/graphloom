@@ -15,6 +15,7 @@ import { ARBITRATE_STAGE, CODING_AGENT } from "./constants.js";
 import { agentRuns, type AgentRun } from "./evidence.js";
 import { hasRunnerList, runnerGuidance, testingGuidance, type Profile } from "./profile.js";
 import { clip } from "./review-common.js";
+import { roleInput } from "./roles.js";
 import type { ProofTest } from "./rulings.js";
 
 export const PROOF_RULES_CONTRACT = "proof-rules-v1";
@@ -93,7 +94,7 @@ export function proofRulesJob(profile: Profile, assignment: string): JobSpec {
     instruction: "Check the arbiter's proof tests against the repository's testing rules",
     resultSchema: PROOF_RULES_CONTRACT,
     executor: CODING_AGENT,
-    input: { assignment, harness: profile.roles.verifier },
+    input: roleInput(profile, "verifier", assignment),
     ...(profile.agent?.timeoutMs !== undefined ? { timeoutMs: profile.agent.timeoutMs } : {}),
   };
 }

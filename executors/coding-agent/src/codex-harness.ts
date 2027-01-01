@@ -31,6 +31,7 @@ import {
   JOB_IDENTITY_ENV,
   JOB_REFERENCES_ENV,
   fitWatchdog,
+  sessionSetting,
   type CodingHarness,
   type CodingRunRequest,
   type CodingRunResult,
@@ -111,6 +112,7 @@ export function createCodexHarness(harnessOptions: CodexHarnessOptions = {}): Co
       const store: CodexSessionStore = { home, settings, ...(options.sessionDir !== undefined ? { sessionDir: options.sessionDir } : {}) };
       const thread = await openCodexThread(store, options.resume);
       return {
+        settings: { model: sessionSetting(jobModel, model), effort: sessionSetting(jobEffort, reasoningEffort) },
         async run(request) {
           const { value: result, sessionRef } = await captureCodexTurn(
             store,

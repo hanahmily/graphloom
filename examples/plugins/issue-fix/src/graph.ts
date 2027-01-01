@@ -275,6 +275,7 @@ import {
 } from "./test-first.js";
 import { describeReuse, inputsComputed, inputsJob } from "./final-reuse.js";
 import { answeredAsImplementer, cleanRun, codeReview, finalRun, hasContractBoundWork, implementerRecord, latestImplementerRecord, plannerRecord, reportText, resolvedFinalRun, validatorById, verifiedChecks } from "./validators.js";
+import { roleInput } from "./roles.js";
 import { MAX_FAILED_REVERT_READS, REVERT_PATCH_FILE, revertPatchReadJob, revertPatchState, type RevertPatchState } from "./revert-patch.js";
 import { loopCandidates } from "./loop.js";
 import {
@@ -299,7 +300,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.44.1";
+export const GRAPH_VERSION = "0.45.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -1264,7 +1265,7 @@ function reproductionJob(ctx: Context, assignment: string, session: SessionChoic
     instruction: "Write failing tests for the behavioral findings",
     resultSchema: REPRODUCTION_CONTRACT,
     executor: CODING_AGENT,
-    input: { assignment, harness: ctx.profile.roles.implementer },
+    input: roleInput(ctx.profile, "implementer", assignment),
     ...agentClock(ctx.profile),
     ...(from !== undefined ? { continueFrom: from } : {}),
   };
@@ -1968,7 +1969,7 @@ function arbiterJob(profile: Profile, assignment: string, continueFrom?: string)
     instruction: "Rule on a design conflict",
     resultSchema: RULING_CONTRACT,
     executor: CODING_AGENT,
-    input: { assignment, harness: profile.roles.arbiter, harnessOptions: { model: profile.arbiter.model, ...(profile.arbiter.effort !== undefined ? { effort: profile.arbiter.effort } : {}) } },
+    input: roleInput(profile, "arbiter", assignment),
     ...agentClock(profile),
     ...(continueFrom !== undefined ? { continueFrom } : {}),
   };
@@ -2086,7 +2087,7 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
       resultSchema: RESOLUTION_CONTRACT,
       writeScope: rest,
       executor: CODING_AGENT,
-      input: { assignment, harness: profile.roles.implementer },
+      input: roleInput(profile, "implementer", assignment),
       ...agentClock(profile),
     };
     return dispatchAgent(view, job, `resolve the conflicts of carrying the change onto ${where} (${rest.join(", ")})${retry !== undefined ? `, attempt ${resolvers.length + 1} of ${MAX_RESOLUTIONS}` : ""}`, state);
@@ -2388,8 +2389,10 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
         tag,
         resultSchema: ACCEPTANCE_CONTRACT,
         executor: CODING_AGENT,
-        input: {
-          assignment: acceptanceInstruction({
+        input: roleInput(
+          profile,
+          "verifier",
+          acceptanceInstruction({
             ref: issueRef(profile, issue),
             snapshot: text.text,
             branch,
@@ -2408,8 +2411,7 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
                 }
               : {}),
           }),
-          harness: profile.roles.verifier,
-        },
+        ),
         ...agentClock(profile),
       };
       return dispatchAgent(view, job, runs.length > 0 ? `retry the independent acceptance read of ${branch}` : `have an independent reader judge ${branch} against the issue's own words (read-only)`, state);
@@ -3207,7 +3209,7 @@ function planJob(ctx: Context, assignment: string, session: SessionChoice): JobS
     instruction: "Plan the fix",
     resultSchema: "decision-record-v2",
     executor: CODING_AGENT,
-    input: { assignment, harness: ctx.profile.roles.implementer },
+    input: roleInput(ctx.profile, "implementer", assignment),
     ...agentClock(ctx.profile),
     ...(from !== undefined ? { continueFrom: from } : {}),
   };
@@ -3223,7 +3225,7 @@ function codeReviewJob(profile: Profile, assignment: string): JobSpec {
     instruction: "Review the code",
     resultSchema: CODE_REVIEW_CONTRACT,
     executor: CODING_AGENT,
-    input: { assignment, harness: profile.roles.reviewer },
+    input: roleInput(profile, "reviewer", assignment),
     ...agentClock(profile),
   };
 }
@@ -3240,7 +3242,7 @@ function verificationJob(profile: Profile, assignment: string, findingIds: reado
     tag: verificationTag(findingIds),
     resultSchema: VERIFICATION_CONTRACT,
     executor: CODING_AGENT,
-    input: { assignment, harness: profile.roles.verifier },
+    input: roleInput(profile, "verifier", assignment),
     ...agentClock(profile),
   };
 }
@@ -3291,7 +3293,7 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
     resultSchema: "decision-record-v2",
     writeScope: writeScopeFor(record, profile),
     executor: CODING_AGENT,
-    input: { assignment: fitted.text, harness: profile.roles.implementer },
+    input: roleInput(profile, "implementer", fitted.text),
     ...agentClock(profile),
     // Out of time after changing the worktree, the implementer's own session is continued before recovery.
     ...(profile.timeoutContinuations > 0 ? { timeoutContinuations: profile.timeoutContinuations } : {}),
