@@ -69,7 +69,7 @@ const MAX_TASK_ARG_LENGTH = 512;
 export const MAX_LOOP_SKIP_REASON = 512;
 /** The most notices of one reply, and the longest text of one. */
 export const MAX_LOOP_NOTICES = 20;
-export const MAX_LOOP_NOTICE_TEXT = 500;
+export const MAX_LOOP_NOTICE_TEXT = 1000;
 
 function plain(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);

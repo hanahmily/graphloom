@@ -262,6 +262,11 @@ describe("resolution: the hub marks an attention event whose condition ended (do
     now += 24 * 3_600_000;
     await events.loopNotices("nightly", many.slice(1));
     expect(raised()).toBe(201);
+    // All loops together: 2000, so the log never outgrows what a start reads.
+    const { events: log } = events.history();
+    const before = log.at(-1)!.sequence;
+    for (let i = 0; i < 10; i++) await events.loopNotices(`loop-${i}`, many.slice(0, 200));
+    expect(events.history().events.at(-1)!.sequence - before).toBe(1800);
   });
 
   it("keeps resolutions across a restart, resolves on the first change after it what ended meanwhile, and resolves what an older hub left open", async () => {

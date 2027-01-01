@@ -103,8 +103,9 @@ export const HUB_ATTENTION_KEPT = 1024;
 export const HUB_ATTENTION_WINDOW_MS = 30 * 24 * 3_600_000;
 /** The most events one wait or inbox reply carries; the cursor then stops at the last one returned. */
 const REPLY_EVENTS = 100;
-/** A loop's notices remembered at once: past it a new one is raised when an older one is forgotten. */
+/** Notices remembered at once, of a loop and of all loops (the log must stay under `MAX_FILE_BYTES`): past it a new one is raised when an older one is forgotten. */
 export const LOOP_NOTICES_KEPT = 200;
+export const HUB_NOTICES_KEPT = 2000;
 /** A notice is forgotten, and its event resolved, by a tick that finds the hook has not reported it for this long: a tick that looked at only a part, or a failed read, does not raise it twice. */
 export const LOOP_NOTICE_GONE_MS = 24 * 3_600_000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -451,8 +452,9 @@ export class HubEvents {
       const kept = old.flatMap((mark) => ids.has(mark.id) ? [{ id: mark.id }]
         : mark.missingSince === undefined ? [{ id: mark.id, missingSince: new Date(now).toISOString() }]
           : now - Date.parse(mark.missingSince) >= LOOP_NOTICE_GONE_MS ? [] : [mark]);
+      const room = Math.min(LOOP_NOTICES_KEPT, HUB_NOTICES_KEPT - Object.entries(copy.loops).reduce((sum, [name, other]) => sum + (name === loop ? 0 : other.notices?.length ?? 0), 0));
       for (const notice of reported) {
-        if (kept.length >= LOOP_NOTICES_KEPT || kept.some((mark) => mark.id === notice.id)) continue;
+        if (kept.length >= room || kept.some((mark) => mark.id === notice.id)) continue;
         kept.push({ id: notice.id });
         const event = add({ type: "loop.notice", severity: "attention", loop, notice: notice.id, message: `loop ${loop}: ${notice.text}` });
         event.next = [`graphloom hub inbox --ack ${event.id}`];

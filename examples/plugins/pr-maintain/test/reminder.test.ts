@@ -234,6 +234,8 @@ describe("the ages", () => {
   it("at most 20 notices a tick, and each is one the protocol takes", () => {
     const reply = tick(Array.from({ length: 20 }, (_, i) => waiting(40, { number: i + 1, comments: [comment(5, ago(20), "Hi\n\n<!-- graphloom-author-reminder: r90 -->")] }))).reply;
     expect(reply.notices).toHaveLength(20);
+    // The longest names GitHub allows, too.
+    for (const n of reply.notices!) expect(n.text.replaceAll("acme/widget", `${"o".repeat(39)}/${"r".repeat(100)}`).length).toBeLessThan(600);
     expect(() => validateLoopReply(reply, { maxReadsPerRound: 8, maxCandidates: 500 })).not.toThrow();
   });
   it("the ages are the profile's", () => {

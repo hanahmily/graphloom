@@ -963,7 +963,8 @@ it was acknowledged.
 - *A disabled or replaced loop* keeps what it raised: nobody looked, so nothing
   ended. The next live ticks decide. The notices of a removed loop are resolved
   when the hub next starts.
-- *Bounds.* 20 notices per tick and 200 remembered per loop; past that a new one waits
+- *Bounds.* 20 notices per tick, and 200 remembered per loop and 2000 on the hub (the event
+  log stays readable); past that a new one waits
   for room (it stays in `loop decisions`) and none is raised twice.
 
 A skip whose reason did not change raises nothing; skips are in `loop decisions`.
@@ -1321,7 +1322,7 @@ interface LoopNotice { id: string; text: string }
   that uses it needs this GraphLoom or later.
 - `notices` (optional, only beside `candidates`): things the operator should look
   at for which there is no run to start, at most 20. `id` is 1 to 200 characters
-  from the key alphabet, unique in the reply; `text` is one line of 1 to 500
+  from the key alphabet, unique in the reply; `text` is one line of 1 to 1000
   characters with no control or invisible formatting character (an escape, a line
   separator, a direction override), since it reaches the operator's terminal as it
   is. Anything else is a malformed reply. The loop compares the id, shows the text
