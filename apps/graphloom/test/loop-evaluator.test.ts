@@ -219,6 +219,12 @@ describe("parseEvaluatorResult", () => {
       expect(() => parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [], skipped: bad }) })), JSON.stringify(bad).slice(0, 40)).toThrow(/skipped/);
     }
   });
+
+  it("keeps the hook's notices, checked again", () => {
+    const notices = [{ id: "n1", text: "look" }];
+    expect(parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [], notices }) }))).toMatchObject({ notices });
+    for (const bad of [{}, [{ id: "a", text: "\u001b[2J" }]]) expect(() => parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [], notices: bad }) }))).toThrow(/notices/);
+  });
 });
 
 describe("Semaphore", () => {

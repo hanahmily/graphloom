@@ -939,6 +939,32 @@ each with a severity and the exact commands the operator runs next:
 | `loop.held` | attention | A tick found the loop held (section 8.1), naming the loop, the subject, the held submission and its blocker. Raised once per hold: a tick still held by the same run raises nothing. `hub status` prints `Loop held:` and `hub doctor` warns `loop held` for every held loop | `graphloom loop status <name>`, `graphloom hub inspect <s>`, `graphloom loop release <name>` |
 | `loop.subject-blocked` | attention | A run of a loop with `hold: "subject"` is blocked: the subject is skipped and the loop goes on. Raised once per change of the set of blocked subjects (not while the loop is also held) | `graphloom loop status <name>`, `graphloom hub inspect <s>` |
 | `loop.released` | info | The operator released the hold, or a tick lifted it because the blocked run that held it succeeded or was canceled or archived (`by` is `hub (auto: …)`) | `graphloom loop status <name>` |
+| `loop.notice` | attention | The hook reported a notice (section 14.2) this loop has not raised yet, in the hook's own words. It holds nothing, is no failure and needs no answer: acknowledging it is enough | `graphloom hub inbox --ack <event>` |
+
+**Notices.** The hub remembers the ids it raised per loop, in the same atomic write
+of its event log as the event itself, so a crash leaves both or neither; the hook
+still reports the notice, and the next tick raises what was lost. An id is not raised
+again while it is remembered: not by a later tick, a restart, another text, or after
+it was acknowledged.
+
+- *Forgetting.* A tick whose hook answered without the id starts a clock; a tick at
+  least 24 hours later that still does not see it forgets the id and resolves its
+  event. A tick that sees it meanwhile stops the clock. The day is for hooks that look
+  at a part of their subjects per tick or had a read fail, which would otherwise raise
+  the same thing again and again; the price is that a notice may stay open for a day
+  after its cause ended. An id that comes back after that is news and is raised again.
+- *Ticks without an answer of the hook* (blocked, interrupted or failed before it
+  came, refused, deferred) say nothing about notices: none is raised, forgotten or
+  resolved. A tick that got the answer and was then blocked or cut while it started
+  runs did look, and its notices count. A held loop's ticks still ask the hook, so its notices come.
+- *Dry runs and rehearsals* raise nothing and remember nothing. Their output
+  and the decision log list the notices (`would show in the inbox, once: <id>: <text>`), so the
+  first live tick raises them.
+- *A disabled or replaced loop* keeps what it raised: nobody looked, so nothing
+  ended. The next live ticks decide. The notices of a removed loop are resolved
+  when the hub next starts.
+- *Bounds.* 20 notices per tick and 200 remembered per loop; past that a new one waits
+  for room (it stays in `loop decisions`) and none is raised twice.
 
 A skip whose reason did not change raises nothing; skips are in `loop decisions`.
 The hub marks `loop.held`, `loop.blocked` and `loop.subject-blocked` resolved when
@@ -1254,17 +1280,19 @@ interface LoopCandidatesInput {
   now: string;                // one UTC instant per tick, the same in every round
   round: number;              // 0 first
   results: LoopReadResult[];  // the previous round's reads, same order; [] at round 0
+  notices?: true;             // this GraphLoom takes notices (below)
 }
 
 type LoopCandidatesReply =
   | { refused: string }                              // profile or usage error, shown as is
   | { reads: LoopRead[] }                            // call me again with these results
-  | { candidates: LoopCandidate[]; skipped?: LoopSkipped[] };
+  | { candidates: LoopCandidate[]; skipped?: LoopSkipped[]; notices?: LoopNotice[] };
 
 interface LoopRead { id: string; executor: string; input: Record<string, unknown> }
 interface LoopReadResult { id: string; ok: boolean; output?: unknown; error?: string }
 interface LoopCandidate { key: string; taskArgs: string[]; observedState?: string; exclusive?: string; group?: string }
 interface LoopSkipped { key: string; reason: string }
+interface LoopNotice { id: string; text: string }
 ```
 
 - `key`: at most 200 characters from `[A-Za-z0-9:._#/@-]`, unique in the reply.
@@ -1291,6 +1319,20 @@ interface LoopSkipped { key: string; reason: string }
   evaluator older than this field refuses a reply that carries it as
   malformed (a blocked tick naming `unknown property "skipped"`), so a bundle
   that uses it needs this GraphLoom or later.
+- `notices` (optional, only beside `candidates`): things the operator should look
+  at for which there is no run to start, at most 20. `id` is 1 to 200 characters
+  from the key alphabet, unique in the reply; `text` is one line of 1 to 500
+  characters with no control or invisible formatting character (an escape, a line
+  separator, a direction override), since it reaches the operator's terminal as it
+  is. Anything else is a malformed reply. The loop compares the id, shows the text
+  and knows nothing else about either. The hook repeats a notice on every tick for
+  as long as it holds; the hub raises it once (`loop.notice`, section 8.2).
+  The hook sends notices only when its input has `notices: true`: a GraphLoom older
+  than the field does not set it and refuses a reply that carries it, so a bundle
+  written that way runs there as before, without the notices, and its ticks are not
+  blocked. A bundle that never sends any is unaffected by a GraphLoom that takes
+  them. The transcript records `notices: true`, and a replay tells the hook what the
+  recorded tick told it, so an older transcript still reproduces.
 
 ### 14.3 Reads
 

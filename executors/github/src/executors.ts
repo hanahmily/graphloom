@@ -205,7 +205,7 @@ interface RawIssue {
   state: string;
   body?: string | null;
   html_url: string;
-  user?: { login?: string } | null;
+  user?: { login?: string; type?: string } | null;
   labels?: ({ name?: string } | string)[];
   milestone?: RawMilestone | null;
   comments?: number;
@@ -424,6 +424,8 @@ export const getPull = defineExecutor<NumberInput, JobOutput>({
           item: {
             ...summarizePull(pull),
             ...bodyFields(pull.body),
+            // Only when GitHub says the author's account is a bot.
+            ...(pull.user?.type === "Bot" ? { authorIsBot: true } : {}),
             // Whether the author lets maintainers edit the head branch (a fork's), GitHub's merge state (`mergeable`: true,
             // false on a conflict, null while GitHub computes it; `mergeableState`: `behind`, `dirty`, `clean`, `blocked`, ...),
             // and the issues its title and body close with GitHub's closing keywords, read from the whole text.

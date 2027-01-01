@@ -200,6 +200,9 @@ graphloom hub inbox --ack <event-id>
   resume or cancel it on the user's yes (a cancel of a blocked run resolves the subject and
   does not hold the loop), or `graphloom loop unpark <name> <subject>` for a new generation.
   No `loop release` is needed.
+- `loop.notice`: the loop's plugin wants the user to look at something; nothing is
+  stopped and no answer is needed. Quote it in one line, and acknowledge it on the
+  user's yes.
 - `loop.blocked`: the tick submitted nothing. `bundle changed since add`:
   offer `graphloom loop add <definition> --replace` (a replace that changes
   more than `every` and `limits`, a bundle change included, disables the loop

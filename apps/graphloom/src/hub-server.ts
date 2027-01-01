@@ -323,6 +323,9 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     const reason = report.result.kind === "blocked" ? report.result.reason ?? "blocked" : undefined;
     // A tick the hub's own stop cut off says nothing about the loop: an earlier blocked mark is neither cleared nor replaced.
     if (report.result.kind !== "interrupted") await events.loopMark(name, "blocked", reason, reason === undefined ? undefined : { ...common, type: "loop.blocked", severity: "attention", message: `loop ${name}: tick ${report.tickId} blocked: ${reason}`.slice(0, 1500), next: blockedNext(reason) });
+    // What the hook wants the operator to look at; a tick without an answer of the hook leaves the notices raised before as they are.
+    // A rehearsal asks nothing of the operator: like a dry run, its tick only shows them.
+    if (report.notices !== undefined && !tick.rehearsal) await events.loopNotices(name, report.notices);
     // A tick blocked before it read the hold and the blocked subjects says nothing about them: their marks (and open events) stay.
     if (report.holdRead !== true) return;
     const held = report.held;

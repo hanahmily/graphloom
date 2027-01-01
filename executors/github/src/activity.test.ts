@@ -95,6 +95,14 @@ describe("graphloom.github/list-pull-activity", () => {
     } }]);
   });
 
+  it("says with events that the author is a bot, whose login GraphQL gives without its suffix, as get-pull does", async () => {
+    const server = await fake({ ...pull(), author: "renovate[bot]" });
+    expect(github(await run(server, "list-pull-activity", { numbers: [7], events: true })).items[0]).toMatchObject({ author: "renovate", authorIsBot: true });
+    expect(github(await run(server, "list-pull-activity", { numbers: [7], authorComments: true })).items[0]).not.toHaveProperty("authorIsBot");
+    expect(github(await run(server, "get-pull", { number: 7 })).item).toMatchObject({ author: "renovate[bot]", authorIsBot: true });
+    expect(github(await run(await fake(pull()), "get-pull", { number: 7 })).item).not.toHaveProperty("authorIsBot");
+  });
+
   it("keeps the newest events of a busy pull request, so twenty of them fit one result", async () => {
     const login = "a".repeat(39);
     const at = (i: number): string => new Date(Date.UTC(2026, 11, 1) + i * 60_000).toISOString().replace(".000Z", "Z");

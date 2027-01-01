@@ -3,6 +3,7 @@
 
 /** `reminder` (docs/design-pr-maintain.md §23): one comment for an author who left a review or a question without an answer. */
 import type { EvidenceRecord, LoopCandidatesInput, LoopCandidatesReply, ValidationInput } from "@graphloom/sdk";
+import { validateLoopReply } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import {
   definitionFor, loopCandidates, parseMaintainProfile, parsePullText, parseVerdicts, prepareTask, REMINDER_CONTRACT, REMINDER_TEXT, remindedValidator, reminderAssignment, reminding, type Reminding,
@@ -26,6 +27,8 @@ const config = (reminder: Record<string, unknown> = {}, more: Record<string, unk
 interface World {
   number: number;
   author: string | null;
+  /** GitHub's account type of the author. */
+  bot?: boolean;
   draft: boolean;
   state: string;
   labels: string[];
@@ -57,7 +60,7 @@ const baseMerge = (at: string) => commit(MERGE, at, { parents: [HEAD, BASE], aut
 function events(w: World): Record<string, unknown> {
   const markers = (body: unknown): string[] => [...String(body).matchAll(/<!-- (graphloom-[^\r\n]*?) -->/g)].map((m) => m[1]!);
   return {
-    number: w.number, headSha: w.commits.at(-1)!.sha, author: w.author,
+    number: w.number, headSha: w.commits.at(-1)!.sha, author: w.author, ...(w.bot === true ? { authorIsBot: true } : {}),
     events: {
       reviews: w.reviews.filter((r) => r.state !== "COMMENTED" || r.body !== "").map((r) => ({ id: r.id, by: r.user, at: r.submittedAt, state: r.state, commit: r.commitId, firstLine: String(r.body).split("\n")[0], markers: markers(r.body) })),
       comments: w.comments.map((c) => ({ id: c.id, by: c.author, at: c.createdAt, markers: markers(c.body) })),
@@ -75,15 +78,15 @@ const listed = (w: World): Record<string, unknown> => ({
 // ---------------------------------------------------------------------------
 // The loop
 
-type Reply = { candidates: { key: string; taskArgs: string[]; exclusive?: string }[]; skipped?: { key: string; reason: string }[]; reads?: { id: string; executor: string; input: Record<string, unknown> }[] };
+type Reply = { notices?: { id: string; text: string }[]; candidates: { key: string; taskArgs: string[]; exclusive?: string }[]; skipped?: { key: string; reason: string }[]; reads?: { id: string; executor: string; input: Record<string, unknown> }[] };
 const ok = (items: unknown[]) => ({ ok: true, output: { github: { items, page: { complete: true } } } });
-const hook = (round: number, results: unknown[], profile: unknown, now: string): Reply => loopCandidates({ protocol: 1, profile, now, round, results } as LoopCandidatesInput) as LoopCandidatesReply as Reply;
+const hook = (round: number, results: unknown[], profile: unknown, now: string, notices = true): Reply => loopCandidates({ protocol: 1, profile, now, round, results, ...(notices ? { notices } : {}) } as LoopCandidatesInput) as LoopCandidatesReply as Reply;
 /** One tick over `worlds`: the reads it asked for, and what it says of the reminders. */
-function tick(worlds: World[], profile: unknown = config(), now = NOW): { reads: Reply["reads"][]; starts: Reply["candidates"]; waits: { key: string; reason: string }[]; reply: Reply } {
+function tick(worlds: World[], profile: unknown = config(), now = NOW, notices = true): { reads: Reply["reads"][]; starts: Reply["candidates"]; waits: { key: string; reason: string }[]; reply: Reply } {
   const reads: Reply["reads"][] = [];
   let results: unknown[] = [];
   for (let round = 0; ; round++) {
-    const reply = hook(round, results, profile, now);
+    const reply = hook(round, results, profile, now, notices);
     if (reply.reads === undefined) {
       return { reads, reply, starts: reply.candidates.filter((c) => c.key.includes("@waiting")), waits: (reply.skipped ?? []).filter((s) => s.key.includes("@waiting") || s.key.includes("@author-reminders")) };
     }
@@ -141,7 +144,7 @@ function run(w: World, o: RunOptions = {}): { end: Extract<Reminding, { kind: "d
     const head = w.commits.at(-1)!.sha;
     const items = (v: unknown[]) => ({ items: structuredClone(v), page: { complete: true } });
     const github: Record<string, unknown> =
-      name === "get-pull" ? { item: { number: w.number, state: w.state, draft: w.draft, author: w.author, labels: w.labels, mergeable: w.mergeable, head: { sha: head } } }
+      name === "get-pull" ? { item: { number: w.number, state: w.state, draft: w.draft, author: w.author, ...(w.bot === true ? { authorIsBot: true } : {}), labels: w.labels, mergeable: w.mergeable, head: { sha: head } } }
       : name === "list-pull-reviews" ? items(w.reviews) : name === "list-issue-comments" ? items(w.comments) : name === "list-pull-review-comments" ? items(w.threads) : name === "list-pull-commits" ? items(w.commits)
       : name === "list-check-suites" ? items([{ status: "completed", conclusion: w.ci }]) : name === "list-commit-statuses" ? { state: "success", totalCount: 0, items: [], complete: true }
       : { outcome: "created" };
@@ -216,6 +219,22 @@ describe("the ages", () => {
       expect(t.waits).toEqual([{ key: "github:acme/widget#7@waiting-r90", reason: expect.stringMatching(reason) }]);
     }
     expect(at(13.99, 6.99).waits[0]!.reason).toMatch(/^its author has not/);
+  });
+  it("at 14 and at 30 days the maintainer gets a notice, one per step and waiting period, with nobody's words; not without a posted reminder, nor from a GraphLoom that does not take notices", () => {
+    const at = (days: number, by: number, ...rest: unknown[]) => tick([waiting(days, { comments: [comment(5, ago(by), "Hi\n\n<!-- graphloom-author-reminder: r90 -->")] })], ...(rest as [])).reply.notices;
+    expect(at(13.99, 6.99)).toBeUndefined();
+    expect(at(14, 7)).toEqual([{ id: "github:acme/widget#7@waiting-r90-decide", text: `acme/widget#7 is yours to decide: its author has not answered for 14 days (since ${ago(14)}, reminded on ${ago(7)}). Finish the change on the same pull request, or announce that it will be closed: ${LINK}` }]);
+    expect(at(29.99, 22)!.map((n) => n.id)).toEqual(["github:acme/widget#7@waiting-r90-decide"]);
+    expect(at(30, 23)).toEqual([{ id: "github:acme/widget#7@waiting-r90-close", text: `acme/widget#7 is ready to close: its author has not answered for 30 days (since ${ago(30)}, reminded on ${ago(23)}). Close it, or finish the change on the same pull request: ${LINK}` }]);
+    expect(at(14, 7, config(), NOW, false)).toBeUndefined();
+    for (const profile of [config(), config({ dryRun: true })]) expect(tick([waiting(40)], profile).reply.notices).toBeUndefined();
+    const answered = waiting(40, { comments: [comment(5, ago(20), "Hi\n\n<!-- graphloom-author-reminder: r90 -->"), comment(6, ago(1), "sorry, back now", "contributor")] });
+    expect(tick([answered]).reply.notices).toBeUndefined();
+  });
+  it("at most 20 notices a tick, and each is one the protocol takes", () => {
+    const reply = tick(Array.from({ length: 20 }, (_, i) => waiting(40, { number: i + 1, comments: [comment(5, ago(20), "Hi\n\n<!-- graphloom-author-reminder: r90 -->")] }))).reply;
+    expect(reply.notices).toHaveLength(20);
+    expect(() => validateLoopReply(reply, { maxReadsPerRound: 8, maxCandidates: 500 })).not.toThrow();
   });
   it("the ages are the profile's", () => {
     const profile = config({ remindDays: 2, reportDays: 3, readyToCloseDays: 4 });
@@ -493,6 +512,21 @@ describe("once per period", () => {
     const r = reminded(silent, at(silent, false));
     expect(r.jobs.slice(0, 3)).toEqual(["list-issue-comments", "get-pull", "list-pull-reviews"]);
     expect(validated(silent, r.evidence)).toMatchObject({ status: "passed" });
+  });
+});
+
+describe("a bot's pull request", () => {
+  const reminder = { comments: [comment(5, ago(20), "Hi\n\n<!-- graphloom-author-reminder: r90 -->")] };
+  it.each([["the account type", { author: "copilot-helper", bot: true }], ["the login", { author: "renovate[bot]" }]] as [string, Partial<World>][])("the loop leaves it out by %s: no reminder and no notice", (_, over) => {
+    for (const w of [waiting(40, over), waiting(40, { ...over, ...reminder })]) {
+      const t = tick([w]);
+      expect(t.starts).toEqual([]);
+      expect(t.reply.notices).toBeUndefined();
+      expect(t.waits).toEqual([{ key: "github:acme/widget#7@waiting", reason: "no reminder: its author is a bot" }]);
+    }
+  });
+  it.each([["the account type", { author: "copilot-helper", bot: true }], ["the login", { author: "renovate[bot]" }]] as [string, Partial<World>][])("the node leaves it out by %s, before it reads more", (_, over) => {
+    expect(quiet(waiting(40, over), /its author is a bot/).jobs).toEqual(["get-pull"]);
   });
 });
 

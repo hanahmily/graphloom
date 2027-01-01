@@ -324,6 +324,6 @@ export {
   MAX_CASE_TEXT,
 } from "./case-file.js";
 
-export type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopManifest, LoopRead, LoopReadResult, LoopReplyLimits, LoopSkipped } from "./loop.js";
-export { LoopReplyError, MAX_LOOP_MANIFEST_READS, MAX_LOOP_SKIP_REASON, validateLoopManifest, validateLoopReply } from "./loop.js";
+export type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopManifest, LoopNotice, LoopRead, LoopReadResult, LoopReplyLimits, LoopSkipped } from "./loop.js";
+export { LoopReplyError, MAX_LOOP_MANIFEST_READS, MAX_LOOP_NOTICE_TEXT, MAX_LOOP_NOTICES, MAX_LOOP_SKIP_REASON, validateLoopManifest, validateLoopNotices, validateLoopReply } from "./loop.js";
 export { holdDirBelow, removeIn, writeNewFileIn, type HeldDir } from "./no-follow-dir.js";

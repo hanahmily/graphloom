@@ -211,6 +211,59 @@ describe("resolution: the hub marks an attention event whose condition ended (do
     expect(events.inbox({ all: true }, false).events).toEqual([]);
   });
 
+  it("raises a loop's notice once per loop and id, over restarts and acknowledgement, and resolves it a day after the hook stopped reporting it", async () => {
+    const root = await directory();
+    let now = Date.parse("2027-01-01T00:00:00Z");
+    const hours = (n: number) => { now += n * 3_600_000; };
+    let events = await HubEvents.open(root, status().hubId, () => now);
+    await events.capture(status());
+    const notices = () => events.read(0).events.filter((event) => event.type === "loop.notice");
+    const a = { id: "constructor", text: "look at a" };
+    const b = { id: "b", text: "look at b" };
+    await events.loopNotices("nightly", []);
+    await events.loopNotices("nightly", [a]);
+    expect(notices()).toEqual([expect.objectContaining({ severity: "attention", loop: "nightly", notice: "constructor", message: "loop nightly: look at a", next: [`graphloom hub inbox --ack ${notices()[0]!.id}`] })]);
+    // Again, with another text, after a restart, and after it was acknowledged: nothing new. Another loop's same id is its own.
+    await events.loopNotices("nightly", [{ ...a, text: "look at a, 2 days" }]);
+    events = await HubEvents.open(root, status().hubId, () => now);
+    await events.loopNotices("nightly", [a, b]);
+    expect(events.poll({ since: 0, scope: { loops: ["nightly"], submissions: [] }, until: "attention" }).events.map((event) => event.notice)).toEqual(["constructor", "b"]);
+    await events.acknowledge({ ids: [notices()[0]!.id] });
+    await events.loopNotices("nightly", [a, b]);
+    await events.loopNotices("other", [b]);
+    expect(notices().map((event) => [event.loop, event.notice])).toEqual([["nightly", "constructor"], ["nightly", "b"], ["other", "b"]]);
+    // A tick without it does not end it; one that has it again starts the wait over.
+    await events.loopNotices("nightly", [a]);
+    hours(23); await events.loopNotices("nightly", [a, b]);
+    hours(1); await events.loopNotices("nightly", [a]);
+    hours(23); await events.loopNotices("nightly", [a]);
+    expect(notices()[1]!.resolvedAt).toBeUndefined();
+    hours(1); await events.loopNotices("nightly", [a]);
+    expect(notices()[1]).toMatchObject({ resolvedReason: "loop nightly no longer reports it" });
+    expect(notices()[1]!.ackedAt).toBeUndefined();
+    expect(notices()[2]!.resolvedAt).toBeUndefined();
+    // Back after it was over: news again.
+    await events.loopNotices("nightly", [a, b]);
+    expect(notices().filter((event) => event.loop === "nightly").map((event) => event.notice)).toEqual(["constructor", "b", "b"]);
+    // Removed loops: their notices end at the hub's next start; a loop that is there, or cannot be read, keeps its own.
+    await events.reconcileHolds(new Map([["nightly", "free"]]));
+    expect(events.inbox({ all: true }, false).events.map((event) => event.loop)).toEqual(["nightly"]);
+  });
+
+  it("remembers at most 200 notices of a loop: one past it is raised once there is room, never twice", async () => {
+    let now = Date.parse("2027-01-01T00:00:00Z");
+    const events = HubEvents.volatile(status().hubId, () => now);
+    const many = Array.from({ length: 201 }, (_, i) => ({ id: `n${i}`, text: "x" }));
+    const raised = () => events.history().events.filter((event) => event.type === "loop.notice").length;
+    await events.loopNotices("nightly", many);
+    await events.loopNotices("nightly", many);
+    expect(raised()).toBe(200);
+    await events.loopNotices("nightly", many.slice(1));
+    now += 24 * 3_600_000;
+    await events.loopNotices("nightly", many.slice(1));
+    expect(raised()).toBe(201);
+  });
+
   it("keeps resolutions across a restart, resolves on the first change after it what ended meanwhile, and resolves what an older hub left open", async () => {
     const root = await directory();
     const first = await HubEvents.open(root, status().hubId);

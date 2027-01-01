@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import path from "node:path";
-import type { ApprovalDeclaration, HubBlockMark, HubRunCost, HubStatus, HubStorage, HubSubmission } from "@graphloom/sdk";
+import type { ApprovalDeclaration, HubBlockMark, HubRunCost, HubStatus, HubStorage, HubSubmission, LoopNotice } from "@graphloom/sdk";
 import { HUB_REHEARSAL_KEY_PREFIX, approvalCommands, stableHash } from "@graphloom/sdk";
 import { describeStorage, olderReaderAdvice, submissionOutcome } from "@graphloom/hub";
 import { boundedText, writePrivateJsonOrText } from "./hub-input.js";
@@ -17,7 +17,7 @@ export type HubEventSeverity = "attention" | "info";
  */
 export const HUB_EVENT_TYPES = [
   "hub.capacity", "hub.storage-high", "submission.moved", "submission.blocked", "submission.plugin-defect", "submission.possible-defect", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed", "submission.disk-low", "submission.long-blocked",
-  "loop.started", "loop.blocked", "loop.held", "loop.subject-blocked", "loop.released",
+  "loop.started", "loop.blocked", "loop.held", "loop.subject-blocked", "loop.released", "loop.notice",
 ] as const;
 export type HubEventType = typeof HUB_EVENT_TYPES[number];
 /**
@@ -25,7 +25,7 @@ export type HubEventType = typeof HUB_EVENT_TYPES[number];
  * An end (`submission.succeeded`, `.failed`, `.canceled`) is a fact, not a condition: the hub never resolves it, and a success
  * to deliver waits for the operator's delivery.
  */
-const CONDITION_TYPES: ReadonlySet<HubEventType> = new Set(["hub.storage-high", "submission.blocked", "submission.plugin-defect", "submission.possible-defect", "submission.memory-killed", "submission.disk-low", "submission.long-blocked", "loop.blocked", "loop.held", "loop.subject-blocked"]);
+const CONDITION_TYPES: ReadonlySet<HubEventType> = new Set(["hub.storage-high", "submission.blocked", "submission.plugin-defect", "submission.possible-defect", "submission.memory-killed", "submission.disk-low", "submission.long-blocked", "loop.blocked", "loop.held", "loop.subject-blocked", "loop.notice"]);
 /** The types `--until done` adds to attention: a submission's end, a skip included. */
 const DONE_TYPES: ReadonlySet<HubEventType> = new Set(["submission.succeeded", "submission.failed", "submission.canceled"]);
 
@@ -59,6 +59,8 @@ export interface HubEvent {
   repeat?: number;
   /** A `submission.long-blocked` event: when the block it reports began; the event is resolved when that block ends. */
   blockedSince?: string;
+  /** A `loop.notice` event: the notice's id, as the loop's hook gave it. */
+  notice?: string;
   /** When the operator acknowledged it (`hub inbox --ack`); hub-wide, not per session. */
   ackedAt?: string;
   /**
@@ -101,6 +103,10 @@ export const HUB_ATTENTION_KEPT = 1024;
 export const HUB_ATTENTION_WINDOW_MS = 30 * 24 * 3_600_000;
 /** The most events one wait or inbox reply carries; the cursor then stops at the last one returned. */
 const REPLY_EVENTS = 100;
+/** A loop's notices remembered at once: past it a new one is raised when an older one is forgotten. */
+export const LOOP_NOTICES_KEPT = 200;
+/** A notice is forgotten, and its event resolved, by a tick that finds the hook has not reported it for this long: a tick that looked at only a part, or a failed read, does not raise it twice. */
+export const LOOP_NOTICE_GONE_MS = 24 * 3_600_000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 /** `hub.storage-high` (docs/design-run-hub.md §4.4) is raised at the first percentage and ends below the second: a hub that wavers around the mark raises one. */
 export const STORAGE_HIGH_PERCENT = 80;
@@ -114,7 +120,11 @@ interface Seen {
   blocks?: Record<string, number>;
 }
 const MAX_BLOCKERS = 16;
-interface LoopMarks { blocked?: string; held?: string; subjects?: string }
+interface LoopMarks {
+  blocked?: string; held?: string; subjects?: string;
+  /** The notices raised, by id; `missingSince`: the first tick of those since the hook last reported it. */
+  notices?: Array<{ id: string; missingSince?: string }>;
+}
 interface State {
   version: 2; hubId: string; sequence: number;
   /** Events with a sequence at or below it may have been dropped: a cursor below it has a gap. */
@@ -416,7 +426,7 @@ export class HubEvents {
    * A loop tick's or release's events, raised only when the loop's condition changes: a loop blocked again for the same reason, or
    * still held by the same run, raises nothing new.
    */
-  loopMark(loop: string, kind: keyof LoopMarks, mark: string | undefined, event?: NewEvent): Promise<HubEvent | undefined> {
+  loopMark(loop: string, kind: "blocked" | "held" | "subjects", mark: string | undefined, event?: NewEvent): Promise<HubEvent | undefined> {
     let recorded: HubEvent | undefined;
     return this.change((copy, add) => {
       const marks = { ...copy.loops[loop] };
@@ -426,6 +436,32 @@ export class HubEvents {
       if (!same && mark !== undefined && event !== undefined) recorded = add(event);
       return !same;
     }).then(() => recorded);
+  }
+
+  /**
+   * What a loop's hook reported in one complete answer (docs/design-run-hub.md §8.1): an event for each id not raised yet. The id is
+   * remembered in the same durable write as its event, so neither is ever there without the other.
+   */
+  loopNotices(loop: string, reported: readonly LoopNotice[]): Promise<void> {
+    return this.change((copy, add) => {
+      const marks = { ...copy.loops[loop] };
+      const old = marks.notices ?? [];
+      const now = this.now();
+      const ids = new Set(reported.map((notice) => notice.id));
+      const kept = old.flatMap((mark) => ids.has(mark.id) ? [{ id: mark.id }]
+        : mark.missingSince === undefined ? [{ id: mark.id, missingSince: new Date(now).toISOString() }]
+          : now - Date.parse(mark.missingSince) >= LOOP_NOTICE_GONE_MS ? [] : [mark]);
+      for (const notice of reported) {
+        if (kept.length >= LOOP_NOTICES_KEPT || kept.some((mark) => mark.id === notice.id)) continue;
+        kept.push({ id: notice.id });
+        const event = add({ type: "loop.notice", severity: "attention", loop, notice: notice.id, message: `loop ${loop}: ${notice.text}` });
+        event.next = [`graphloom hub inbox --ack ${event.id}`];
+      }
+      if (JSON.stringify(kept) === JSON.stringify(old)) return false;
+      if (kept.length > 0) marks.notices = kept; else delete marks.notices;
+      if (Object.keys(marks).length > 0) copy.loops[loop] = marks; else delete copy.loops[loop];
+      return true;
+    });
   }
 
   /** The operator's (or a tick's) release of a loop's hold: the hold mark cleared and `event` recorded in one write, so the hold's event is resolved by it. */
@@ -443,16 +479,17 @@ export class HubEvents {
   /**
    * The hold marks squared with the loops' own durable state (`loops`: each loop's name to whether it is held now, `unknown` for
    * one that could not be read): the mark of a loop that is not held, or no longer exists, is cleared and its open `loop.held`
-   * resolved. A loop that could not be read is left alone.
+   * resolved; the notices of a loop that no longer exists are resolved too. A loop that could not be read is left alone.
    */
   reconcileHolds(loops: ReadonlyMap<string, "held" | "free" | "unknown">): Promise<void> {
     return this.change((copy) => {
       let changed = false;
       for (const [loop, marks] of Object.entries(copy.loops)) {
         const now = loops.get(loop);
-        if (marks.held === undefined || now === "held" || now === "unknown") continue;
+        if (now === "held" || now === "unknown" || (marks.held === undefined && (now === "free" || marks.notices === undefined))) continue;
         const rest = { ...marks };
         delete rest.held;
+        if (now === undefined) delete rest.notices;
         if (Object.keys(rest).length > 0) copy.loops[loop] = rest; else delete copy.loops[loop];
         changed = true;
       }
@@ -565,7 +602,7 @@ export class HubEvents {
 function conditionOf(event: HubEvent): string | undefined {
   if (!CONDITION_TYPES.has(event.type)) return undefined;
   if (event.type === "hub.storage-high") return event.type;
-  if (event.type.startsWith("loop.")) return event.loop === undefined ? undefined : `${event.type}\n${event.loop}`;
+  if (event.type.startsWith("loop.")) return event.loop === undefined ? undefined : `${event.type}\n${event.loop}${event.notice !== undefined ? `\n${event.notice}` : ""}`;
   if (event.submissionId === undefined) return undefined;
   const kind = event.type === "submission.memory-killed" ? "memory" : event.type === "submission.disk-low" ? "disk" : event.type === "submission.long-blocked" ? "long" : "blocked";
   return `${kind}\n${event.submissionId}`;
@@ -580,6 +617,7 @@ function conditionOf(event: HubEvent): string | undefined {
  * - `submission.disk-low`: the submission's launch is no longer held for disk, or it is archived;
  * - `loop.held`, `loop.blocked`, `loop.subject-blocked`: the loop's mark for it is cleared (a release, a tick that is not
  *   blocked, no subject blocked any more);
+ * - `loop.notice`: the loop's hook no longer reports it (`LOOP_NOTICE_GONE_MS`), or the loop is gone;
  * - `hub.storage-high`: the hub's storage fell below the clearing mark;
  * - any of them: a later event of the same condition took its place (a new blocker, another hold, another set of subjects).
  *
@@ -604,7 +642,8 @@ function resolveEnded(state: State, added: readonly HubEvent[], at: string): num
       if (event.type === "loop.held" && marks?.held === undefined) reason = `loop ${event.loop} is no longer held`;
       else if (event.type === "loop.blocked" && marks?.blocked === undefined) reason = `loop ${event.loop}'s ticks are no longer blocked`;
       else if (event.type === "loop.subject-blocked" && marks?.subjects === undefined) reason = `no subject of loop ${event.loop} is blocked`;
-      if (reason !== undefined) by = added.filter((item) => item.loop === event.loop && item.id !== event.id).at(-1)?.id;
+      else if (event.type === "loop.notice" && marks?.notices?.some((mark) => mark.id === event.notice) !== true) reason = `loop ${event.loop} no longer reports it`;
+      if (reason !== undefined && event.type !== "loop.notice") by = added.filter((item) => item.loop === event.loop && item.id !== event.id).at(-1)?.id;
     } else if (state.seeded) {
       const seen = state.seen[event.submissionId!];
       if (seen === undefined) reason = `submission ${event.submissionId} was archived`;

@@ -258,7 +258,8 @@ described below, but not effects elsewhere on the machine.
   and whether each is in the conversation or a thread (with the thread's root comment and review). Empty comments and those with a GraphLoom marker are left out, and no comment's text is returned.
   With `events: true` (0.24.0, [pr-maintain §23](design-pr-maintain.md#23-reminding-an-author-who-does-not-answer-decided-2027-01-01-built-in-0290)) it lists who did what: the newest 8 reviews (state, commit, first line;
   none without a body that decides nothing), 15 comments, 10 thread comments and 15 commits, with id, account, time and the GraphLoom markers in each, never the text. A commit names both its author and its committer, as
-  `list-pull-commits` does since 0.24.0 (`committer`: `web-flow` for a commit GitHub made).
+  `list-pull-commits` does since 0.24.0 (`committer`: `web-flow` for a commit GitHub made). Since 0.25.0 `authorIsBot: true` there, and in `get-pull`, says that GitHub types the author's account `Bot`
+  (GraphQL gives an app's login without its `[bot]`).
   `get-pull` (0.6.0) adds `maintainerCanModify`, GitHub's `mergeable` (true, false on a
   conflict, null while GitHub computes it) and `mergeableState`, and `closes`: the issues
   its title and body close with GitHub's closing keywords, as lower-case `owner/repo#N`. GitHub caps a pull request at 3000 files

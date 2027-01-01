@@ -23,7 +23,7 @@ describe("evaluate replies", () => {
   it("single round with no reads (janitor shape)", async () => {
     const out = await run(scripted({ candidates: [cand("day:1")] }));
     expect(out).toMatchObject({ kind: "candidates", candidates: [cand("day:1")] });
-    expect(out.transcript).toEqual({ protocol: 1, now: "2026-01-01T00:00:00.000Z", rounds: [{ round: 0, reads: [], results: [], reply: { candidates: [cand("day:1")] } }] });
+    expect(out.transcript).toEqual({ protocol: 1, now: "2026-01-01T00:00:00.000Z", notices: true, rounds: [{ round: 0, reads: [], results: [], reply: { candidates: [cand("day:1")] } }] });
   });
 
   it("paginates over two rounds and passes results in order", async () => {
@@ -39,11 +39,23 @@ describe("evaluate replies", () => {
   it("passes the hook's skipped subjects and reasons through beside the candidates, and keeps them in the transcript", async () => {
     const reply = { candidates: [cand("a")], skipped: [{ key: "b", reason: "blocked by #20 (open)" }] };
     const out = await run(scripted(reply));
-    expect(out).toEqual({ kind: "candidates", candidates: [cand("a")], skipped: [{ key: "b", reason: "blocked by #20 (open)" }], transcript: { protocol: 1, now: "2026-01-01T00:00:00.000Z", rounds: [{ round: 0, reads: [], results: [], reply }] } });
+    expect(out).toEqual({ kind: "candidates", candidates: [cand("a")], skipped: [{ key: "b", reason: "blocked by #20 (open)" }], transcript: { protocol: 1, now: "2026-01-01T00:00:00.000Z", notices: true, rounds: [{ round: 0, reads: [], results: [], reply }] } });
     // An empty list is no list.
     expect("skipped" in await run(scripted({ candidates: [], skipped: [] }))).toBe(false);
     const bad = await run(scripted({ candidates: [], skipped: [{ key: "b", reason: "two\nlines" }] }));
     expect(bad).toMatchObject({ kind: "blocked", reason: expect.stringMatching(/skipped\[0\]: reason must be a single line/) });
+  });
+
+  it("tells the hook that notices are taken, passes them through, and replays a transcript as it was recorded", async () => {
+    const notices = [{ id: "n1", text: "look at this" }];
+    const hook: Hook = async (input) => ({ candidates: [], ...(input.notices === true ? { notices } : {}) });
+    const out = await run(hook);
+    expect(out).toMatchObject({ kind: "candidates", candidates: [], notices });
+    expect("notices" in await run(scripted({ candidates: [], notices: [] }))).toBe(false);
+    expect(await replay(out.transcript, hook)).toEqual({ ok: true });
+    // A transcript of a GraphLoom that did not know them: the hook is not told, and replies as it did.
+    expect(await replay({ protocol: 1, now: out.transcript.now, rounds: [{ round: 0, reads: [], results: [], reply: { candidates: [] } }] }, hook)).toEqual({ ok: true });
+    expect(await run(scripted({ candidates: [], notices: [{ id: "a", text: "x\ny" }] }))).toMatchObject({ kind: "blocked", reason: expect.stringContaining("notices[0]: text must be a single line") });
   });
 
   it("passes refused through as given", async () => {
@@ -204,7 +216,7 @@ describe("transcript", () => {
     expect(out.transcript.protocol).toBe(1);
     expect(out.transcript.now).toBe("2026-01-01T00:00:00.000Z");
     expect(out.transcript.rounds.length).toBe(1);
-    expect(Object.keys(out.transcript).sort()).toEqual(["now", "protocol", "rounds"]);
+    expect(Object.keys(out.transcript).sort()).toEqual(["notices", "now", "protocol", "rounds"]);
   });
 });
 
@@ -285,7 +297,7 @@ describe("evaluate fail-closed edge cases", () => {
     let calls = 0;
     const out = await run(async () => { calls++; return { candidates: [] }; }, okRead, { now: "garbage" });
     expect(out).toMatchObject({ kind: "blocked", reason: expect.stringContaining("now must be a UTC instant") });
-    expect(out.transcript).toEqual({ protocol: 1, now: "garbage", rounds: [] });
+    expect(out.transcript).toEqual({ protocol: 1, now: "garbage", notices: true, rounds: [] });
     expect(calls).toBe(0);
   });
 

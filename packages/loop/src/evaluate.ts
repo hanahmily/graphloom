@@ -3,7 +3,7 @@
 
 import { validateLoopReply } from "@graphloom/sdk";
 import { validInstant } from "./instant.js";
-import type { LoopCandidate, LoopCandidatesInput, LoopRead, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
+import type { LoopCandidate, LoopCandidatesInput, LoopNotice, LoopRead, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 
 export interface ReadOutcome {
   status: "ok" | "failed" | "conflict";
@@ -64,12 +64,14 @@ export interface TranscriptRound {
 export interface Transcript {
   protocol: 1;
   now: string;
+  /** The hook was told that notices are taken; absent in a transcript of a GraphLoom that did not know them. */
+  notices?: true;
   rounds: TranscriptRound[];
 }
 
 export type EvaluateOutcome =
-  /** `skipped`: the subjects the hook looked at and does not offer, with its reasons (absent when it named none). */
-  | { kind: "candidates"; candidates: LoopCandidate[]; skipped?: LoopSkipped[]; transcript: Transcript }
+  /** `skipped`: the subjects the hook looked at and does not offer, with its reasons; `notices`: what it wants the operator to look at (each absent when it named none). */
+  | { kind: "candidates"; candidates: LoopCandidate[]; skipped?: LoopSkipped[]; notices?: LoopNotice[]; transcript: Transcript }
   | { kind: "refused"; reason: string; transcript: Transcript }
   | { kind: "blocked"; reason: string; transcript: Transcript }
   | { kind: "deferred"; until: string; reason: string; transcript: Transcript };
@@ -243,7 +245,7 @@ async function evaluateChecked(deps: EvaluateDeps, options: EvaluateOptions, lim
   };
   let now: unknown;
   try { now = options.now; } catch { now = undefined; }
-  const transcript: Transcript = { protocol: 1, now: typeof now === "string" ? now : "", rounds: [] };
+  const transcript: Transcript = { protocol: 1, now: typeof now === "string" ? now : "", notices: true, rounds: [] };
   const blocked = (reason: string): EvaluateOutcome => ({ kind: "blocked", reason: cap(reason), transcript });
   if (typeof now !== "string" || !validInstant(now)) {
     let shown: string;
@@ -282,7 +284,7 @@ async function evaluateRounds(
     for (let round = 0; round < limits.maxRounds; round++) {
       if (overBudget()) return blocked(wholeReason);
       // The hook gets its own copy; the transcript keeps the evaluator's.
-      const input: LoopCandidatesInput = { protocol: options.protocol, profile: options.profile, now: nowText, round, results: snapshot(results) };
+      const input: LoopCandidatesInput = { protocol: options.protocol, profile: options.profile, now: nowText, round, results: snapshot(results), notices: true };
       const called = await call((signal) => deps.hook(input, signal), limits.hookTimeoutMs, whole.signal);
       if (called.kind === "aborted") return blocked(wholeReason);
       if (called.kind === "timeout") return blocked(`hook timed out after ${limits.hookTimeoutMs} ms at round ${round}`);
@@ -321,7 +323,7 @@ async function evaluateRounds(
       }
       if ("candidates" in reply && reply.candidates !== undefined) {
         transcript.rounds.push({ round, reads: [], results: [], reply: raw });
-        return { kind: "candidates", candidates: reply.candidates, ...(reply.skipped !== undefined && reply.skipped.length > 0 ? { skipped: reply.skipped } : {}), transcript };
+        return { kind: "candidates", candidates: reply.candidates, ...(reply.skipped !== undefined && reply.skipped.length > 0 ? { skipped: reply.skipped } : {}), ...(reply.notices !== undefined && reply.notices.length > 0 ? { notices: reply.notices } : {}), transcript };
       }
       if (!("reads" in reply) || reply.reads === undefined) return blocked(`invalid hook reply at round ${round}: no usable kind`);
 
@@ -411,7 +413,7 @@ export async function replay(
     } catch {
       return { ok: false, round: recorded.round, reason: "recorded results not cloneable" };
     }
-    const input: LoopCandidatesInput = { protocol: transcript.protocol, profile: options.profile, now: transcript.now, round: recorded.round, results };
+    const input: LoopCandidatesInput = { protocol: transcript.protocol, profile: options.profile, now: transcript.now, round: recorded.round, results, ...(transcript.notices === true ? { notices: true } : {}) };
     if (deepEqualSafe(recorded.reply, NOT_PLAIN)) return { ok: false, round: recorded.round, reason: "reply was not plain data" };
     const called = await call((signal) => hook(input, signal), timeoutMs, never);
     if (called.kind === "timeout") return { ok: false, round: recorded.round, reason: `hook timed out after ${timeoutMs} ms` };

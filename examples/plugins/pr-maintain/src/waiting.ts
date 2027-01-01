@@ -56,6 +56,9 @@ const MARKER = /<!-- (graphloom-[^\r\n]*?) -->/g;
 const markersIn = (body: string): string[] => [...body.matchAll(MARKER)].map((m) => m[1]!);
 const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObj) : []);
 
+/** Whether a pull request's author is a bot, by what `list-pull-activity` or `get-pull` says of the account, or its REST login. */
+export const byBot = (item: unknown): boolean => isObj(item) && (item.authorIsBot === true || (typeof item.author === "string" && item.author.toLowerCase().endsWith("[bot]")));
+
 /** The `events` of one `list-pull-activity` item; undefined when it has none. */
 export function listedActivity(item: unknown): Activity | undefined {
   const e = isObj(item) && isObj(item.events) ? item.events : undefined;
@@ -256,7 +259,7 @@ export function uncovered(asks: readonly Ask[], reminders: readonly Reminder[]):
   return asks.slice(0, sure < 0 ? undefined : sure + 1).filter((x) => coveredBy([x], reminders) === undefined);
 }
 
-const DAY_MS = 24 * 60 * 60_000;
+export const DAY_MS = 24 * 60 * 60_000;
 /** Whether `ask` is at least `days` old at `now`. */
 export const olderThan = (ask: Pick<Ask, "at">, days: number, now: string): boolean => time(now) - time(ask.at) >= days * DAY_MS;
 export const plusDays = (at: string, days: number): string => new Date(time(at) + days * DAY_MS).toISOString().replace(/\.\d{3}Z$/, "Z");

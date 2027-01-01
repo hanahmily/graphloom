@@ -20,7 +20,7 @@ import type { Profile, ReminderConfig } from "./profile.js";
 import { reviewerOf, unfenced } from "./rereview.js";
 import { ciState } from "./route.js";
 import type { Suite } from "./suites.js";
-import { coveredBy, excludedByLabel, olderThan, plusDays, readActivity, reminderMarker, turnOf, uncovered, type Activity, type Ask } from "./waiting.js";
+import { byBot, coveredBy, excludedByLabel, olderThan, plusDays, readActivity, reminderMarker, turnOf, uncovered, type Activity, type Ask } from "./waiting.js";
 
 export const REMINDER_CONTRACT = "pr-reminder-judge-v1";
 const str = { type: "string" };
@@ -160,6 +160,7 @@ function step(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pic
   if (item.draft === true) return not("it is a draft");
   if (author === undefined) return not("its author's account is gone");
   if (author.toLowerCase() === maintainer.toLowerCase()) return not("it is the maintainer's own");
+  if (byBot(item)) return not("its author is a bot");
   const excluded = excludedByLabel(labels, maintain);
   if (excluded !== undefined) return not(excluded);
 

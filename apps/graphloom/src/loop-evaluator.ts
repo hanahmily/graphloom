@@ -5,7 +5,7 @@ import { chmod, copyFile, lstat, mkdir, rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import { formatBytes, HubClosingError, HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec } from "@graphloom/hub";
 import { validInstant, type EvaluateOutcome, type Transcript } from "@graphloom/loop";
-import { MAX_LOOP_SKIP_REASON, type LoopCandidate, type LoopSkipped } from "@graphloom/sdk";
+import { MAX_LOOP_SKIP_REASON, validateLoopNotices, type LoopCandidate, type LoopSkipped } from "@graphloom/sdk";
 import { DEFAULT_LOOP_EVALUATOR_MEMORY, DEFAULT_LOOP_EVALUATORS, type HubServiceConfig } from "./hub-config.js";
 import { hubRunEnvironment } from "./hub-environment.js";
 import type { LoopEvaluationRequest } from "./hub-loops.js";
@@ -130,7 +130,7 @@ export function parseEvaluatorResult(result: Pick<HubContainedResult, "exitCode"
   if (typeof value !== "object" || value === null) throw new Error("the evaluator's output is not an object");
   const record = value as { outcome?: unknown; transcript?: unknown; error?: unknown };
   if (result.exitCode === LOOP_EXIT.failed) throw new Error(oneLine(typeof record.error === "string" ? record.error : result.stderrTail) || "the evaluator could not run");
-  const outcome = record.outcome as { kind?: unknown; candidates?: unknown; skipped?: unknown; reason?: unknown; until?: unknown } | undefined;
+  const outcome = record.outcome as { kind?: unknown; candidates?: unknown; skipped?: unknown; notices?: unknown; reason?: unknown; until?: unknown } | undefined;
   const transcript = record.transcript as Transcript | undefined;
   if (typeof outcome !== "object" || outcome === null || typeof transcript !== "object" || transcript === null || transcript.protocol !== 1 || !Array.isArray(transcript.rounds)) throw new Error("the evaluator's output has no outcome and transcript");
   const expected = result.exitCode === LOOP_EXIT.ok ? "candidates" : result.exitCode === LOOP_EXIT.refused ? "refused" : result.exitCode === LOOP_EXIT.blocked ? "blocked" : result.exitCode === LOOP_EXIT.deferred ? "deferred" : undefined;
@@ -139,7 +139,8 @@ export function parseEvaluatorResult(result: Pick<HubContainedResult, "exitCode"
   const reason = typeof outcome.reason === "string" ? outcome.reason : "";
   if (expected === "candidates") {
     const skipped = skippedOf(outcome.skipped);
-    return { kind: "candidates", candidates: candidates(outcome.candidates), ...(skipped !== undefined && skipped.length > 0 ? { skipped } : {}), transcript };
+    const notices = outcome.notices === undefined ? [] : validateLoopNotices(outcome.notices);
+    return { kind: "candidates", candidates: candidates(outcome.candidates), ...(skipped !== undefined && skipped.length > 0 ? { skipped } : {}), ...(notices.length > 0 ? { notices } : {}), transcript };
   }
   if (expected === "deferred") {
     if (typeof outcome.until !== "string" || !validInstant(outcome.until)) throw new Error("the evaluator's deferred outcome has no valid until");

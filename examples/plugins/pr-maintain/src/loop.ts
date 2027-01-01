@@ -15,7 +15,7 @@
  * moves it is a new subject; a run that stopped for the operator holds only its own head's subject. A `blocked` one's
  * subject also names its base's head (`@<head>-<base>`), since its run may end up to date without a new head.
  */
-import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
+import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopNotice, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 import { LIST_PULL_ACTIVITY, LIST_PULL_COMMITS, LIST_PULL_REVIEWS, LIST_PULL_STATES, LIST_QUEUE_HISTORY } from "./constants.js";
 import { approvalInForce, headApproved, maintainerApprovalInForce } from "./contributor.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
@@ -26,13 +26,15 @@ import { authorResponse, graphloomReviews, listedReplies, NECESSITY_ITEM, pullCo
 import { awaitsApproval, countedSuites, passes, type Suite } from "./suites.js";
 import { leftover, type BaseWorkflow } from "./versions.js";
 import { REAPPROVAL_SUFFIX, REMINDER_SUFFIX, REREVIEW_SUFFIX } from "./request.js";
-import { excludedByLabel, listedActivity, olderThan, plusDays, turnOf, uncovered } from "./waiting.js";
+import { byBot, DAY_MS, excludedByLabel, listedActivity, olderThan, plusDays, turnOf, uncovered } from "./waiting.js";
 
 const PER_PAGE = 100;
 /** Pages one read lists; more open pull requests than this are refused, never cut (the oldest would be dropped). */
 const MAX_PAGES = 3;
 const MAX_CANDIDATES = 500;
 const REASON_CHARS = 512;
+/** The protocol's limit on notices (MAX_LOOP_NOTICES), not imported: an older GraphLoom's SDK has none. */
+const MAX_NOTICES = 20;
 
 interface PullState {
   number: number;
@@ -173,7 +175,7 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
       ],
     };
   }
-  return reminding ? withReminders(profile, first.reply, mayWait, input.results.find((r) => r.id === REMINDERS_ID), input.now) : first.reply;
+  return reminding ? withReminders(profile, first.reply, mayWait, input.results.find((r) => r.id === REMINDERS_ID), input.now, input.notices === true) : first.reply;
 }
 
 /**
@@ -196,9 +198,10 @@ function remindable(profile: Profile, items: PullState[], now: string): PullStat
  * The reply with what waits for its author (§23): a subject for each pull request whose reminder is due, the longest waiting first and one
  * per tick, and for the others a reason not to start one: when the reminder is due, or that the wait is the maintainer's to decide. The
  * subject names the newest message not answered and the one that is due, so each pair is looked at once, and no head: our merge of the base
- * leaves the wait as it is. Whether a message asks for anything is the run's to say, which reads its words.
+ * leaves the wait as it is. A wait that is the maintainer's to decide is a notice too, where GraphLoom takes them (an older one refuses
+ * the reply). Whether a message asks for anything is the run's to say, which reads its words.
  */
-function withReminders(profile: Profile, reply: LoopCandidatesReply, pulls: PullState[], result: LoopReadResult | undefined, now: string): LoopCandidatesReply {
+function withReminders(profile: Profile, reply: LoopCandidatesReply, pulls: PullState[], result: LoopReadResult | undefined, now: string, takesNotices: boolean): LoopCandidatesReply {
   if (pulls.length === 0 || !("candidates" in reply)) return reply;
   const m = profile.maintain;
   const config = m.reminder!;
@@ -212,10 +215,12 @@ function withReminders(profile: Profile, reply: LoopCandidatesReply, pulls: Pull
     return { ...reply, candidates, skipped };
   }
   const due: Array<{ at: string; number: number; candidate: LoopCandidate }> = [];
+  const notices: LoopNotice[] = [];
   for (const raw of read.items) {
     const p = pulls.find((x) => x.number === (raw as { number?: unknown } | null)?.number);
     const activity = listedActivity(raw);
     if (p === undefined || activity === undefined) continue;
+    if (byBot(raw)) { skip(`${repo}#${p.number}@waiting`, "no reminder: its author is a bot"); continue; }
     const turn = turnOf(activity, { author: p.author!, maintainer: m.loop!.author, reviewer: reviewerOf(m) ?? m.loop!.author, head: p.headSha, conflicts: p.mergeable === "conflicting" || p.mergeState === "dirty", ciRed: p.ciState === "failure" || p.ciState === "error" });
     const subject = `${repo}#${p.number}@waiting`;
     if (turn.kind === "ours") { skip(subject, `no reminder: ${turn.reason}`); continue; }
@@ -231,12 +236,16 @@ function withReminders(profile: Profile, reply: LoopCandidatesReply, pulls: Pull
     const last = turn.reminders.at(-1)!;
     const start = turn.asks.find((x) => x.id === last.of) ?? turn.asks[0]!;
     const settled = olderThan(last, config.reportDays - config.remindDays, now);
+    const step = settled && olderThan(start, config.readyToCloseDays, now) ? "close" : settled && olderThan(start, config.reportDays, now) ? "decide" : undefined;
     const wait = `its author has not answered ${start.label} of ${start.at}, and was reminded on ${last.at}`;
-    skip(`${subject}-${start.id}`, settled && olderThan(start, config.readyToCloseDays, now) ? `ready to close, the maintainer's to decide: ${wait}` : settled && olderThan(start, config.reportDays, now) ? `the maintainer's to decide, finish the change or announce that it will be closed: ${wait}` : wait);
+    skip(`${subject}-${start.id}`, step === "close" ? `ready to close, the maintainer's to decide: ${wait}` : step === "decide" ? `the maintainer's to decide, finish the change or announce that it will be closed: ${wait}` : wait);
+    if (step === undefined || !takesNotices || notices.length >= MAX_NOTICES) continue;
+    const days = Math.floor((Date.parse(now) - Date.parse(start.at)) / DAY_MS);
+    notices.push({ id: `${subject}-${start.id}-${step}`, text: `${profile.owner}/${profile.repo}#${p.number} ${step === "close" ? "is ready to close" : "is yours to decide"}: its author has not answered for ${days} days (since ${start.at}, reminded on ${last.at}). ${step === "close" ? "Close it, or finish the change on the same pull request" : "Finish the change on the same pull request, or announce that it will be closed"}: https://github.com/${profile.owner}/${profile.repo}/pull/${p.number}` });
   }
   due.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.number - b.number);
   for (const d of due) if (candidates.length < MAX_CANDIDATES) candidates.push(d.candidate);
-  return { ...reply, candidates, ...(skipped.length > 0 ? { skipped } : {}) };
+  return { ...reply, candidates, ...(skipped.length > 0 ? { skipped } : {}), ...(notices.length > 0 ? { notices } : {}) };
 }
 
 /** Reads one round makes at most (docs/design-loop.md §14.1). */
