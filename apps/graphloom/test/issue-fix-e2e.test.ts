@@ -213,7 +213,7 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     // The profile's release note section, as the implementer's record gives it.
     expect(body).toContain(`\n\n### Release note\n\n${PLAN.releaseNote}\n\n## Summary\n`);
     // The run reports its delivery as data: the branch, the commit on it, and where the pull request body is kept (hub's event names these).
-    expect(report.outcome).toEqual({ label: "delivered", summary: `acceptance: 1 met; release note: ${PLAN.releaseNote}`, delivery: { branch: `fix/${ISSUE}`, commit: git("rev-parse", `fix/${ISSUE}`).trim(), bodyArtifact: expect.stringMatching(/^artifacts\/reports\/.+\/deliver\.out$/) } });
+    expect(report.outcome).toEqual({ label: "delivered", summary: `acceptance: 1 met (1 by a check the controller ran, 0 from the source alone); release note: ${PLAN.releaseNote}`, delivery: { branch: `fix/${ISSUE}`, commit: git("rev-parse", `fix/${ISSUE}`).trim(), bodyArtifact: expect.stringMatching(/^artifacts\/reports\/.+\/deliver\.out$/) } });
     expect((await readFile(path.join(report.stateDir, report.outcome!.delivery!.bodyArtifact!), "utf8")).trim()).toBe(body.trim());
     expect(body).toContain("- Should the timeout metric keep counting running actions?");
     expect(body).toContain(
@@ -248,7 +248,7 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
       ...(agents.describeExecutors !== undefined ? { describeExecutors: agents.describeExecutors } : {}),
       async runJob(job, ctx) {
         if (job.resultSchema === "issue-acceptance-v1" && (reads += 1) === 1) {
-          const output = { items: [{ requirement: "The log line names the action.", verdict: "not-met", evidence: "pkg/timestamp/scheduler.go:12 logs no action name" }] };
+          const output = { items: [{ requirement: "The log line names the action.", verdict: "not-met", evidence: "pkg/timestamp/scheduler.go:12 logs no action name", behavioral: true, quotes: [], tests: [], source: "", sourceQuote: "" }] };
           return { status: "ok", summary: "judged", runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation, evidence: [{ kind: "other", payload: { codingAgent: { harness: "claude-code", status: "completed", output } } }] };
         }
         // The fixture's reviewer raises the same finding on the reworked change and its verifier answers the same words: that

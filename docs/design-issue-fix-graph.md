@@ -123,6 +123,8 @@ Version 0.46.0, 2027-01-01, gives [the read-only readers](#what-a-read-only-read
 
 Version 0.47.0, 2027-01-01, hands every agent job after the plan [the run's context](#the-runs-context-0470), the same for a fresh and a continued session: the issue with its comments, the operator's request and answers, the design documents, the rulings and the test rules. Before, the conflict resolver got the implementer's summary and no issue, and the acceptance reader no design document and no ruling. A 0.46 run moves onto it with `--update-plugin`.
 
+Version 0.48.0, 2027-01-01, checks [the evidence of an acceptance judgement](#evidence-of-an-acceptance-judgement-0480): a quote and an exclusion must hold, and a behavioral item counts as met only with a check the controller ran on the delivered change; anything else is reported as `unverified`. A test named only in a comment no longer covers an item. A run moved with `--update-plugin` keeps the result contract it pinned, whose reads are judged as before.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
@@ -1527,7 +1529,7 @@ graph checks, without a model, before it accepts Fix and so before code review:
 each item has a coverage entry naming a file or a test; every named file exists
 in the candidate (observed from the worktree; a file the controller cannot
 observe must be among the change's paths); every named test file exists and
-contains the test's title. A gap sends the implementer a correction naming the
+contains the test's title outside its comments (0.48.0). A gap sends the implementer a correction naming the
 items, counted as a normal correction (`MAX_FIX_CORRECTIONS`, then the
 supervisor), and code review does not run. The code reviewer then receives the
 acceptance list and the coverage map, so it verifies what the items demand
@@ -3046,7 +3048,8 @@ past the executor's bound is fitted by `fit-assignment.ts` to a file, never cut)
 the rest of [the run's context](#the-runs-context-0470) (the operator's answers, the design documents, the rulings that hold), and the delivered commit's diff as [a file](#what-a-read-only-reader-can-see-0460). It returns one item per
 acceptance criterion, checkbox, expected result and required scope item the issue
 states: `requirement` (quoted), `verdict` (`met`, `not-met`, `out-of-scope`, and since
-0.46.0 `inconclusive`: the evidence it needs could not be read) and
+0.46.0 `inconclusive`: the evidence it needs could not be read; since 0.48.0
+[`unverified`](#evidence-of-an-acceptance-judgement-0480)) and
 `evidence`: file and line for `met` and `not-met`, and for `out-of-scope` the
 issue's own sentence that excludes the item. An item without evidence, no item at
 all, an unknown verdict, or an `inconclusive` item when none is `not-met` makes the result unusable: the graph asks once more,
@@ -3063,6 +3066,40 @@ Cost: one agent invocation per read (the budget `agentInvocations` pays it), a
 session that reads the issue text, the diff and the files it needs; with no
 rework, one read per run, and each rework adds a read plus Fix's own passes. A
 profile that wants the mechanical check only turns the read off.
+
+### Evidence of an acceptance judgement (0.48.0)
+
+The reader is given the controller's checks by id, each with what it observed on
+the delivered change, and each item also carries `behavioral`, `quotes`
+(`{path, line, text}`), `tests` (`{check, file, name}`) and, for `out-of-scope`,
+`source` and `sourceQuote`. The graph checks them without a model
+(`acceptance-evidence.ts`):
+
+- **A quote** must be on its line (or within three) of the file as delivered. A
+  removed line is quoted from the diff file, a line of the pull request body from
+  the body. A quote, and an exclusion's words, hold at least eight characters or the whole line.
+- **An exclusion** must be in the text it names: the issue, a comment, the
+  operator's request or an answer, or a ruling that holds.
+- **A cited check** must have passed on the delivered change. A pass on an
+  earlier candidate is no pass. A check made of tests needs the test, named in
+  its file outside comments; the regression check runs one test only; a command of
+  the final tier (a benchmark, a smoke run) may be cited by its id alone; a build
+  check shows no behaviour.
+
+A quote or an exclusion that does not hold makes the read unusable: the graph
+asks once more, naming what did not hold, then hands it to the supervisor. An item
+of that read that is `not-met` on evidence that holds goes to Fix first.
+
+`unverified` is for missing proof: the reader gives it for a benchmark or an
+end-to-end test that did not run, and the graph turns a `met` item into it when the
+item is behavioral, or quotes nothing, and no cited check shows it. It does not
+block the delivery and is never counted as met: the run's result names it, and the
+pull request the run opens lists it under "Not verified". An item that is not
+behavioral, such as documentation, is met on a quote alone and is counted as "from
+the source alone".
+
+Two things stay the reader's judgement: whether a quoted sentence really excludes
+the item, and whether a passing suite ran the test named in it.
 
 ### A miss on the pull request body's words alone
 
@@ -3089,8 +3126,9 @@ Without the reader (`delivery.acceptanceCheck: false`) the body is not judged.
 
 When both steps pass, the run ends with `outcome: "delivered"` and the stop's
 `delivery`: `{ branch, commit, bodyArtifact }`, and its result line (the stop's
-blocker) says what was checked (`acceptance: 3 met, 1 out of scope by the issue's
-own words`, or `delivery checked`). The controller records the outcome opaquely
+blocker) says what was checked (`acceptance: 3 met (2 by a check the controller
+ran, 1 from the source alone), 1 out of scope by the issue or a decision, 1
+UNVERIFIED, not counted as met: …`, or `delivery checked`). The controller records the outcome opaquely
 and the run hub's success event names that branch and commit instead of the run's
 own worktree branch, which holds the change uncommitted
 ([core design §8](design-typescript-core.md), [run hub §8.1](design-run-hub.md);
@@ -3132,7 +3170,8 @@ passes, in Integrate's tail, inside the existing nodes:
    after, so a retry or a resume never pushes blindly ([executors](design-executors.md)).
 3. **Open.** `create-pull` opens the pull request on the project repository: head
    `<head owner>:fix/<issue>`, base the run's base branch (the branch of its last
-   refresh), ready for review, title the commit's subject, body the delivered body.
+   refresh), ready for review, title the commit's subject, body the delivered body, with a
+   "Not verified" section when the acceptance read left an item `unverified`.
    The call is idempotent: its key is the issue's, the executor finds a pull request
    it opened (operation marker) before it opens one, and the graph takes a pull
    request this run opened earlier for the branch instead of opening another. An open

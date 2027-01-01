@@ -77,6 +77,7 @@ import {
   REQUIREMENT_SCOPE,
   REVIEW_STAGE,
 } from "./constants.js";
+import { acceptanceSummary, checkAcceptance, checkLine, unverifiedSection, type ExclusionSource } from "./acceptance-evidence.js";
 import { acceptanceItems, coverageEntries, coverageFeedback, coverageFiles, coverageProblems, MAX_COVERAGE_FILES, observableCoverageFiles } from "./acceptance.js";
 import { contextCommandId, contextDocumentPaths, contextDocuments, CONTEXT_CHECK_SCRIPT, contextInline, contextPath, describeContext, MAX_CONTEXT_BYTES, readContext, type ContextDocument } from "./context.js";
 import { formatJob } from "./format.js";
@@ -213,6 +214,7 @@ import {
   releaseNoteOf,
   redCommands,
   snapshotText,
+  withoutPrivateReferences,
 } from "./prompts.js";
 import { BENCH_SCHEMA } from "./bench.js";
 import {
@@ -247,12 +249,13 @@ import { handoffLines, type Handoff } from "./handoff.js";
 import { CHANGE_DIFF, changeDiffCommand, writtenDiff, type ChangeDiff } from "./change-diff.js";
 import { contextPart, reviewBackground, type RunContext } from "./run-context.js";
 import { arbitration, judgeArbiterRun, type Arbitration } from "./arbitration.js";
-import { VERIFICATION_CONTRACT } from "./review-common.js";
+import { fileIndex, VERIFICATION_CONTRACT } from "./review-common.js";
 import {
   asFindingId,
   deferredSectionLines,
   describeRuling,
   designPointCommand,
+  pinnedTexts,
   proofContent,
   proofResult,
   proofRun,
@@ -305,7 +308,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.47.0";
+export const GRAPH_VERSION = "0.48.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -1380,7 +1383,7 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
     ref: issueRef(profile, issue),
     title: issueSnapshot(view.evidence, issue)!.issue.title,
     context: runContext(view, profile, issue),
-    checks: observedChecks(view.evidence, profile, digest, record.test),
+    checks: observedChecks(view.evidence, profile, digest, record.test).map(checkLine),
     record,
   });
   const green = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", digest);
@@ -1927,6 +1930,17 @@ function runContext(view: RunView, profile: Profile, issue: number): RunContext 
   };
 }
 
+/** What may place an item outside the change: the issue and its comments, the operator's request and answers, and the design rulings that hold. */
+function exclusionSources(view: RunView, profile: Profile): ExclusionSource[] {
+  const request = requestWithoutOverride(view.task.request);
+  return [
+    ...pinnedTexts(view.evidence, profile, issueSnapshot(view.evidence)?.issue).filter((t) => t.source === "issue" || t.source.startsWith("comment:")),
+    ...(request.trim() !== "" ? [{ source: "request", text: request }] : []),
+    ...standingAnswers(view).map((a, i) => ({ source: `answer:${i + 1}`, text: a.answer })),
+    ...holdingRulings(ledgerOf(view, profile)).map((text) => ({ source: text.split(" ")[0]!, text })),
+  ];
+}
+
 /** What the arbiter is handed beside the documents: the issue, the finding with every verdict, the fixer's argument, the issue's history and the holding rulings. */
 function arbiterInputs(view: RunView, issue: number, arb: Arbitration, point: Finding) {
   const { ledger } = arb;
@@ -2377,14 +2391,27 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
   // Step 2: an independent read-only agent judges the delivered change against the issue's own words.
   let summary = "delivery checked";
   const refs = [delivered.record.ref, check.record.ref];
+  let unverified: string[] = [];
   if (acceptanceCheckOn(profile)) {
     const tag = acceptanceTag(commit);
     const runs = agentRuns(view.evidence, INTEGRATE_STAGE, "diagnostic").filter((r) => r.producer.tag === tag);
     const last = runs.at(-1);
-    const judged = last !== undefined && last.status === "completed" ? parseAcceptance(last.output) : undefined;
-    const missing = judged !== undefined && "items" in judged ? unmet(judged.items) : [];
-    // An item whose evidence could not be read leaves the read unusable; what it did find missing goes back first.
-    const unread = judged !== undefined && "items" in judged ? inconclusive(judged.items) : [];
+    // The report keeps only the body's end; a longer body is built again, whole, from the record the deliver command used.
+    const report = delivered.command.report;
+    const body = report === undefined ? undefined : report.truncated === true && record !== undefined ? pullRequestBody(view, profile, issue, issueTitle, record, plan, ledgerOf(view, profile)) : report.text;
+    const checks = observedChecks(view.evidence, profile, view.candidateDigest, record?.test);
+    const exclusions = exclusionSources(view, profile);
+    const parsed = last !== undefined && last.status === "completed" ? parseAcceptance(last.output) : undefined;
+    // What the reader cites is checked before its judgement counts (acceptance-evidence.ts).
+    const proven = parsed !== undefined && "items" in parsed ? checkAcceptance(parsed.items, { digest: view.candidateDigest, files: fileIndex(view.evidence), checks, exclusions, ...(body !== undefined ? { body } : {}) }) : undefined;
+    if (proven !== undefined && proven.observe.length > 0) {
+      return withPrivate(observe({ paths: proven.observe }, "observe the files the acceptance reader cites, on the delivered change"), state);
+    }
+    const judged = proven ?? parsed;
+    const unsound = (proven?.items ?? []).flatMap((i) => (i.problem !== undefined ? [`"${clip(i.requirement, 120)}": ${i.problem}`] : []));
+    const missing = proven !== undefined ? unmet(proven.items).filter((i) => i.problem === undefined) : [];
+    // An item whose evidence could not be read, or does not hold, leaves the read unusable; what it did find missing goes back first.
+    const unread = [...inconclusive(proven?.items ?? []).map((i) => `the evidence could not be read: ${clip(i.requirement, 120)} (${clip(i.evidence, 200)})`), ...unsound.map((p) => `the evidence does not hold: ${clip(p, 500)}`)];
     if (judged !== undefined && "items" in judged && (missing.length > 0 || unread.length === 0)) {
       // The change is whole and only the body's words fall short: the implementer rewrites its record, with no code change.
       // It is no reentry and no correction (neither cap, nor the corrections budget, is spent): a body-only miss is never
@@ -2409,10 +2436,10 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
         );
       }
       refs.push(last!.record.ref);
-      const outside = judged.items.filter((i) => i.verdict === "out-of-scope").length;
-      summary = `acceptance: ${judged.items.length - outside} met${outside > 0 ? `, ${outside} out of scope by the issue's own words` : ""}`;
+      summary = acceptanceSummary(judged.items);
+      unverified = unverifiedSection(judged.items);
     } else if (runs.length >= MAX_ACCEPTANCE_ATTEMPTS) {
-      const why = last === undefined ? "none" : judged !== undefined ? ("problem" in judged ? judged.problem : `inconclusive, the evidence could not be read: ${unread.slice(0, 3).map((i) => `${clip(i.requirement, 120)} (${clip(i.evidence, 200)})`).join("; ")}`) : `the reader did not finish (${last.status})`;
+      const why = last === undefined ? "none" : judged !== undefined ? ("problem" in judged ? judged.problem : `inconclusive, ${unread.slice(0, 3).join("; ")}`) : `the reader did not finish (${last.status})`;
       return supervise({ reason: `the acceptance reader returned no usable judgement of ${branch} in ${runs.length} tries (${why}); judge the delivered change against the issue yourself, or send Fix back`, evidenceRefs: runs.map((r) => r.record.ref).slice(-3) }, "hand an unusable acceptance judgement to the supervisor", JSON.stringify(state));
     } else {
       const pinned = pinnedIssue(view, profile, issue);
@@ -2445,17 +2472,10 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
             base,
             diff: written.diff,
             answered: standingAnswers(view).length > 0,
-            // The report keeps only the body's end; a longer body is built again, whole, from the record the deliver command used.
-            ...(delivered.command.report !== undefined
-              ? {
-                  body: {
-                    text:
-                      delivered.command.report.truncated === true && record !== undefined
-                        ? pullRequestBody(view, profile, issue, issueTitle, record, plan, ledgerOf(view, profile))
-                        : delivered.command.report.text,
-                  },
-                }
-              : {}),
+            ...(body !== undefined ? { body: { text: body } } : {}),
+            checks,
+            exclusions,
+            problems: unsound,
           }),
         ),
         ...agentClock(profile),
@@ -2467,7 +2487,7 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
   let pull: { number: number; url: string } | undefined;
   let openedWith: string | undefined;
   if (publishOn(profile)) {
-    const published = publishStep(ctx, view, issue, state, { branch, commit, deliveredAt, message, record, plan, issueTitle, delivered: delivered.record.ref });
+    const published = publishStep(ctx, view, issue, state, { branch, commit, deliveredAt, message, record, plan, issueTitle, delivered: delivered.record.ref, unverified });
     if ("decision" in published) return published.decision;
     pull = published.pull;
     refs.push(...published.refs);
@@ -2520,7 +2540,7 @@ function publishStep(
   view: RunView,
   issue: number,
   state: FixPrivateState,
-  d: { branch: string; commit: string; deliveredAt: number; message: string | undefined; record: DecisionRecord | undefined; plan: DecisionRecord | undefined; issueTitle: string; delivered: string },
+  d: { branch: string; commit: string; deliveredAt: number; message: string | undefined; record: DecisionRecord | undefined; plan: DecisionRecord | undefined; issueTitle: string; delivered: string; unverified: readonly string[] },
 ): { decision: GraphDecision } | { pull: { number: number; url: string }; openedAt: number; refs: string[] } {
   const { profile } = ctx;
   const { branch, commit } = d;
@@ -2606,7 +2626,9 @@ function publishStep(
     }
   }
   const ledger = ledgerOf(view, profile);
-  const body = d.record !== undefined ? pullRequestBody(view, profile, issue, d.issueTitle, d.record, d.plan, ledger) : "";
+  const written = d.record !== undefined ? pullRequestBody(view, profile, issue, d.issueTitle, d.record, d.plan, ledger) : "";
+  // What the acceptance read left unverified is known only now, after the body was written and checked.
+  const body = d.unverified.length > 0 ? `${written.trimEnd()}\n${withoutPrivateReferences(profile, d.unverified.join("\n"))}\n` : written;
   // GitHub takes a body of at most 65,536 characters; a longer one is never cut (it would lose sections the run accepted).
   if (body.length > MAX_PULL_BODY_CHARS) {
     return stopFor("decision", "pull request body too long", `the pull request body is ${body.length} characters, more than the ${MAX_PULL_BODY_CHARS} GitHub accepts, and the run does not cut it.`, [d.delivered]);

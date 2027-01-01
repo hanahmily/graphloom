@@ -22,6 +22,8 @@ import type { CommandRun } from "./evidence.js";
 import { succeeded } from "./evidence.js";
 import { issueRef, type Profile } from "./profile.js";
 import { ISSUES_DIR } from "./issues.js";
+import { BODY_QUOTE, checkLine, type ExclusionSource, type ObservedCheck } from "./acceptance-evidence.js";
+import type { Quote } from "./review-common.js";
 import { diffLines, READ_ONLY_TOOLS, type ChangeDiff } from "./change-diff.js";
 import { REPO_FULL_NAME } from "./publish.js";
 import { givenBody } from "./prompts.js";
@@ -210,13 +212,19 @@ export function taggedCommit(tag: string | undefined): string | undefined {
   return tag?.startsWith(ACCEPTANCE_TAG) === true ? tag.slice(ACCEPTANCE_TAG.length) : undefined;
 }
 
-/** `inconclusive`: the evidence the item needs could not be read, so the reader judged nothing; the read is not usable. */
-export const ACCEPTANCE_VERDICTS = ["met", "not-met", "out-of-scope", "inconclusive"] as const;
+/**
+ * `unverified`: nothing the run did proves the item (a benchmark or an end-to-end test that did not run); reported, never
+ * counted as met. `inconclusive`: the evidence the item needs could not be read, so the reader judged nothing; the read
+ * is not usable.
+ */
+export const ACCEPTANCE_VERDICTS = ["met", "not-met", "out-of-scope", "unverified", "inconclusive"] as const;
 export type AcceptanceVerdict = (typeof ACCEPTANCE_VERDICTS)[number];
 
 /** What a not-met item is about: the delivered change, or only the words of the pull request body (the default is the change). */
 export const ACCEPTANCE_ABOUT = ["change", "body"] as const;
 export type AcceptanceAbout = (typeof ACCEPTANCE_ABOUT)[number];
+
+const strict = (properties: Record<string, unknown>) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
 
 export const ACCEPTANCE_SCHEMA = JSON.stringify({
   type: "object",
@@ -228,11 +236,17 @@ export const ACCEPTANCE_SCHEMA = JSON.stringify({
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["requirement", "verdict", "evidence"],
+        // The fields after `evidence` are since 0.48.0; a run keeps the contract it pinned at intake, and its items are read without them.
+        required: ["requirement", "verdict", "evidence", "behavioral", "quotes", "tests", "source", "sourceQuote"],
         properties: {
           requirement: { type: "string" },
           verdict: { type: "string", enum: [...ACCEPTANCE_VERDICTS] },
           evidence: { type: "string" },
+          behavioral: { type: "boolean" },
+          quotes: { type: "array", items: strict({ path: { type: "string" }, line: { type: "integer" }, text: { type: "string" } }) },
+          tests: { type: "array", items: strict({ check: { type: "string" }, file: { type: "string" }, name: { type: "string" } }) },
+          source: { type: "string" },
+          sourceQuote: { type: "string" },
           about: { type: "string", enum: [...ACCEPTANCE_ABOUT] },
         },
       },
@@ -244,6 +258,19 @@ export interface AcceptanceItem {
   requirement: string;
   verdict: AcceptanceVerdict;
   evidence: string;
+  /** The requirement is about what the software does when it runs, which a check shows and the source alone does not. */
+  behavioral?: boolean;
+  /** Lines of the delivered change (or of its diff, or of the pull request body); absent in a read under the contract before 0.48.0. */
+  quotes?: Quote[];
+  /** The controller's checks the reader says show the item, each with the test in it. */
+  tests?: Array<{ check: string; file: string; name: string }>;
+  /** For `out-of-scope`: the text that excludes the item, and its words. */
+  source?: string;
+  sourceQuote?: string;
+  /** What a met item rests on, as the graph found it (acceptance-evidence.ts): a check the controller ran, or the source alone. */
+  proof?: "executed" | "source";
+  /** What of its evidence does not hold, as the graph found it; the read is not usable then. */
+  problem?: string;
   /** `body` when only the pull request body's words fall short, curable by rewording it with no file touched; otherwise `change`. */
   about: AcceptanceAbout;
 }
@@ -261,9 +288,23 @@ export function parseAcceptance(output: unknown): { items: AcceptanceItem[] } | 
     if (requirement === "" || !ACCEPTANCE_VERDICTS.includes(verdict as AcceptanceVerdict)) return { problem: `acceptance item ${i + 1} has no requirement or no valid verdict` };
     if (evidence === "") return { problem: `acceptance item ${i + 1} (${requirement.slice(0, 80)}) gives no evidence for its verdict` };
     const about = item?.["about"] === "body" ? "body" : "change";
-    parsed.push({ requirement, verdict: verdict as AcceptanceVerdict, evidence, about });
+    parsed.push({ requirement, verdict: verdict as AcceptanceVerdict, evidence, about, ...evidenceFields(item!) });
   }
   return { items: parsed };
+}
+
+/** The fields that carry an item's evidence; none for a read under the contract before 0.48.0. */
+function evidenceFields(item: Record<string, unknown>): Partial<AcceptanceItem> {
+  if (!Array.isArray(item["quotes"])) return {};
+  const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+  const objects = (v: unknown) => (Array.isArray(v) ? v : []).filter((o): o is Record<string, unknown> => o !== null && typeof o === "object");
+  return {
+    behavioral: item["behavioral"] === true,
+    quotes: objects(item["quotes"]).map((q) => ({ path: text(q["path"]), line: Number(q["line"]), text: text(q["text"]) })),
+    tests: objects(item["tests"]).map((t) => ({ check: text(t["check"]), file: text(t["file"]), name: text(t["name"]) })),
+    source: text(item["source"]),
+    sourceQuote: text(item["sourceQuote"]),
+  };
 }
 
 /** The items the delivered change does not meet. */
@@ -322,6 +363,12 @@ export function acceptanceInstruction(args: {
   answered?: boolean;
   /** The pull request body the run wrote (the deliver command's report; whole). */
   body?: { text: string };
+  /** What the controller's checks observed on the delivered change (validators.ts `observedChecks`). */
+  checks: readonly ObservedCheck[];
+  /** The texts an exclusion may quote, by name. */
+  exclusions: readonly ExclusionSource[];
+  /** What did not hold in the last read's evidence. */
+  problems?: readonly string[];
 }): string {
   const answered = args.answered === true;
   return [
@@ -344,10 +391,18 @@ export function acceptanceInstruction(args: {
     `The delivered change is the commit ${args.commit} on the local branch ${args.branch} of this repository, on the integrated base ${args.base}. The worktree holds the same files as that commit: read a file there as delivered.`,
     ...diffLines(args.diff, "the item's verdict is `inconclusive`"),
     "",
+    "What the controller's own checks observed on the delivered change, each by its id:",
+    ...args.checks.map((c) => `- ${c.id}: ${checkLine(c)}`),
+    "",
+    ...((args.problems ?? []).length > 0 ? ["The last read's evidence did not hold. Judge again and quote exactly:", ...args.problems!.slice(0, MAX_FEEDBACK_ITEMS).map((p) => `- ${p}`), ""] : []),
     "Your result is `items`: one entry for each acceptance criterion, checkbox, expected result and required scope item the issue and its comments state, each with:",
     "- `requirement`: the item as the issue words it, quoted;",
-    "- `verdict`: met when the delivered change does it; not-met when the change does not, or does it only in part; out-of-scope only when the issue itself (a quoted sentence of the issue or a comment) places the item outside this change; inconclusive only when the evidence the item needs could not be read;",
-    "- `evidence`: for met, the file and line of the change that does it, or the test that shows it; for not-met, what is missing and the file and line where it should be; for out-of-scope, the issue's own sentence that excludes it; for inconclusive, what could not be read.",
+    "- `verdict`: met when the delivered change does it; not-met when the change does not, or does it only in part; out-of-scope only when the issue, a comment, the operator or a design ruling places the item outside this change; unverified when nothing proves it, for example a benchmark or an end-to-end test the issue asks for that no check above ran; inconclusive only when the evidence the item needs could not be read;",
+    "- `evidence`: for met, the file and line of the change that does it, or the test that shows it; for not-met, what is missing and the file and line where it should be; for out-of-scope, why the quoted sentence excludes it; for unverified, what proof is missing; for inconclusive, what could not be read;",
+    "- `behavioral`: true when the item is about what the software does when it runs; false for documentation, a file, a name or another thing the source itself shows;",
+    `- \`quotes\`: the lines that show it, each \`{path, line, text}\`, text copied from that one line of the file as delivered (at least 8 characters, or the whole line). For a removed line, or a file whose name has no extension, quote the line of ${args.diff.path} with its line number there; for the pull request body, use the path "${BODY_QUOTE}" and line 1. Empty when there is none;`,
+    "- `tests`: for a met item, the checks above that show it, each `{check, file, name}`: the check's id, and the test that shows the item with its file and its name as written there (empty strings for a check that is not made of tests). A met behavioral item needs one that passed; without it the item is reported as unverified. Empty when there is none;",
+    `- \`source\`, \`sourceQuote\`: for out-of-scope, the text that excludes the item (${args.exclusions.map((s) => s.source).join(", ")}) and its words, copied exactly (at least 8 characters, or the whole line); else empty strings.`,
     ...(answered || args.body !== undefined
       ? [
           "- `about` (optional, only for a not-met item): `body` when the change is right and only the pull request body's words fall short, so rewording the body alone would meet the item (for example an answer that asks the body to state something); omit it, or `change`, when a file must change.",

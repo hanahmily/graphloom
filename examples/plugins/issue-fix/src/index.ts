@@ -227,5 +227,6 @@ export { DELIVERED_OUTCOME } from "./constants.js";
 export { DEFAULT_FRESH_SESSION, chainDescription, freshNote, freshSessionPolicy, implementerChain, implementerSessionChoice, type FreshSessionPolicy, type SessionChain, type SessionChoice } from "./fresh-session.js";
 export { contextPart, INLINE_ISSUE_CHARS, INLINE_PART_CHARS, reviewBackground, type ContextPart, type RunContext } from "./run-context.js";
 export { acceptanceInstruction } from "./delivery-acceptance.js";
+export { acceptanceSummary, checkAcceptance, unverifiedSection, type ObservedCheck } from "./acceptance-evidence.js";
 export { CHANGE_DIFF, changeDiffCommand, writtenDiff, type ChangeDiff } from "./change-diff.js";
 export { handoffLines, type Handoff } from "./handoff.js";

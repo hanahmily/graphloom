@@ -64,10 +64,26 @@ export const observableCoverageFiles = (entries: CoverageEntry[]): string[] => c
 /** What the graph knows about a file in the candidate: absent, or its bytes. */
 export type CandidateFile = { exists: false } | { exists: true; bytes: string };
 
+/** Languages whose comments start with `#`; every other is read with `//` and `/* *\/`. */
+const HASH_COMMENTS = /\.(py|sh|bash|rb|ya?ml|toml|pl|r|ex|exs)$/i;
+
+/** `text` without its comments, strings kept: a light reading, by the file's extension. */
+export function withoutComments(text: string, path: string): string {
+  const hash = HASH_COMMENTS.test(path);
+  const token = hash ? /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|(?<![$\w{])#[^\n]*/g : /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g;
+  return text.replace(token, (m) => (m.startsWith(hash ? "#" : "/") ? " " : m));
+}
+
+/** Whether the file names the test outside its comments; an identifier matches whole. */
+export function namesTest(text: string, name: string, path: string): boolean {
+  const code = withoutComments(text, path);
+  return /^\w+$/.test(name) ? new RegExp(`\\b${name}\\b`).test(code) : code.includes(name);
+}
+
 /**
  * Why the implementer's coverage map does not show every acceptance item
  * done: an item without an entry, an entry naming nothing, a named file that
- * is not in the candidate, a test file without the test's name. `read` gives
+ * is not in the candidate, a test file without the test's name outside its comments. `read` gives
  * the observed file, or undefined for one that was never observed; `changed`
  * is the candidate's changed paths, the only evidence for a file the
  * controller cannot observe.
@@ -101,7 +117,7 @@ export function coverageProblems(items: AcceptanceItem[], entries: CoverageEntry
       const found = file(t.file);
       if (!found.exists) problems.push(`${label}: test file ${t.file} does not exist in the change`);
       else if (t.name === "") problems.push(`${label}: the test in ${t.file} is named without its title`);
-      else if (observablePath(t.file) && !found.bytes.includes(t.name)) problems.push(`${label}: test "${clip(t.name, 100)}" does not appear in ${t.file}`);
+      else if (observablePath(t.file) && !namesTest(found.bytes, t.name, t.file)) problems.push(`${label}: test "${clip(t.name, 100)}" does not appear in ${t.file} outside its comments`);
     }
   }
   return problems;
@@ -111,7 +127,7 @@ export function coverageProblems(items: AcceptanceItem[], entries: CoverageEntry
 export function coverageFeedback(problems: string[]): string {
   return (
     `acceptance-coverage: the controller checks, before code review, that the record's coverage shows every acceptance item done: ${problems.join("; ")}. ` +
-    "Finish any item that is not implemented or tested, then return the record again with one coverage entry per acceptance item, naming only files that exist and tests whose title appears in their file."
+    "Finish any item that is not implemented or tested, then return the record again with one coverage entry per acceptance item, naming only files that exist and tests whose title appears in their file, outside its comments."
   );
 }
 
