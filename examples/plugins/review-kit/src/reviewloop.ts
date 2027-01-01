@@ -91,13 +91,22 @@ export function reviewLoopCandidates(input: LoopCandidatesInput, kind: ReviewLoo
   const activity = input.results.some((r) => r.id === LISTING_AGAIN_ID) ? activityOf(input.results) : undefined;
   const { reply, numbers } = select(owner, repo, profile.loop, listed.items, kind, activity);
   if (activity !== undefined || numbers.length === 0) return reply;
-  const chunks = Array.from({ length: Math.min(MAX_ACTIVITY_READS, Math.ceil(numbers.length / ACTIVITY_PULLS)) }, (_, i) => numbers.slice(i * ACTIVITY_PULLS, (i + 1) * ACTIVITY_PULLS));
+  const asked = rotate(numbers, input.now, MAX_ACTIVITY_READS * ACTIVITY_PULLS);
+  const chunks = Array.from({ length: Math.ceil(asked.length / ACTIVITY_PULLS) }, (_, i) => asked.slice(i * ACTIVITY_PULLS, (i + 1) * ACTIVITY_PULLS));
   return {
     reads: [
       { id: LISTING_AGAIN_ID, executor: LIST_PULL_STATES, input: pulls },
       ...chunks.map((c, i) => ({ id: `activity-${i + 1}`, executor: LIST_PULL_ACTIVITY, input: { owner, repo, numbers: c, label: kind.trigger } })),
     ],
   };
+}
+
+/** `count` of `numbers` (all, in their order, when there are no more), from a place `now` picks, so each is read on some tick. */
+function rotate(numbers: readonly number[], now: string, count: number): number[] {
+  if (numbers.length <= count) return [...numbers];
+  let h = 0;
+  for (const ch of now) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return Array.from({ length: count }, (_, i) => numbers[((h % numbers.length) + i) % numbers.length]!);
 }
 
 /** What happened on a pull request: when the trigger label was last set, and the reviews posted on its head. */

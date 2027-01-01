@@ -103,6 +103,13 @@ describe("the trigger label set again on a reviewed head", () => {
     const many = first(Array.from({ length: 130 }, (_, i) => pull(i + 1))) as { reads: Array<{ id: string; input: { numbers?: number[] } }> };
     expect(many.reads.map((r) => r.id)).toEqual(["pulls-again", "activity-1", "activity-2", "activity-3", "activity-4", "activity-5"]);
     expect(many.reads.slice(1).every((r) => r.input.numbers!.length === 20)).toBe(true);
+    // Of more than it reads in one tick, other ticks read others: none is left out for good.
+    const seen = new Set<number>();
+    for (let t = 0; t < 40; t += 1) {
+      const r = loopCandidates({ protocol: 1, profile: PROFILE, now: new Date(Date.parse(NOW) + t * 1_800_000).toISOString(), round: 1, results: [{ id: "pulls", ok: true, output: { github: { items: Array.from({ length: 130 }, (_, i) => pull(i + 1)), page: { complete: true } } } }] }) as typeof many;
+      for (const n of r.reads.slice(1).flatMap((x) => x.input.numbers!)) seen.add(n);
+    }
+    expect(seen.size).toBe(130);
   });
 
   it("a head this graph has not reviewed keeps the subject it always had, a labelled pull request at the upgrade included", () => {

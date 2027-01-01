@@ -436,6 +436,8 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
   }
   const changedPaths = new Set(i.files.flatMap((f) => (f.previousPath !== null ? [f.path, f.previousPath] : [f.path])));
   const noted: Round1Noted[] = [];
+  /** The questions that would be an item but for the author's reply. */
+  const replied = new Set<string>();
   const outsideOf = new Map<string, string[]>();
   for (const q of qa.questions) {
     if (q.type === "necessity" || q.answer === undefined) continue;
@@ -472,7 +474,11 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
     }
     if (kinds.length === 0) continue;
     if (a.settled === true) {
-      if (!noted.some((n) => n.id === q.id)) noted.push({ id: q.id, key: q.stable, note: NOTED_REPLY });
+      replied.add(q.id);
+      // One note per question: one it already has (an equivalent the change reuses) says both.
+      const has = noted.find((n) => n.id === q.id);
+      if (has !== undefined) has.note = `${NOTED_REPLY}; ${has.note}`;
+      else noted.push({ id: q.id, key: q.stable, note: NOTED_REPLY });
       continue;
     }
     const evidence = evidenceAnchor(a.citations, i.files);
@@ -500,7 +506,7 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
     if (host !== undefined) return { id: p.id, key: p.key, status: "open", reason: `it is still an open item on this head, listed with ${host.id}` };
     if (p.id !== NECESSITY_ID && askedOnlyN1) return { id: p.id, key: p.key, status: "open", reason: "not re-checked: N1 was judged unnecessary, so the other questions were skipped" };
     const q = qa.questions.find((x) => x.stable === p.key);
-    if (q !== undefined && noted.some((n) => n.id === q.id && n.note === NOTED_REPLY)) return { id: p.id, key: p.key, status: "fixed", reason: NOTED_REPLY, settledBy: "reply" };
+    if (q !== undefined && replied.has(q.id)) return { id: p.id, key: p.key, status: "fixed", reason: NOTED_REPLY, settledBy: "reply" };
     return { id: p.id, key: p.key, status: "fixed", reason: p.id === NECESSITY_ID ? `N1 now concludes ${conclusion}` : q !== undefined ? `its question is now ${q.answer?.status ?? "answered"}, with no open kind` : "no question has its key on this head: its subject is no longer in the change" };
   });
   return { schema: ROUND1_SCHEMA, head: i.head, necessity: conclusion, issues, ...(open.length > 0 ? { prior } : {}), ...(noted.length > 0 ? { noted } : {}) };

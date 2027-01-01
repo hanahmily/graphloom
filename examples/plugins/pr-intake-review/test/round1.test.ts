@@ -55,6 +55,18 @@ describe("the gate (design-pr-review-split §3.6)", () => {
     expect(JSON.stringify(r)).not.toContain("missing-test\"]");
   });
 
+  it("a question the author's reply settled closes its item by the reply, also when it already has a note", () => {
+    const q = JSON.parse(qa({ id: "Q2", type: "existing-feature", status: "partially answered", reusable: false, citations: outside, stable: "existing-feature|item|pkg/b/b.go" })) as { questions: Array<{ id: string; answer: Record<string, unknown> }> };
+    const key = "existing-feature|item|pkg/b/b.go";
+    expect(record(JSON.stringify(q), [prior("Q2", key)]).issues.map((x) => x.id)).toEqual(["Q2"]);
+    const answer = q.questions.find((x) => x.id === "Q2")!.answer;
+    answer.check = { ...(answer.check as object | undefined), verdict: "supported", note: "", reply: "settles" };
+    const r = record(JSON.stringify(q), [prior("Q2", key)]);
+    expect(r.issues).toEqual([]);
+    expect(r.prior).toEqual([expect.objectContaining({ id: "Q2", status: "fixed", settledBy: "reply" })]);
+    expect(r.noted!.filter((n) => n.id === "Q2")).toEqual([expect.objectContaining({ note: expect.stringMatching(/^the author's reply .*; ./) })]);
+  });
+
   it("notes an existing-feature answer that found nothing reusable or names the changed code, and merges answers citing one outside equivalent", () => {
     const r = record(
       qa(

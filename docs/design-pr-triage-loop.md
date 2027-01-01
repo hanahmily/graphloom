@@ -136,7 +136,7 @@ head starts one new review, whoever set it.
 
 The subject then names the latest review **this graph** posted on that head: `<stage>:<owner>/<repo>#<N>@<head>-r<review id>`. The hook
 reads, for the labelled pull requests only, when the trigger label was last set and the reviews of the head
-(`list-pull-activity`, twenty pull requests a read), and decides:
+(`list-pull-activity`, twenty pull requests a read, five reads a tick; of more than a hundred, each tick reads others), and decides:
 
 | What GitHub shows | Subject |
 |---|---|
@@ -151,7 +151,8 @@ reads, for the labelled pull requests only, when the trigger label was last set 
 - **A run that goes on.** A review still running on this head holds its subject. Between its post and its label removal, and for a newer
   head, `maxLivePerGroup: 1` holds the second one ([§6.3](#63-several-loops-on-one-pull-request)).
 - **A run that stopped.** One blocked before it posted keeps its subject, and the operator resumes or releases it as before. One
-  blocked after it posted (it owes only the label's removal) has done its review: the label left behind starts nothing, and a newer one starts a review.
+  blocked after it posted (it owes only the label's removal) has done its review: the label left behind starts nothing. Only a person who removes that label and sets it again starts a review beside the blocked run,
+  which the hook cannot see (`pr-maintain` never does: to it the label left behind is a review still pending). Settle the blocked run first, since until its ledger is written the next review does not know its items.
 - **Which reviews count.** Those whose second line is this graph's head marker, posted by `loop.author` or by an owner, member or
   collaborator who is not the pull request's author. The marker is public text, so nobody else can hold back a review with one. A
   review account with none of these roles (an app) is not recognized, and its pull requests keep one review per head.

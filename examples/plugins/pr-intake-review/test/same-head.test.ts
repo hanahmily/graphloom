@@ -85,7 +85,7 @@ describe("a second review of the same head, after the author replied", () => {
     const upto = sim.evidence.findIndex((e) => (e.payload as { command?: { id?: string } }).command?.id === "ledger-write");
     expect(answersComplete.evaluate({ requirementId: "x", statement: "", evidence: candidateEvidence(sim.evidence.slice(0, upto + 1), "d1"), candidateDigest: "d1", config: BANYANDB }).status).toBe("passed");
 
-    // The ledger says what closed it, so a later review reads the reply again instead of asking what was answered.
+    // A later review reads the reply again instead of asking what was answered.
     const after = await state.repo!.advance(sim, REHEARSAL_HEAD);
     expect(after.design.items).toEqual([expect.objectContaining({ id: "Q2", state: "fixed", settledBy: "reply" })]);
     const third = end(again(after, "settles", { conversation: [comment(2, REPLY)] }));
@@ -128,6 +128,16 @@ describe("a second review of the same head, after the author replied", () => {
     const sim = end(again(state.first!, "none", { conversation: "fails" }));
     expect(assignments(sim, "Check the answers")).toContain("conversation could not be read");
     expect(round1Of(sim).issues.map((i) => i.id)).toEqual(["Q2"]);
+  });
+
+  it("a question the answerer could answer with the reply's help, with no word of a checker, still has the reply on the next review", async () => {
+    const repo = await new LedgerRepo().init(dirs);
+    const first = await repo.advance(end(incrementalRehearsal(BANYANDB, { answer: partial })), REHEARSAL_HEAD);
+    const sim = end(again(first, "none", { conversation: [comment(2, REPLY)], head: { answer: (_q, _s, _r, dflt) => dflt } }));
+    const after = await repo.advance(sim, REHEARSAL_HEAD);
+    expect(after.design.items[0]).toMatchObject({ id: "Q2", state: "fixed" });
+    expect(after.design.items[0]).not.toHaveProperty("settledBy");
+    expect(assignments(end(again(after, "none", { conversation: [comment(2, REPLY)] })), "Answer the questions")).toContain(REPLY);
   });
 
   it("says an item is no longer open, not fixed, when the same head is judged differently", () => {

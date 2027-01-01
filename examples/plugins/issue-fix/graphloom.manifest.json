@@ -24,7 +24,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "ebc1206f1ff2cb2b393773066cd8a0530cbc986f57b5a4d2c34980dfcbfba0d7",
+    "sourceTree": "ada4ec6458202af29c8f0f1170209a6f3517d9cab03a43e2f2c42f5e82d8c18a",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
       "package.json": "ef6d7b2433d9065b1b9b0c2392216c201efc764bf0c24bb3ef816ad0743d3001",
@@ -133,7 +133,7 @@
       "src/kit/reportpages.ts": "d4e50d3dca6f1948890b32cc18eeccaee8a0455c29e843d9d64e547c769dd567",
       "src/kit/reportview.ts": "d8410d94ff782da1c3358c6e8147f1ac84070f468ed69a5c989990912f1e6c88",
       "src/kit/request.ts": "fb1990c2fadf9e99ca225a0f8823c4635d6d2e7c359eacea58bac266065e373a",
-      "src/kit/reviewloop.ts": "d67c18ecaaf13604d823c0070a40f384265065f9376c07600a278b245014f78a",
+      "src/kit/reviewloop.ts": "8515633863427bcd981916e885f02ae629a16769c3384b09dbaa39f6aa4ee207",
       "src/kit/runners/go-test.ts": "5bfa8f9234f6c39633b97f0d091f20bde2ba36bcebdac6189ce385d8b2ccc1c1",
       "src/kit/runners/index.ts": "05ae47379203096abc6047481d67ab0d4a1ed9efcbadd7bfde7d82afd8c2cadb",
       "src/kit/runners/select.ts": "6fe7ac16f4ffa47bd65b322d782ddbe0297be5ed722aad6ee63021a9e55c4648",

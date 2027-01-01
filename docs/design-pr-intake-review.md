@@ -748,7 +748,8 @@ head, and the jobs now see what the author wrote (kit `replies.ts`).
 
 - **Where they are read.** In the thread of an item's inline comment, and, because an item in the review's body has no
   thread, in the pull request's conversation since the earliest review that posted a still-open item. Fetch reads the conversation
-  only when the ledger holds such an item. A read that fails does not stop the review: the jobs are told that it is missing.
+  only when the ledger holds an item of an earlier review, open or closed: the question of a closed one is asked again too, and the reply
+  may be why it was closed. A read that fails does not stop the review: the jobs are told that it is missing.
 - **Whose.** Only the pull request's author's, not empty and without a GraphLoom marker. Before 0.21.0 anyone's reply in the thread was given.
 - **How much.** The newest five of a thread and ten of the conversation, 2,000 characters each, 20,000 in all. Every cut is said.
 - **What they are.** Untrusted data and a lead: the answerer and the answer checker look at what a reply points to and let the code
@@ -756,8 +757,7 @@ head, and the jobs now see what the author wrote (kit `replies.ts`).
 - **When a reply closes an item.** The answer checker says for each question with a reply whether it `settles` it: the reply gives
   what the question asks for (the intent, the reason, the decision), it is specific, and the code agrees with everything in it that the
   code can show. "Done", a promise or a claim the code contradicts is `does-not-settle`. A settled question is recorded under
-  `noted`, its earlier item is closed with `settledBy: "reply"`, and the posted review says "settled by the author's reply". On a later round it is judged
-  again with the same reply, so it is not raised anew.
+  `noted`, its earlier item is closed with `settledBy: "reply"`, and the posted review says "settled by the author's reply".
 - **Without an answer checker** ([§10.1](#101-running-without-the-checkers)) a reply closes nothing by itself. The answerer still reads it, and the item closes when the new
   answer needs nothing from the author.
 - **N1** never closes by a reply. Its jobs read the replies, and its conclusion decides.
