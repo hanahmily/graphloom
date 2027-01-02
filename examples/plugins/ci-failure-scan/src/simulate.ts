@@ -49,6 +49,8 @@ export interface SimulateOptions {
   reproErrored?: number;
   verifyFailed?: number;
   located?: string;
+  /** What the first failing run of the reproduction printed (default: a Go test failure that is not the sample cluster's). */
+  reproTail?: string;
   jobs?: number;
   maxSteps?: number;
   capture?: RunView[];
@@ -126,7 +128,7 @@ export function simulate(options: SimulateOptions): Simulated {
       const failed = command.id.startsWith("repro-") ? (options.reproFailed ?? 6) : (options.verifyFailed ?? 0);
       const errored = command.id.startsWith("repro-") ? (options.reproErrored ?? 0) : 0;
       const head = `repro ${command.id} runs=${planned} planned=${planned} passed=${planned - failed - errored} failed=${failed} errored=${errored}`;
-      const text = `${head}\n${failed > 0 ? "--- first failure\n--- FAIL: TestMergeSeries\n    merge_test.go:12: expected 3 series, got 4\n" : errored > 0 ? "--- first error\n# series [build failed]\n" : ""}`;
+      const text = `${head}\n${failed > 0 ? `--- first failure\n${options.reproTail ?? "--- FAIL: TestMergeSeries\n    merge_test.go:12: expected 3 series, got 4"}\n` : errored > 0 ? "--- first error\n# series [build failed]\n" : ""}`;
       evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `${head}\n`, report: text, argv: command.argv }));
     }
     else if (command.id.startsWith("fixclaim-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `claimed ${"e".repeat(40)}\nhead ${"a".repeat(40)}\n`, argv: command.argv }));

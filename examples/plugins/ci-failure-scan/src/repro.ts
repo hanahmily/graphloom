@@ -14,12 +14,15 @@ import type { Analysis } from "./analyze.js";
 import type { Cluster } from "./cluster.js";
 import { fixCheckCommandId, locateCommandId, reproClaimCommandId, reproCommandId, verifyCommandId } from "./constants.js";
 import { isProblem, ran, type CommandRun } from "./evidence.js";
+import { normalizeSignature } from "./fingerprint.js";
 import type { Profile, ReproKind } from "./profile.js";
 
 export type FixMode = "established" | "reproduced" | "likely";
 
 /** What the graph measured by repeating a command: the runs it did of the runs it planned, and how each ended. */
 export interface Measurement {
+  /** Whether the first failing run's output holds the CI failure's signature (lines normalised alike): the local failure is then the same one. */
+  sameFailure?: boolean;
   planned: number;
   runs: number;
   passed: number;
@@ -28,6 +31,16 @@ export interface Measurement {
   errored: number;
   /** The tail of the first failing run, or of the first errored one. */
   tail: string;
+}
+
+/** Whether a line of the local failure's output says what the CI failure's signature says (lines normalised alike). */
+export function sameFailureAs(tail: string, signature: string): boolean {
+  const want = signature.toLowerCase();
+  if (want === "") return false;
+  return tail.split("\n").some((l) => {
+    const n = normalizeSignature(l).toLowerCase();
+    return n !== "" && (n.includes(want) || (n.length >= 12 && want.includes(n)));
+  });
 }
 
 export const rateOf = (m: Measurement): string => `${m.failed}/${m.runs}`;
@@ -44,6 +57,7 @@ export const REPRO_SCRIPT = String.raw`set -u
 id="$0"; runs="$1"; tmo="$2"; deadline="$3"; stop="$4"; shift 4
 out=$(mktemp); ftail=$(mktemp); etail=$(mktemp)
 start=$(date +%s); passed=0; failed=0; errored=0; i=0
+# GNU timeout runs the command in its own process group and signals all of it: a hung test binary does not outlive its run.
 t=""; if command -v timeout >/dev/null 2>&1; then t="timeout -k 10 $tmo"; fi
 while [ "$i" -lt "$runs" ]; do
 if [ $(( $(date +%s) - start )) -ge "$deadline" ]; then break; fi
@@ -212,9 +226,10 @@ export function reproState(profile: Profile, cluster: Cluster, analysis: Analysi
   if ("problem" in measurement) return { kind: "problem", problem: measurement.problem };
   if (measurement.planned !== profile.fix.flakyReproRuns) return { kind: "problem", problem: `the reproduction planned ${measurement.planned} runs, not fix.flakyReproRuns ${profile.fix.flakyReproRuns}` };
   const at = evidence.indexOf(run.record);
+  if (measurement.failed >= 1) measurement.sameFailure = sameFailureAs(measurement.tail, cluster.signature);
   // A few errored runs do not undo a failure the test showed; a quarter of them do (the command is then not measuring the test).
   if (measurement.failed >= 1 && measurement.errored * 4 <= measurement.runs) return { kind: "done", mode: "reproduced", measurement, argv, test, package: pkg, at };
-  if (measurement.failed === 0 && measurement.errored === 0 && measurement.runs > 0) {
+  if (measurement.failed === 0 && measurement.errored * 4 <= measurement.runs && measurement.runs > 0) {
     if (mayFixUnreproduced(profile, analysis)) return { kind: "done", mode: "likely", measurement, argv, test, package: pkg, at };
     return { kind: "skip", reason: `did not reproduce in ${measurement.runs} run${measurement.runs === 1 ? "" : "s"}${measurement.runs < measurement.planned ? ` (the time allowed ended it at ${measurement.runs} of ${measurement.planned})` : ""}` };
   }

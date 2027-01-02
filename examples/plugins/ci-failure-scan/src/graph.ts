@@ -462,7 +462,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
     if ("decision" in published) return published.decision;
     where = published.text;
   }
-  const text = compose(base, [clip(`${fp}: ${attemptLine(target, p)}; proposed on the local branch ${p.branch!.name} at ${p.branch!.sha.slice(0, 12)} ${where}: ${proposal.title}. Changed: ${p.changed.join(", ")}. Pull request text with its marker is in the delivery evidence.`, 500), noteText(fx.notes)].filter((x) => x !== "").join(" | "));
+  const text = compose(base, [clip(`${fp}: ${attemptLine(target, p)}; proposed on the local branch ${p.branch!.name} at ${p.branch!.sha.slice(0, 12)} ${where}: ${proposal.title}. Changed: ${p.changed.join(", ")}. Pull request text with its marker is in the delivery evidence.`, 450), noteText(fx.notes)].filter((x) => x !== "").join(" | "));
   return stop({ reason: "complete", blocker: text, outcome: PROPOSED_OUTCOME, delivery: { branch: p.branch!.name, commit: p.branch!.sha } }, text);
 }
 

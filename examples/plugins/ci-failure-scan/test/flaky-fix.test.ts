@@ -61,6 +61,9 @@ describe("the fix.scope profile", () => {
     expect(() => parseProfile(cfg({ repro: { commands: { test: ["go", "test", "-count", "20", "{package}"] } } }))).toThrow(/-count=1/);
     expect(() => parseProfile(cfg({ repro: { commands: { test: ["go", "test", "-test.count=5", "{package}"] } } }))).toThrow(/-count=1/);
     expect(parseProfile(cfg({ repro: { commands: { test: ["go", "test", "-count", "1", "{package}"] } } })).fix.scope).toBe("reproduced");
+    // Without -count=1 Go serves the repeats from its test cache: the measurement would be one run.
+    expect(() => parseProfile(cfg({ repro: { commands: { test: ["go", "test", "-race", "-run", "^{test}$", "{package}"] } } }))).toThrow(/must hold -count=1/);
+    expect(parseProfile(cfg({ repro: { commands: { test: ["sh", "scripts/t.sh", "{package}"] } } })).fix.scope).toBe("reproduced");
     expect(() => parseProfile(cfg({ flakyReproRuns: 200, repro: { commands: { test: TEMPLATE }, verifyFactor: 10 } }))).toThrow(/more than 1000 runs/);
     expect(() => parseProfile(sampleConfig({ analyze: { enabled: true }, fix: { scope: "reproduced", repro: { commands: { test: TEMPLATE } } } }))).toThrow(/fix\.scope reproduced needs fix\.enabled/);
     expect(() => parseProfile(cfg({ repro: { commands: { test: TEMPLATE }, colour: 1 } }))).toThrow(/colour/);
@@ -291,6 +294,28 @@ describe("Fix of a flaky failure the graph reproduced", () => {
     expect(stopOf(deleted).blocker).toContain("deletes a test");
   });
 
+  it("settles the review stage for an attempt the guards ended, with no reviewer's answer in the evidence", () => {
+    const skip = run({ override: (job: Over["job"]) => (idOf(job) === "fix-diff" ? { stdout: 'diff whole 90 t0\ndiff --git a/series/merge_test.go b/series/merge_test.go\n+\tt.Skip("flaky")\n' } : undefined) });
+    const input = (id: string) => ({ requirementId: id, statement: "", evidence: skip.evidence, config: cfg(), request: `Scan CI failures for ${WINDOW.key}.` }) as never;
+    expect(validatorById("fix-settled")!.evaluate(input("fix-verified"))).toMatchObject({ status: "passed" });
+    expect(validatorById("review-converged")!.evaluate(input("review-converged"))).toMatchObject({ status: "passed", reason: expect.stringContaining("weakens the tests") });
+    expect(validatorById("delivery-whole")!.evaluate(input("delivery-whole"))).toMatchObject({ status: "failed" });
+  });
+
+  it("tells the implementer and the reviewer whether the local failure is the one CI reported", () => {
+    const said = (r: ReturnType<typeof simulate>, at: number) => (r.jobs.filter((j) => j.kind === "agent" && j.resultSchema !== ROOT_CAUSE_CONTRACT)[at]!.input as { assignment: string }).assignment;
+    const other = run();
+    expect(said(other, 0)).toContain("does NOT contain the CI failure's signature");
+    expect(said(other, 1)).toContain("does NOT contain the CI failure's signature: unless the diff and the account show");
+    const signature = /Signature: (.+)\n/.exec(said(other, 0))![1]!;
+    const same = run({ reproTail: `--- FAIL: TestMergeSeries\n    ${signature}\n` });
+    expect(said(same, 0)).toContain("prints the failure CI reported");
+    expect(said(same, 1)).not.toContain("does NOT contain");
+    const deliver = (r: ReturnType<typeof simulate>) => (r.jobs.find((j) => idOf(j as never) === "deliver-branch")!.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv[6]!;
+    expect(deliver(same)).toContain("The failing local run prints the CI failure's signature");
+    expect(deliver(other)).toContain("does not print the CI failure's signature");
+  });
+
   it("needs the reviewer to say the change does not hide the failure", () => {
     expect(stopOf(run({}, { review: { verdict: "approve", addressesCause: true, findings: [] } })).blocker).toContain("did not say whether the change hides the failure");
     expect(stopOf(run({}, { review: { verdict: "approve", addressesCause: true, masksSymptom: true, findings: [] } })).blocker).toContain("hides the failure instead of fixing its cause");
@@ -335,6 +360,11 @@ describe("scope likely", () => {
     const r = run({ config: cfg({ scope: "likely" }), reproFailed: 0, verifyFailed: 2, fixStatus: "A\tseries/merge_test.go\nM\tseries/merge.go\n" }, { fix: { ...fixed, reproduced: true, regressionTests: ["series/merge_test.go"] } });
     expect(stopOf(r).blocker).toContain("(not reproduced in 20 runs at the base)");
     expect(stopOf(r).blocker).not.toContain("reproduced 0/20");
+  });
+  it("treats a run or two that errored, with no failure, as not reproduced and goes on in scope likely", () => {
+    const r = run({ config: cfg({ scope: "likely" }), reproFailed: 0, reproErrored: 2, fixStatus: "A\tseries/merge_test.go\nM\tseries/merge.go\n" }, { fix: { ...fixed, reproduced: true, regressionTests: ["series/merge_test.go"] } });
+    expect(r.calls).toContain(`fixclaim-${FP}`);
+    expect(stopOf(run({ reproFailed: 0, reproErrored: 2 })).blocker).toContain("did not reproduce in 20 runs");
   });
   it("reproduced scope does not fix what did not reproduce", () => {
     expect(stopOf(run({ reproFailed: 0 }, { cause: "established" })).blocker).toContain("did not reproduce");
@@ -402,6 +432,13 @@ describe("several candidates", () => {
     expect(stopOf(r).outcome).toBe("proposed");
     expect(stopOf(r).blocker).toContain("not fixed: did not reproduce in 20 runs");
     expect(stopOf(r).blocker).toContain("fixed: reproduced at the base");
+  });
+
+  it("names the cluster it did not attempt once one is fixed: one attempt a run", () => {
+    const r = go();
+    expect(stopOf(r).outcome).toBe("proposed");
+    expect(stopOf(r).blocker).toMatch(/not fixed: not attempted, one fix attempt a run \([0-9a-f]{12} was tried\)/);
+    expect(stopOf(r).blocker.length).toBeLessThanOrEqual(1900);
   });
 
   it("starts no reproduction once the day's are used", () => {

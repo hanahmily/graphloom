@@ -248,6 +248,7 @@ export function parseProfile(config: unknown): Profile {
       need(holes.every((h) => h === "test" || h === "package"), `${at} may hold only the placeholders {test} and {package}`);
       need(holes.length === 0 || kind === "test" || kind === "timeout", `${at}: {test} and {package} belong to a test or timeout failure`);
       const args = raw as string[];
+      need(!(args[0] === "go" && args[1] === "test") || args.some((a, i) => /^-{1,2}(?:test\.)?count=1$/.test(a) || (/^-{1,2}(?:test\.)?count$/.test(a) && args[i + 1] === "1")), `${at}: a go test template must hold -count=1: the graph repeats the command itself, and Go would serve the repeats from its test cache`);
       need(!args.some((a, i) => (/^-{1,2}(?:test\.)?count$/.test(a) && args[i + 1] !== "1") || /^-{1,2}(?:test\.)?count=(?!1$)/.test(a)), `${at}: the graph repeats the command itself; use -count=1 (no cache), not another -count`);
       reproCommands[kind as ReproKind] = raw as string[];
     }

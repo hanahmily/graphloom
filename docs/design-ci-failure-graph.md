@@ -331,10 +331,10 @@ edited; a draft pull request at most; an author's cause never fixed; `fix.maxPer
 | `reproduced` | also a repository failure of a test whose failure **the graph reproduced**, whatever the analysis said (`established`, `likely`, `unverified` or `unknown`) and whatever the class (`flaky`, `consistent` or a single `unknown`) |
 | `likely` | also a cause the analysis called `likely` (or `established`) that did **not** reproduce by repetition, when the implementer's regression test fails deterministically at the base |
 
-Never in any scope: a pull request author's cluster; an **infrastructure** failure (for the routes that reproduce: an established, consistent cause is fixed as before, whatever words its log holds) (class or kind
-`infra`, or a signature, excerpt or analysed cause that names a cluster, registry, runner,
+Never in any scope: a pull request author's cluster; an **infrastructure** failure (class or kind
+`infra`; on the routes that reproduce also a signature, excerpt or analysed cause that names a cluster, registry, runner,
 download or rate limit: kubeadm, `kind create cluster`, image pulls, name resolution and the
-like: "not the repository's code"); a cluster of a kind with no declared reproduction command;
+like, "not the repository's code"; an established, consistent cause is exempt from these words and fixed as before); a cluster of a kind with no declared reproduction command;
 a unit that is not a test name (a step such as `Run e2e tests`). Only deterministic test and
 build flakiness in the repository's own code or tests is in scope, and the result says why
 each cluster was left.
@@ -359,8 +359,10 @@ in the run's worktree at the base head, per candidate, recorded as evidence (the
    No failure in the runs is "not fixed: did not reproduce in N runs", except in scope `likely` for a `likely` or
    `established` cause, which goes on with a regression test (below).
 
+The graph also compares the first failing run's output with the cluster's signature (lines normalised alike) and tells the implementer and the reviewer whether it holds: a local failure that is another one (a port in use, a leftover file, a missing dependency) is not the CI failure, and a reviewer must then find that the change does not address the cause unless shown otherwise. A mismatch does not end the attempt by itself, since a local log may word the same failure differently.
+
 The command is one run, not `-count=N`: the graph repeats it, so one hung or crashed run cannot
-hide the others, and `-count=1` (required by the profile parser) keeps Go's test cache out of the
+hide the others, and `-count=1` (the profile parser requires it of a `go test` template) keeps Go's test cache out of the
 measurement. The job runs in the worktree as `fix.checks` do (read-only: a test that writes into the
 worktree fails the job, which is a defect of the test), under the run's own sandbox; the graph adds no
 confinement of its own.
