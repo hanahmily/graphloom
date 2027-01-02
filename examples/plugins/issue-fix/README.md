@@ -566,7 +566,7 @@ instead ([release design §4.4](../../../docs/design-release.md#44-graphloom-doc
 ## Bundled open-code-review (0.14.0)
 
 You don't need to install open-code-review. The plugin depends on
-`@alibaba-group/open-code-review` at exactly 1.13.3. `npm ci` at the
+`@alibaba-group/open-code-review` at exactly 1.15.7. `npm ci` at the
 repository root installs it, and the release tree ships it. npm installs the
 native binary from the platform package, `@alibaba-group/ocr-linux-x64` and
 so on, so no install step needs the network. `npm ci --ignore-scripts` gives

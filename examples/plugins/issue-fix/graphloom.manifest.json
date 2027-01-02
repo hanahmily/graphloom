@@ -24,11 +24,11 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "a65e37d82b5670c0ca4e6a43caa2d35ac27b254adfc7986c2b51de6dcbe56b05",
-    "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
+    "sourceTree": "59470f91c67f6e1fea0ca9635e7b7f49ce9eaae4ae682caccdfb98f528b27018",
+    "packageLock": "ab4ca6c6676084f573f24b1b58e71d384dbd95fad3de0c3c56d6658cfbc30aa8",
     "files": {
-      "package.json": "3a4efb6b9c9ac3b518c678e068cff1a7d1e35db25710a7441c16a6f7bd461f7f",
-      "package-lock.json": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
+      "package.json": "a46aee4dcc94545c0f0f9f005b120658c2a7102ac473d7bf4b5a9774fc40c494",
+      "package-lock.json": "ab4ca6c6676084f573f24b1b58e71d384dbd95fad3de0c3c56d6658cfbc30aa8",
       "tsconfig.json": "3bafb75902b6084b621c996ae838dbfb87088cf095ce411be9809ce79bf3916b",
       "profiles/banyandb-ql.json": "04adc2de673a92724269946a40c78c4c4f3df068ef47a8e939ae88ed8e49bdde",
       "profiles/banyandb.json": "e866b73302cdaad505534f57447d35bdefe568d675acdc7a329cade820af3a2d",

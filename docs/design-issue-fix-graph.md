@@ -1802,7 +1802,7 @@ repository root, which Git ignores.
 ## Bundled open-code-review
 
 Since 0.14.0 the plugin depends on `@alibaba-group/open-code-review` at an
-exact version (1.13.3), so operators never install `ocr` themselves. npm
+exact version (1.15.7), so operators never install `ocr` themselves. npm
 installs the package's native binary from its platform package
 (`@alibaba-group/ocr-linux-x64` and so on, optional dependencies with `os` and
 `cpu`), so no install step downloads anything. The package's postinstall only
