@@ -150,7 +150,7 @@ export const coverageRecordedValidator: Validator = {
     const done = finishedAnalyses(view);
     if (done === undefined) return { status: "inconclusive", reason: "the analysis is not finished" };
     const est = coverageCandidates(loaded.value.profile, loaded.value.clusters, done);
-    if (est.length === 0) return { status: "failed", reason: "no cause was established, yet Already covered? ran", evidenceRefs: refer(input) };
+    if (est.length === 0) return { status: "failed", reason: "no cluster Fix may act on, yet Already covered? ran", evidenceRefs: refer(input) };
     const state = coverageState(loaded.value.profile, loaded.value.window, est, input.evidence, () => false);
     if (state.kind === "reads") return { status: "inconclusive", reason: `the coverage check still needs ${state.reads.length} read(s): ${state.reads[0]!.label}` };
     const seen = new Set(state.verdicts.map((v) => v.fingerprint));
@@ -159,7 +159,7 @@ export const coverageRecordedValidator: Validator = {
   },
 };
 
-const FIX_STEPS = new Set(["claim", "fix-agent", "status", "base", "check", "repro-claim", "locate", "repro", "verify"]);
+const FIX_STEPS = new Set(["fix-check", "claim", "fix-agent", "status", "base", "check", "repro-claim", "locate", "repro", "verify"]);
 
 /**
  * The implementer's edits change the candidate, so the controller hands the observations of the earlier generations (the ledger

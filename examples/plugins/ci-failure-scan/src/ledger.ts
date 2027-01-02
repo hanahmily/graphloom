@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
-import { COMMAND, DAY_MS, HOUR_MS, LEDGER_MOVED, LEDGER_REF, claimCommandId, fixClaimCommandId, reproClaimCommandId } from "./constants.js";
+import { COMMAND, DAY_MS, HOUR_MS, LEDGER_MOVED, LEDGER_REF, claimCommandId, fixCheckCommandId, fixClaimCommandId, reproClaimCommandId } from "./constants.js";
 import { commandRuns } from "./evidence.js";
 import { nameOf, type Window } from "./window.js";
 
@@ -85,10 +85,10 @@ done`;
 
 /**
  * Claims the cluster `fp` for an analysis, atomically with the day's cap: refused when the cluster was claimed on a day since
- * `since` or the day already holds `max` claims. A claim is the tree entry `claims/<day>/<fp>`; days before `cutoff` are dropped.
+ * `since` or the day already holds `max` claims (with `dry` it only looks: `free` in place of `claimed`, nothing is written). A claim is the tree entry `claims/<day>/<fp>`; days before `cutoff` are dropped.
  * Prints `claimed <commit>` or `refused claimed <day>` / `refused day-cap <n>` / `refused no-ledger`.
  */
-const CLAIM = String.raw`set -eu; ref="$1"; day="$2"; fp="$3"; max="$4"; since="$5"; cutoff="$6"; tree="${"$"}{7:-claims}"
+const CLAIM = String.raw`set -eu; ref="$1"; day="$2"; fp="$3"; max="$4"; since="$5"; cutoff="$6"; tree="${"$"}{7:-claims}"; dry="${"$"}{8:-}"
 ${IDENTITY}
 ${GIT}
 tab=$(printf '\t'); try=0
@@ -103,6 +103,7 @@ today=$(g rev-parse --verify --quiet "$cl:$day" || true)
 n=0; if [ -n "$today" ]; then n=$(g ls-tree --name-only "$today" | grep -c . || true); fi
 if [ "$n" -ge "$max" ]; then echo "refused day-cap $n"; exit 0; fi
 fi
+if [ "$dry" = dry ]; then echo "free"; echo "head $(g rev-parse --verify -q HEAD || echo none)"; exit 0; fi
 mine=$({ if [ -n "$today" ]; then g ls-tree "$today"; fi; printf '100644 blob %s\t%s\n' "$empty" "$fp"; } | sort -u | g mktree)
 ck=$({ if [ -n "$cl" ]; then g ls-tree "$cl" | awk -F"$tab" -v c="$cutoff" -v d="$day" '$2 >= c && $2 != d'; fi; printf '040000 tree %s\t%s\n' "$mine" "$day"; } | g mktree)
 root=$({ g ls-tree "$cur" | awk -F"$tab" -v t="$tree" '$2 != t'; printf '040000 tree %s\t%s\n' "$ck" "$tree"; } | g mktree)
@@ -131,10 +132,10 @@ export function ledgerReadCommand(w: Window, marginHours = GAP_HOURS, retainDays
 const dayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 /** The claim of the cluster `fp` by a scan of window `w` (see `CLAIM`): the cap is `maxPerDay` claims of the window's UTC day. `key` is the ledger entry when it is not the fingerprint (a pull request's cluster is claimed per pull request). */
-export function claimCommand(w: Window, fp: string, maxPerDay: number, cooldownDays: number, retainDays: number, tree: "claims" | "fixes" | "repros" = "claims", key: string = fp): EnvironmentCommand {
+export function claimCommand(w: Window, fp: string, maxPerDay: number, cooldownDays: number, retainDays: number, tree: "claims" | "fixes" | "repros" = "claims", key: string = fp, dry = false): EnvironmentCommand {
   const day = w.name.slice(0, 10);
-  const id = tree === "claims" ? claimCommandId(fp) : tree === "fixes" ? fixClaimCommandId(fp) : reproClaimCommandId(fp);
-  return { id, argv: ["sh", "-c", CLAIM, id, LEDGER_REF, day, key, String(maxPerDay), dayOf(w.startMs - cooldownDays * DAY_MS), dayOf(w.startMs - Math.max(retainDays, cooldownDays) * DAY_MS), tree], timeoutMs: 60_000 };
+  const id = dry ? fixCheckCommandId(fp) : tree === "claims" ? claimCommandId(fp) : tree === "fixes" ? fixClaimCommandId(fp) : reproClaimCommandId(fp);
+  return { id, argv: ["sh", "-c", CLAIM, id, LEDGER_REF, day, key, String(maxPerDay), dayOf(w.startMs - cooldownDays * DAY_MS), dayOf(w.startMs - Math.max(retainDays, cooldownDays) * DAY_MS), tree, ...(dry ? ["dry"] : [])], timeoutMs: 60_000 };
 }
 
 export function ledgerWriteCommand(w: Window, entries: readonly string[], hist: readonly string[], headline: string, retainDays: number): EnvironmentCommand {

@@ -21,14 +21,22 @@ interface FileDiff {
 export function filesOfDiff(diff: string): FileDiff[] {
   const out: FileDiff[] = [];
   let cur: FileDiff | undefined;
+  let hunk = false;
   for (const line of diff.split("\n")) {
     const head = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
     if (head !== null) {
       cur = { path: head[2]!, added: [], removed: [] };
       out.push(cur);
+      hunk = false;
       continue;
     }
-    if (cur === undefined || /^(\+\+\+|---) /.test(line)) continue;
+    if (cur === undefined) continue;
+    if (line.startsWith("@@")) {
+      hunk = true;
+      continue;
+    }
+    // `--- a/x` and `+++ b/x` are headers only before the first hunk; inside one, `-- x` is a removed line.
+    if (!hunk && /^(\+\+\+|---)( |$)/.test(line)) continue;
     if (line.startsWith("+")) cur.added.push(line.slice(1));
     else if (line.startsWith("-")) cur.removed.push(line.slice(1));
   }
@@ -36,7 +44,7 @@ export function filesOfDiff(diff: string): FileDiff[] {
 }
 
 /** A skip called on the test's own handle or by Ginkgo: a skip wherever it is added, since a helper can skip the test that called it. */
-const HARD_SKIP = /\b(?:t|b|s|tb)\.Skip(?:f|Now)?\(|\bginkgo\.Skip\(/;
+const HARD_SKIP = /\b(?:t|tb)\.Skip(?:f\(|Now\(\)|\(\s*["`])|\bginkgo\.Skip\(/;
 const SKIP = /\b(?:t|b|s|tb)\.Skip(?:f|Now)?\(|\bginkgo\.Skip\(|(?:^|[^.\w])Skip\(|\b(?:XIt|PIt|XDescribe|PDescribe|XContext|PContext|XEntry|PEntry|XSpecify|PSpecify)\(|\b(?:it|test|describe)\.skip\(|@pytest\.mark\.skip|@Disabled\b|@Ignore\b|\bt\.skip\(/;
 const ASSERTION = /\b(?:assert|require)\.\w+\(|\bExpect\(|\bEventually\(|\bConsistently\(|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\(|\bexpect\(|\bassert\(|\bassert[A-Z]\w*\(|\bself\.assert\w+\(|\bgomega\.\w+/;
 const TEST_FUNC = /^func\s+((?:Test|Benchmark|Fuzz)\w*)\s*\(/;

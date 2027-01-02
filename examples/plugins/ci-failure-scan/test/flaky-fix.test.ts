@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CODING_AGENT, COVERED_READS, FIX_CONTRACT, GET_JOB_LOG, LIST_JOBS, LIST_WORKFLOW_RUNS, REVIEW_CONTRACT, ROOT_CAUSE_CONTRACT } from "../src/constants.js";
+import { claimCommand, ledgerWriteCommand } from "../src/ledger.js";
+import { windowAt } from "../src/window.js";
 import { guardProblems, guardSignals } from "../src/guards.js";
 import { parseProfile, simulate, validatorById } from "../src/index.js";
 import { LOCATE_SCRIPT, REPRO_SCRIPT, eligibility, expand, infraReason, parseMeasurement, testNameOf } from "../src/repro.js";
@@ -121,7 +123,9 @@ describe("the diff guards", () => {
     // A line moved or re-indented is not a skip added; a helper that skips its caller's test is; a method called Skip is not.
     expect(guardProblems(diff("pub_test.go", ['-\tt.Skip("needs docker")', '+\t\tt.Skip("needs docker")']))).toEqual([]);
     expect(guardProblems(diff("internal/testutil/cluster.go", ['+\tt.Skip("no cluster")']))).toEqual([expect.stringContaining("adds a skip of the test that calls it")]);
-    expect(guardProblems(diff("internal/testutil/reader.go", ["+\treader.Skip(4)"]))).toEqual([]);
+    expect(guardProblems(diff("internal/testutil/reader.go", ["+\treader.Skip(4)", "+\tb.Skip(n)", "+\tt.Skip(n)"]))).toEqual([]);
+    // Inside a hunk a removed line that starts with `-- ` is a line, not a header.
+    expect(guardProblems(`diff --git a/x_test.go b/x_test.go\n--- a/x_test.go\n+++ b/x_test.go\n@@ -1 +1 @@\n--- FAIL: assert.Equal(t, 1, n)\n`)).toEqual([expect.stringContaining("removes 1 assertion")]);
     expect(guardProblems(diff("pub_test.go", ["+\t// t.Skip(...) was here"]))).toEqual([]);
     // Production files are not judged by these.
     expect(guardProblems(diff("pub.go", ["-\tExpect(x)", '+\tSkip("x")']))).toEqual([]);
@@ -159,6 +163,11 @@ describe("the scripts, in a real shell", () => {
   it("stops at the first failure when asked, since a proof needs no more", () => {
     expect(sh(REPRO_SCRIPT, ["r", "10", "30", "600", "1", ...every3]).stdout.trim()).toBe("repro r runs=3 planned=10 passed=2 failed=1 errored=0");
   });
+  it("does not count a missing toolchain or a module download failure as a failing test", () => {
+    expect(sh(REPRO_SCRIPT, ["r", "2", "30", "600", "0", "sh", "-c", "exit 127"]).stdout.trim()).toBe("repro r runs=2 planned=2 passed=0 failed=0 errored=2");
+    expect(sh(REPRO_SCRIPT, ["r", "2", "30", "600", "0", "sh", "-c", 'echo "go: downloading x: dial tcp: i/o timeout"; exit 1']).stdout.trim()).toBe("repro r runs=2 planned=2 passed=0 failed=0 errored=2");
+    expect(sh(REPRO_SCRIPT, ["r", "1", "30", "600", "0", "sh", "-c", 'echo "rpc error: dial tcp 127.0.0.1:1: connection refused"; exit 1']).stdout.trim()).toBe("repro r runs=1 planned=1 passed=0 failed=1 errored=0");
+  });
   it("counts a run the timeout killed as a failure, and starts no run after the deadline", () => {
     const hang = sh(REPRO_SCRIPT, ["r", "1", "1", "600", "0", "sleep", "20"]);
     if (spawnSync("sh", ["-c", "command -v timeout"]).status === 0) expect(hang.stdout.trim()).toBe("repro r runs=1 planned=1 passed=0 failed=1 errored=0");
@@ -191,8 +200,8 @@ describe("the scripts, in a real shell", () => {
 describe("Fix of a flaky failure the graph reproduced", () => {
   it("claims and runs the reproduction first, then fixes, proves with the change and delivers: no base check, no test required", () => {
     const r = run();
-    const tail = r.calls.slice(r.calls.indexOf(`reproclaim-${FP}`));
-    expect(tail).toEqual([`reproclaim-${FP}`, `locate-${FP}`, `repro-${FP}`, `fixclaim-${FP}`, CODING_AGENT.id, "fix-status", "check-unit", `verify-${FP}`, "fix-diff", CODING_AGENT.id, "deliver-branch"]);
+    const tail = r.calls.slice(r.calls.indexOf(`fixcheck-${FP}`));
+    expect(tail).toEqual([`fixcheck-${FP}`, `reproclaim-${FP}`, `locate-${FP}`, `repro-${FP}`, `fixclaim-${FP}`, CODING_AGENT.id, "fix-status", "check-unit", `verify-${FP}`, "fix-diff", CODING_AGENT.id, "deliver-branch"]);
     expect(stopOf(r).outcome).toBe("proposed");
     expect(stopOf(r).blocker).toContain("fixed: reproduced at the base: 6/20 runs failed; with the change 60/60 runs pass");
     const repro = r.jobs.find((j) => idOf(j as never) === `repro-${FP}`)!;
@@ -221,6 +230,15 @@ describe("Fix of a flaky failure the graph reproduced", () => {
   it("counts a reproduction whose runs mostly failed and a few errored, and refuses one where a quarter errored", () => {
     expect(stopOf(run({ reproFailed: 6, reproErrored: 2 })).outcome).toBe("proposed");
     expect(stopOf(run({ reproFailed: 6, reproErrored: 6 })).blocker).toContain("could not run the test");
+  });
+
+  it("asks whether a fix could be claimed before it reproduces anything, so a reproduction is never spent on a fix that cannot follow", () => {
+    const full = run({ override: (job: Over["job"]) => (idOf(job).startsWith("fixcheck-") ? { stdout: "refused day-cap 1\n" } : undefined) });
+    expect(full.calls.some((c) => /^(reproclaim|locate|repro)-/.test(c))).toBe(false);
+    expect(stopOf(full).blocker).toContain("no fix could follow (day-cap 1; fix.maxPerDay 1");
+    const cooling = run({ override: (job: Over["job"]) => (idOf(job).startsWith("fixcheck-") ? { stdout: "refused claimed 2026-12-27\n" } : undefined) });
+    expect(cooling.calls).not.toContain(`reproclaim-${FP}`);
+    expect(stopOf(cooling).blocker).toContain("claimed 2026-12-27");
   });
 
   it("does not claim a fix, start the implementer or spend a day's slot when the failure does not reproduce", () => {
@@ -253,7 +271,7 @@ describe("Fix of a flaky failure the graph reproduced", () => {
 
   it("is not fixed when the change still fails a verification run, or the verification could not finish", () => {
     const still = run({ verifyFailed: 2 });
-    expect(stopOf(still).blocker).toContain("the change still fails 2/60 verification runs");
+    expect(stopOf(still).blocker).toContain("the change still fails 2 of 60 verification runs (60 planned");
     expect(still.calls.filter((c) => c === CODING_AGENT.id)).toHaveLength(2);
     expect(stopOf(still).outcome).toBe("unfixed");
     expect(stopOf(still).blocker).toContain("(reproduced 6/20 at the base)");
@@ -389,6 +407,39 @@ describe("several candidates", () => {
   it("starts no reproduction once the day's are used", () => {
     const r = go({ override: (job: Over["job"]) => (idOf(job).startsWith("reproclaim-") ? { stdout: "refused day-cap 3\n" } : undefined) });
     expect(r.calls.filter((c) => c.startsWith("reproclaim-"))).toHaveLength(1);
+    expect(r.calls.filter((c) => c.startsWith("fixcheck-"))).toHaveLength(1);
     expect(stopOf(r).blocker).toContain("the day's reproductions are used");
+    const fixes = go({ override: (job: Over["job"]) => (idOf(job).startsWith("fixcheck-") ? { stdout: "refused day-cap 1\n" } : undefined) });
+    expect(fixes.calls.filter((c) => c.startsWith("fixcheck-"))).toHaveLength(1);
+    expect(fixes.calls.some((c) => c.startsWith("reproclaim-"))).toBe(false);
+  });
+});
+
+describe("the claims of a reproduction", () => {
+  let repo = "";
+  beforeEach(() => {
+    repo = mkdtempSync(path.join(tmpdir(), "ci-repro-claim-"));
+    execFileSync("git", ["init", "-q", repo]);
+  });
+  afterEach(() => rmSync(repo, { recursive: true, force: true }));
+  const sh = (argv: string[]) => spawnSync(argv[0]!, argv.slice(1), { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
+  const w = windowAt(Date.parse("2026-12-28T14:00:00Z"));
+  const A = "aaaaaaaaaaaa";
+
+  it("keeps its own tree and cap, and a dry check of the fix's claim writes nothing", () => {
+    sh(ledgerWriteCommand(w, [], [], "h", 14).argv);
+    const ref = () => execFileSync("git", ["rev-parse", "refs/graphloom/ci-failures"], { cwd: repo, encoding: "utf8" }).trim();
+    const before = ref();
+    expect(sh(claimCommand(w, A, 1, 7, 14, "fixes", A, true).argv).stdout).toMatch(/^free\nhead \S+\n$/);
+    expect(ref()).toBe(before);
+    expect(sh(claimCommand(w, A, 1, 7, 14, "repros").argv).stdout).toMatch(/^claimed [0-9a-f]{40}\n/);
+    expect(sh(claimCommand(w, A, 1, 7, 14, "repros").argv).stdout).toBe("refused claimed 2026-12-28\n");
+    expect(sh(claimCommand(w, "bbbbbbbbbbbb", 1, 7, 14, "repros").argv).stdout).toBe("refused day-cap 1\n");
+    // A reproduction's claim is not a fix's, and a fix's claim then refuses the dry check.
+    expect(sh(claimCommand(w, A, 1, 7, 14, "fixes", A, true).argv).stdout).toMatch(/^free\n/);
+    expect(sh(claimCommand(w, A, 1, 7, 14, "fixes").argv).stdout).toMatch(/^claimed /);
+    expect(sh(claimCommand(w, A, 1, 7, 14, "fixes", A, true).argv).stdout).toBe("refused claimed 2026-12-28\n");
+    expect(sh(claimCommand(w, "cccccccccccc", 1, 7, 14, "fixes", "cccccccccccc", true).argv).stdout).toBe("refused day-cap 1\n");
+    expect(sh(claimCommand(w, A, 1, 7, 14, "repros").argv).stdout).toBe("refused claimed 2026-12-28\n");
   });
 });

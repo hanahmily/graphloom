@@ -118,6 +118,7 @@ export function simulate(options: SimulateOptions): Simulated {
       return;
     }
     if (command.id === COMMAND.ledgerRead) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: options.world.ledger ?? "ledger absent\nend\n", argv: command.argv }));
+    else if (command.id.startsWith("fixcheck-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `free\nhead ${"a".repeat(40)}\n`, argv: command.argv }));
     else if (command.id.startsWith("reproclaim-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `claimed ${"9".repeat(40)}\nhead ${"a".repeat(40)}\n`, argv: command.argv }));
     else if (command.id.startsWith("locate-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `located ${options.located ?? "./series"}\n`, argv: command.argv }));
     else if (command.id.startsWith("repro-") || command.id.startsWith("verify-")) {

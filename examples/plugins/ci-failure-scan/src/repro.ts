@@ -12,7 +12,7 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import type { Analysis } from "./analyze.js";
 import type { Cluster } from "./cluster.js";
-import { locateCommandId, reproClaimCommandId, reproCommandId, verifyCommandId } from "./constants.js";
+import { fixCheckCommandId, locateCommandId, reproClaimCommandId, reproCommandId, verifyCommandId } from "./constants.js";
 import { isProblem, ran, type CommandRun } from "./evidence.js";
 import type { Profile, ReproKind } from "./profile.js";
 
@@ -52,7 +52,7 @@ i=$((i + 1))
 $t "$@" >"$out" 2>&1; code=$?
 if [ "$code" -eq 0 ]; then
 if grep -qE 'no tests to run|no test files' "$out"; then errored=$((errored + 1)); if [ ! -s "$etail" ]; then tail -n 12 "$out" | cut -c1-300 > "$etail"; fi; else passed=$((passed + 1)); fi
-elif grep -qE '\[(build|setup) failed\]|cannot find package|no required module|build constraints exclude all Go files' "$out"; then errored=$((errored + 1)); if [ ! -s "$etail" ]; then tail -n 12 "$out" | cut -c1-300 > "$etail"; fi
+elif [ "$code" -eq 126 ] || [ "$code" -eq 127 ] || grep -qE '\[(build|setup) failed\]|cannot find package|no required module|build constraints exclude all Go files|^go: (command not found|.*(dial tcp|i/o timeout|TLS handshake|no such host|lookup .* on ))' "$out"; then errored=$((errored + 1)); if [ ! -s "$etail" ]; then tail -n 12 "$out" | cut -c1-300 > "$etail"; fi
 else failed=$((failed + 1)); if [ ! -s "$ftail" ]; then tail -n 25 "$out" | cut -c1-300 > "$ftail"; fi; fi
 done
 h=$(printf 'repro %s runs=%s planned=%s passed=%s failed=%s errored=%s' "$id" "$i" "$runs" "$passed" "$failed" "$errored")
@@ -154,6 +154,7 @@ export const mayFixUnreproduced = (profile: Profile, analysis: Analysis): boolea
 // Where a reproduction stands
 
 export type ReproStep =
+  | { kind: "fix-check" }
   | { kind: "repro-claim" }
   | { kind: "locate"; test: string }
   | { kind: "repro"; command: ReproCommand };
@@ -174,6 +175,14 @@ export function reproState(profile: Profile, cluster: Cluster, analysis: Analysi
   if (template === undefined) return { kind: "skip", reason: `no reproduction command for a ${cluster.kind} failure` };
   const test = usesTest(template) ? testNameOf(cluster.unit) : undefined;
   if (usesTest(template) && test === undefined) return { kind: "skip", reason: "the failing unit is not a test name" };
+
+  // Before any run: would the fix's own claim be granted? A reproduction that cannot be followed by a fix would spend the reproduction's slot and its cooldown for nothing.
+  const check = ran(evidence, fixCheckCommandId(fp), stale);
+  if (check === undefined) return { kind: "next", step: { kind: "fix-check" } };
+  if (isProblem(check)) return { kind: "problem", problem: check.problem };
+  const fixRefused = /^refused (.*)$/m.exec(check.text);
+  if (fixRefused !== null) return { kind: "skip", reason: `no fix could follow (${fixRefused[1]}; fix.maxPerDay ${profile.fix.maxPerDay}, fix.cooldownDays ${profile.fix.cooldownDays}): not reproduced`, ...(/^day-cap/.test(fixRefused[1]!) ? { capped: true as const } : {}) };
+  if (!/^free$/m.test(check.text)) return { kind: "problem", problem: `the fix claim check printed neither free nor refused: ${check.text.trim().slice(-200)}` };
 
   const claimRun = ran(evidence, reproClaimCommandId(fp), stale);
   if (claimRun === undefined) return { kind: "next", step: { kind: "repro-claim" } };

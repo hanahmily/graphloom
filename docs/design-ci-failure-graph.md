@@ -340,8 +340,9 @@ build flakiness in the repository's own code or tests is in scope, and the resul
 each cluster was left.
 
 **Reproduce (in the Fix node, before the implementer).** A deterministic sequence of commands
-in the run's worktree at the base head, per candidate, recorded as evidence:
+in the run's worktree at the base head, per candidate, recorded as evidence (the fixed-size jobs budget counts four for each of at most six candidates):
 
+0. `fixcheck-<fp>`: a dry run of the fix claim (`fix.maxPerDay`, the cooldown): when no fix could follow, nothing is reproduced and the reproduction's slot and cooldown are not spent; a refused day cap ends the candidates of the run.
 1. `reproclaim-<fp>`: the reproduction is claimed in the ledger (tree `repros/<day>/<fp>`,
    `fix.repro.maxPerDay` a day, once in `fix.cooldownDays`), so a failure that does not reproduce
    neither repeats its forty runs every scan nor takes a fix's slot (`fix.maxPerDay`).
@@ -351,7 +352,7 @@ in the run's worktree at the base head, per candidate, recorded as evidence:
    unit) and `{package}` filled in, run `fix.flakyReproRuns` times one after another (each with
    `fix.repro.runTimeoutMs`, a hung run counts as a failure, no run starts past the job's deadline). A run
    that exits 0 passed; one that cannot build or finds no test (`[build failed]`, `no tests to run`)
-   **errored** and is neither a pass nor a failure; any other failed. The result is `runs`, `passed`, `failed`,
+   **errored** (so does exit 126 or 127, a missing toolchain, and a Go module download failure) and is neither a pass nor a failure; any other failed. The result is `runs`, `passed`, `failed`,
    `errored` and the tail of the first failing run. The counts must add up and the measurement
    must come **before** the implementer's result in the evidence; both are checked by the validator.
    `failed >= 1` with at most a quarter of the runs errored is **reproduced**; the cluster then takes the fix claim of §3.6.
@@ -400,7 +401,7 @@ end the result text, which keeps its tail whole and cuts the front to fit. (The 
 before Fix and is not updated with them.)
 
 **Budgets.** At most `fix.repro.maxPerDay` reproductions a day (no other is started once the claim is refused for the day), at most six candidates tried a run (the rest are named "not attempted"), one
-fix attempt a run. The jobs budget gains three per candidate and two.
+fix attempt a run. The jobs budget gains four per candidate and two.
 
 ## 4. Where the summary goes
 

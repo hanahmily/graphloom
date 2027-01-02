@@ -168,7 +168,7 @@ export const historyDays = (profile: Profile): number => (profile.analyze.enable
 
 export function jobsBudget(profile: Profile, w = { startMs: 0, endMs: 0, key: "", name: "", start: "", end: "" }): number {
   const reads = listings(profile, w).length + profile.scan.maxRuns + profile.scan.maxJobs + 4;
-  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + (profile.analyze.scope === "any" ? 2 * profile.analyze.maxPerRun : 0) + (profile.report.publish && profile.analyze.scope === "any" ? 2 : 0) + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length + (profile.deliver.mode === "draft-pr" ? 8 : 0) + (profile.fix.scope !== "established" ? 3 * MAX_CANDIDATES_TRIED + 2 : 0) : 0) : 0);
+  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + (profile.analyze.scope === "any" ? 2 * profile.analyze.maxPerRun : 0) + (profile.report.publish && profile.analyze.scope === "any" ? 2 : 0) + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length + (profile.deliver.mode === "draft-pr" ? 8 : 0) + (profile.fix.scope !== "established" ? 4 * MAX_CANDIDATES_TRIED + 2 : 0) : 0) : 0);
 }
 
 function definitionFor(profile: Profile): GraphDefinition {
@@ -410,6 +410,8 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
         return command(FIX_STAGE, `Run the check ${s.check.id} at the base head with only the new test files applied: it must fail`, { id: baseCheckId(s.check.id), argv: ["sh", "-c", BASE_SCRIPT, baseCheckId(s.check.id), s.check.id, s.files.join("\n"), s.base, ...s.check.argv], timeoutMs: s.check.timeoutMs });
       case "check":
         return command(FIX_STAGE, `Run the check ${s.check.id} with the change: it must pass`, { id: checkId(s.check.id), argv: ["sh", "-c", CHECK_SCRIPT, checkId(s.check.id), s.check.id, ...s.check.argv], timeoutMs: s.check.timeoutMs });
+      case "fix-check":
+        return command(FIX_STAGE, `Check that a fix of cluster ${fp} could be claimed (at most ${profile.fix.maxPerDay} a day, once in ${profile.fix.cooldownDays} days) before reproducing it`, claimCommand(w, fp, profile.fix.maxPerDay, profile.fix.cooldownDays, profile.ledger.retainDays, "fixes", fp, true));
       case "repro-claim":
         return command(FIX_STAGE, `Claim the reproduction of cluster ${fp} (at most ${profile.fix.repro.maxPerDay} a day, once in ${profile.fix.cooldownDays} days)`, claimCommand(w, fp, profile.fix.repro.maxPerDay, profile.fix.cooldownDays, profile.ledger.retainDays, "repros"));
       case "locate":

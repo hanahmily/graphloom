@@ -432,7 +432,7 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
     const verify = parseMeasurement(v, id);
     if ("problem" in verify) return { kind: "problem", problem: verify.problem };
     if (verify.planned !== verifyRuns(profile)) return { kind: "problem", problem: `the verification planned ${verify.planned} runs, not ${verifyRuns(profile)}` };
-    if (verify.failed > 0) return { kind: "unfixed", at: "fix", reason: `the change still fails ${rateOf(verify)} verification runs of ${t.repro.argv.join(" ").slice(0, 120)}` };
+    if (verify.failed > 0) return { kind: "unfixed", at: "fix", reason: `the change still fails ${verify.failed} of ${verify.runs} verification runs (${verify.planned} planned; the runs stop at the first failure): ${t.repro.argv.join(" ").slice(0, 120)}` };
     if (verify.errored > 0) return { kind: "unfixed", at: "fix", reason: `the verification command could not run the test with the change (${verify.errored} of ${verify.runs} runs errored: ${oneLine(verify.tail).slice(0, 120)})` };
     if (verify.runs < verify.planned) return { kind: "unfixed", at: "fix", reason: `the verification finished ${verify.runs} of ${verify.planned} runs in the time allowed: the change is not proved` };
     proof.verify = verify;
@@ -446,7 +446,8 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   const diff = { text: rest.join("\n"), cut: /^diff cut /.test(head ?? "") };
   if ((head ?? "").split(" ").at(-1) !== total[2]) return { kind: "unfixed", at: "fix", reason: "the checks changed the staged tree (a check created or changed files): the paths verified are not the ones to deliver" };
   // A fix that passes by weakening the tests is no fix: read off the diff, before any model is asked.
-  const weakened = guardProblems(diff.text);
+  // (Only for a flaky fix: an established cause's fix is judged by the rules it always had.)
+  const weakened = t.mode === "established" ? [] : guardProblems(diff.text);
   if (weakened.length > 0) return { kind: "unfixed", at: "review", reason: `the change weakens the tests: ${weakened.slice(0, 3).join("; ")}` };
   const signals = t.mode === "established" ? [] : guardSignals(diff.text);
   const reviewAnswer = agentOutput(evidence, reviewJobId(fp), REVIEW_CONTRACT, stale);

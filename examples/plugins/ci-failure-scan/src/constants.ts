@@ -74,6 +74,7 @@ export const COMMAND = { ledgerRead: "ledger-read", ledgerWrite: "ledger-write",
 export const claimCommandId = (fp: string): string => `claim-${fp}`;
 export const fixClaimCommandId = (fp: string): string => `fixclaim-${fp}`;
 /** Fix's reproduction of a flaky failure (design §3.7): its claim, the search for the test's package, the repeated run at the base, and the proof runs with the change. */
+export const fixCheckCommandId = (fp: string): string => `fixcheck-${fp}`;
 export const reproClaimCommandId = (fp: string): string => `reproclaim-${fp}`;
 export const locateCommandId = (fp: string): string => `locate-${fp}`;
 export const reproCommandId = (fp: string): string => `repro-${fp}`;
