@@ -1996,14 +1996,14 @@ outside the aspect is left out. A profile's `review.aspects.<aspect>.rules`
 entries replace the shipped entry with the same `path` or add one. The
 effective file is written to `.graphloom/review/rules/<aspect>.json` by a
 `rules-write` command, so its bytes are evidence. The format is the one the
-bundled open-code-review 1.13.3 honors:
+bundled open-code-review 1.15.7 honors:
 
 ```json
 { "merge_system_rule": false,
   "rules": [{ "path": "**/*.go", "rule": "Aspect: correctness. Review only whether …. Out of scope: …" }] }
 ```
 
-**Verified ocr 1.13.3 behavior.** These facts were checked against the
+**Verified ocr 1.15.7 behavior.** These facts were checked against the
 bundled binary:
 
 - `ocr delegate rule --rule <file.json> --format json <paths>` replaces ocr's

@@ -32,7 +32,7 @@
     "vendor": "node ../review-kit/vendor.mjs"
   },
   "dependencies": {
-    "@alibaba-group/open-code-review": "1.13.3",
+    "@alibaba-group/open-code-review": "1.15.7",
     "@graphloom/sdk": "file:../../../packages/sdk",
     "typescript": "^5.8.2"
   },
