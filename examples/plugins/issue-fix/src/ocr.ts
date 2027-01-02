@@ -214,10 +214,10 @@ export function codeReviewInstruction(
     ...(last
       ? [
           "",
-          `This is review round ${args.round ?? MAX_DISCOVERY_ROUNDS}, the last discovery round: after it the review only verifies the findings already raised. In this round medium findings are tracked too: each medium comment is verified like a critical or high one, and a confirmed one must be fixed before the change is delivered. Report a medium issue only when it is a real defect you can show, with the same evidence.`,
+          `This is review round ${args.round ?? MAX_DISCOVERY_ROUNDS}, the last discovery round: after it the review only verifies the findings already raised. In this round medium findings are tracked too: each medium comment is verified like a critical or high one, and a confirmed one must be fixed before the change is delivered. Give a medium issue the same evidence; when you are not sure of it, report it and say in \`evidence\` what is uncertain.`,
         ]
       : !verifying
-        ? ["", "Medium comments are kept too: when this review round passes, it is the last discovery round, and its medium comments are verified and must be fixed before the change is delivered. Report a medium issue only when it is a real defect you can show."]
+        ? ["", "Medium comments are kept too: when this review round passes, it is the last discovery round, and its medium comments are verified and must be fixed before the change is delivered. When you are not sure of a medium issue, report it and say in `evidence` what is uncertain."]
         : []),
     ...(args.sweep === true && !verifying
       ? ["", `An earlier pass${scope} on this same change reported the findings above, and they are being handled. Review every file on your list again and look for ${last ? "critical, high or medium" : "critical or high"} issues${scope} that are not on the list.`]
@@ -269,7 +269,7 @@ export function codeReviewInstruction(
     ...(verifying ? [] : [WHOLE_CHANGE_CHECK, DEDUPE_RULE]),
     verifying
       ? "5. Give every open finding its status in `prior`; a fixed finding whose defect is back is a comment naming it in `finding`, with the path, the line range in the new file, a severity and in `evidence` the concrete failure, with file:line. Check that every file on your list is accounted for."
-      : `5. Report each finding once, with the path, the line range in the new file, a category, a severity, and in \`evidence\` the concrete failure: the input or sequence of calls and what goes wrong, with file:line. An independent verifier checks every ${tracked} finding against the code. Drop likely false positives. Check that every file on your list is accounted for.`,
+      : `5. Report each finding once, with the path, the line range in the new file, a category, a severity, and in \`evidence\` the concrete failure: the input or sequence of calls and what goes wrong, with file:line. An independent verifier checks every ${tracked} finding against the code. Report every issue you find, the uncertain and the low-severity ones too, and do not filter for importance or confidence: give each its honest severity, and say in \`evidence\` what you are unsure of. Check that every file on your list is accounted for.`,
     ...extra,
     ...leadLines,
     ...gaps,

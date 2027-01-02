@@ -1,6 +1,6 @@
 {
   "graphId": "pr-review",
-  "version": "1.11.1",
+  "version": "1.11.2",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -23,10 +23,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "797546444cf7ce56c87561285facf6e8030acfb7c80671771d5ef0eec304a20d",
+    "sourceTree": "a9d0a7e79130521b4327689fa44b139b5b8c366f09a014f2616985596727bccd",
     "packageLock": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
     "files": {
-      "package.json": "20467dc6a0bdff3f12dd4435efb61be015439c118da54dad5d8814a71bcf1d73",
+      "package.json": "97e7dbf65fc093d99fb757728bbc9e97c8206a609f094e5890dadfb08cd78e9f",
       "package-lock.json": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/banyandb.json": "b1b14aa1d8c15d484b78a05f2a85504869c4a4049faec2f895310f37013e5033",
@@ -197,12 +197,12 @@
       "src/review.ts": "adb1cc99d72162d0376cbdabc94d73ac63db2228a028361f2bd2d5a29bafde25",
       "src/reviewdraft.ts": "7f17f57c804386ebdf4de71e7f0e9cda954f015bd6fd6e3a0cd89ac68bfef779",
       "src/reviewledger.ts": "491c0a78370cfea091e931ab865805f8e4a1644ef42dfe59d72d7897520177c3",
-      "src/reviewprompts.ts": "0863d377359a893af0ea6e656efeb0ec885f26e5d197e07c8ff67c0eeaa8c395",
+      "src/reviewprompts.ts": "1f511d642ca165276b14cd521b0043d6410bdeac5e650b9ce4d04aeeb42fa543",
       "src/reviewscope.ts": "5b104e6a5dc47081de66b3440dcf27b4c1e41e1449203016a222e30b35c09527",
       "src/reviewvalidators.ts": "c7d0e30c98c489abf58ccf717bb642554d661ffa121194395afaffea65b27d9a",
       "src/runcontext.ts": "69b35efcd5486be5020e34b92522d7fc206f0d9a33680d4e576290f56f14b299",
       "src/validators.ts": "b5007c2c1e254caeefd17cdf369a28d5ba237fd502043dda6dc173c2303c4695",
-      "src/version.ts": "93671dffb8b4520faa5aeedd792f5068c100cdd3fd492f09a9ce6cc5a515bdbd",
+      "src/version.ts": "77ccb3c03efa657c706b55ea740444308a8fc59aacd6f1951d3cf6efcd6dec0f",
       "src/visual.ts": "922711ecbc4ec2cf8b21f725affd3aec9cf185a5679e533c1edd6395ded83126",
       "test/areas.test.ts": "b1e12094b42cbc5016d464374d60b1ff032e046801217b7f2ab7bbbe0726a4e9",
       "test/assignments-fit.test.ts": "26b634ce186149a71565ed6feecc4df65d6a901a0ddbbcf6e89c538d4a41db9d",
@@ -260,7 +260,7 @@
       "test/rereview.test.ts": "0241167a8ebf2791bac58690eba1510d8833a32a14516075985dfa62b710ee7b",
       "test/review-links.test.ts": "76488769ed0fffe5f9cce89776685e90832721700a7e30b56765ad96cba7820b",
       "test/review-principles.test.ts": "a832ab3c702d1f79a0e9f48b24bd6de293d18ec4dac56b15fb29841b9beaf739",
-      "test/review-units.test.ts": "6adc49c786d69c2a6a1357f98cac8f5d35efa7f5b3a731ee5ce5dbb143ace724",
+      "test/review-units.test.ts": "65b0dd06e2c4f781dc2e4ff27d3b70fadc45ee4ad46af225e975921f51a2e0d8",
       "test/review.test.ts": "3a9468857dc6f259ad7dcf1ac43d6e35b018433b3015451d8704a98d316cd2a7",
       "test/same-head.test.ts": "c40c7510d6847bd5b624b432b898890e03b06d0ad0418847723f96b7a488e692",
       "test/samechange.test.ts": "d3d361ee9470cb62939d038c1ceb7b004dd28d621949f6a3df38a8ed2f364e6b",
