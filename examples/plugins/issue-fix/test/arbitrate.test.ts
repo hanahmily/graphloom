@@ -15,7 +15,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { assertGraphDefinition, type AgentSessionView, type EvidenceRecord, type GraphDecision, type JobSpec, type Receipt, type RunView, type StageAttempt, type SuperviseSpec } from "@graphloom/sdk";
+import { assertGraphDefinition, checkoutWriteProblem, type AgentSessionView, type EvidenceRecord, type GraphDecision, type JobSpec, type Receipt, type RunView, type StageAttempt, type SuperviseSpec } from "@graphloom/sdk";
 import {
   acceptedRulingSources,
   applyFixerRead,
@@ -27,6 +27,7 @@ import {
   designConflicts,
   emptyIssueTable,
   findingLedger,
+  findingTestBatchJob,
   formatJob,
   formatOutcome,
   formatPath,
@@ -47,6 +48,8 @@ import {
   testingGuidance,
   validatorById,
   regressionArgv,
+  regressionState,
+  testBatch,
   vitestArgv,
   writtenJson,
   type ArbiterResult,
@@ -145,6 +148,10 @@ interface Scenario {
    * default fail).
    */
   findingTests?: Record<string, { red?: "pass" | "fail"; green?: "pass" | "fail"; reverted?: "pass" | "fail" }>;
+  /** How a finding's regression test misbehaves in this job, by its name: its package does not build, it times out, or it passes leaving a file changed. */
+  testTrouble?: (name: string, job: JobSpec) => "build-failed" | "timeout" | "mutates" | undefined;
+  /** Regression test jobs whose checkout fails before any command runs, as the controller's checkout reports it. */
+  testJobFails?: (job: JobSpec) => boolean;
   /** The operator's answer to a stop for a design ruling, in order. */
   approvals?: Array<{ decision: "approve" | "decline"; inputs?: Record<string, string>; reason?: string }>;
   /** GREEN's regression outcome for each candidate-checks run (1-based), when not a pass. */
@@ -172,7 +179,7 @@ const digestOf = (files: Record<string, string>): string => {
 };
 
 /** The controller, as far as these flows need it. */
-function simulate(s: Scenario) {
+function simulate(s: Scenario, endsAt?: (reason: string) => boolean) {
   const config = s.profile ?? BANYANDB;
   const definition = createGraph().describe(config);
   assertGraphDefinition(definition);
@@ -378,9 +385,16 @@ function simulate(s: Scenario) {
       }
       const green = checkout.from === "candidate" && input.commands!.some((c) => c.id === "regression");
       if (green) candidates += 1;
+      if (s.testJobFails?.(job) === true) {
+        push("other", { executorFailure: { operationId: op, stageId: job.stageId, attempt: 1, executor: null, status: "failed", summary: "checkout failed: cannot write a test: the checkout already has a file there" } }, job, op, false);
+        return;
+      }
       let formatted: string | undefined;
+      // A file one command leaves changed is on every later command's record too.
+      const mutations: string[] = [];
       for (const c of input.commands!) {
         let exitCode = 0;
+        let timedOut = false;
         let text: string | undefined;
         if (c.id === "pin-format-write") {
           formatted = c.argv[5];
@@ -397,11 +411,18 @@ function simulate(s: Scenario) {
           const fails = checkout.from === "base" || (s.greenFails ?? []).includes(candidates);
           text = reportFor(c.argv, fails ? "fail" : "pass");
           exitCode = fails ? 1 : 0;
-        } else if (c.id === "finding-test") {
+        } else if (c.id.startsWith("finding-test")) {
           const entry = Object.entries(s.findingTests ?? {}).find(([n]) => c.argv.join(" ").includes(n));
           const outcome = written !== undefined ? (entry?.[1].red ?? "fail") : revertPatch !== undefined ? (entry?.[1].reverted ?? "fail") : (entry?.[1].green ?? "pass");
           text = ranTest(c.argv).vitest ? reportFor(c.argv, outcome) : report(entry?.[0] ?? /Test[A-Za-z0-9_]+/.exec(c.argv.join(" "))?.[0] ?? "TestUnknown", outcome);
           exitCode = outcome === "fail" ? 1 : 0;
+          const trouble = s.testTrouble?.(ranTest(c.argv).name, job);
+          if (trouble === "mutates") mutations.push("testdata/golden.txt");
+          else if (trouble !== undefined) {
+            text = trouble === "build-failed" ? events({ Action: "build-fail", ImportPath: "p" }) : "";
+            exitCode = 1;
+            timedOut = trouble === "timeout";
+          }
         } else if (c.id === "proof-test") {
           const name = c.argv.at(-2) === undefined ? "" : (job.checkout as { write: Array<{ path: string }> }).write[0]!.path;
           const t = Object.entries(s.proofs ?? {}).find(([n]) => c.argv.join(" ").includes(n));
@@ -413,8 +434,8 @@ function simulate(s: Scenario) {
         push(
           "command",
           {
-            command: { id: c.id, argv: c.argv, exitCode, stdoutTail: stdout, stderrTail: "", ...(text !== undefined ? { report: { text, truncated: false } } : {}) },
-            checkout: { from: checkout.from, base: "base-sha", commit: `c-${op}`, paths: checkout.from === "base" ? (checkout as { paths: string[] }).paths : changed, prepared: true, mutations: [], phase: "run", ...reverted, ...(written !== undefined ? { written } : {}) },
+            command: { id: c.id, argv: c.argv, exitCode, ...(timedOut ? { timedOut } : {}), stdoutTail: stdout, stderrTail: "", ...(text !== undefined ? { report: { text, truncated: false } } : {}) },
+            checkout: { from: checkout.from, base: "base-sha", commit: `c-${op}`, paths: checkout.from === "base" ? (checkout as { paths: string[] }).paths : changed, prepared: true, mutations: [...mutations], phase: "run", ...reverted, ...(written !== undefined ? { written } : {}) },
           },
           job,
           op,
@@ -492,7 +513,7 @@ function simulate(s: Scenario) {
       const tail = pathVisits.at(-1)!.stageId;
       if (action.reenter.stageId !== tail && !definition.edges!.some((e) => e.from === tail && e.to === action.reenter.stageId)) throw new Error(`undeclared edge ${tail} → ${action.reenter.stageId}`);
       reenter(action.reenter.stageId);
-    } else if (action.type === "supervise") {
+    } else if (action.type === "supervise" && endsAt?.(action.supervise.reason) !== true) {
       ask("supervise", action.supervise.reason, v, action.supervise.offers);
     } else if (action.type === "stop" && action.stop.reason === "regression test pin needs the operator" && pinApprovals.length > 0) {
       const a = pinApprovals.shift()!;
@@ -1362,6 +1383,185 @@ describe("behavioral findings are fixed test-first (0.18.0)", () => {
     expect(() => simulate(scenario({ reproductions: [{ output: { reproductions: [] } }], fixes: [] }))).toThrow(
       /no usable test-first reproduction for I1 after 2 reproduction job\(s\) on the reviewed change: no entry for I1/,
     );
+  });
+});
+
+describe("pinned regression tests run in batches (0.49.0)", () => {
+  type Test = { path: string; name: string; content: string };
+  const tests = (n: number): Test[] =>
+    Array.from({ length: n }, (_, i) => {
+      const name = `TestPinned${String(i + 1).padStart(2, "0")}Case`;
+      return { path: `pkg/timestamp/pinned_${i + 1}_test.go`, name, content: `package timestamp\n\nimport "testing"\n\nfunc ${name}(t *testing.T) { t.Fatal("wrong") }\n` };
+    });
+  const FIX_AGAIN = `${FIXED}// fixed again\n`;
+  const filesOf = (list: Test[]) => Object.fromEntries(list.map((t) => [t.path, t.content]));
+  /** One behavioral finding per test, all found in round 1, each reproduced by its test; the fix carries every test. */
+  const scenario = (list: Test[], extra: Partial<Scenario> = {}, fixes?: Reply[]): Scenario => {
+    const ids = list.map((_, i) => i + 1);
+    const found = ids.map((i) => ({ ...FINDING, content: `Problem number ${i} of Status.`, evidence: `Case ${i} is wrong.`, distinct: true }));
+    return {
+      results: {
+        "decision-record-v2": [...PLAN_AND_FIX(), ...(fixes ?? [{ output: RECORD, files: { ...filesOf(list), [SCHEDULER]: FIX_AGAIN } }])],
+        "code-review-v3": [{ output: pass(found) }, { output: pass([], ids.map((i) => [`F${i}`, "still_present"])) }, { output: pass([], ids.map((i) => [`I${i}`, "resolved"])) }],
+        "finding-verification-v2": [{ output: { verdicts: ids.map((i) => verdict(`F${i}`, "confirmed", { behavioral: true })) } }],
+        "finding-reproduction-v1": [{ output: { reproductions: list.map((t, i) => ({ finding: `I${i + 1}`, outcome: "reproduced", test: t, attempt: "shown", observed: "--- FAIL" })) } }],
+      },
+      ...extra,
+    };
+  };
+  const commandsOf = (j: JobSpec) => (j.input as { commands?: Array<{ id: string; argv: string[] }>; continueOnFailure?: boolean }).commands ?? [];
+  const isRed = (j: JobSpec) => j.checkout !== undefined && "write" in j.checkout;
+  /** The regression test jobs, in order: `red` or `green`, and the tests each ran. */
+  const ran = (sim: { jobs: JobSpec[] }) =>
+    sim.jobs.filter((j) => commandsOf(j)[0]?.id.startsWith("finding-test") === true).map((j) => `${isRed(j) ? "red" : "green"} ${commandsOf(j).map((c) => Number(/TestPinned(\d+)/.exec(c.argv.join(" "))![1])).join(",")}`);
+  const COMPLETE = { type: "stop", stop: { reason: "complete" } };
+  const finished = (sim: ReturnType<typeof simulate>) => {
+    expect(sim.decision.action).toMatchObject(COMPLETE);
+    expect(sim.supervised).toEqual([]);
+    expect(sim.ledger.findings.map((f) => f.state)).toEqual(sim.ledger.findings.map(() => "fixed"));
+  };
+
+  it("runs every waiting test in one checkout: two jobs for five findings instead of ten", () => {
+    const list = tests(5);
+    const sim = simulate(scenario(list));
+    finished(sim);
+    expect(ran(sim)).toEqual(["red 1,2,3,4,5", "green 1,2,3,4,5"]);
+    const [red, green] = sim.jobs.filter((j) => commandsOf(j)[0]?.id.startsWith("finding-test") === true);
+    expect(red!.checkout).toEqual({ from: "candidate", write: list.map((t) => ({ path: t.path, content: t.content })) });
+    expect(green!.checkout).toEqual({ from: "candidate" });
+    // One command per test, under its issue's id, and a failing one does not stop the next.
+    expect(red!.input).toMatchObject({ continueOnFailure: true, commands: list.map((t, i) => ({ id: `finding-test-I${i + 1}`, argv: PROFILE.runner.argv({ package: "./pkg/timestamp", name: t.name }), timeoutMs: PROFILE.regressionTimeoutMs })) });
+    // Each finding is pinned to its own run.
+    expect(new Set(sim.ledger.findings.map((f) => f.reproduction!.red)).size).toBe(5);
+    // The validator judges the batch as the graph did: without one test's run in it, the change does not hold.
+    const digest = sim.evidence.at(-1)!.candidateDigest!;
+    const evaluate = (evidence: EvidenceRecord[]) =>
+      validatorById("open-code-review")!.evaluate({
+        requirementId: "code-review",
+        statement: "s",
+        evidence: evidence.filter((e) => e.candidateDigest === undefined || e.candidateDigest === digest),
+        history: evidence.filter((e) => e.candidateDigest !== undefined && e.candidateDigest !== digest),
+        candidateDigest: digest,
+        config: BANYANDB,
+        receipts: sim.receipts,
+        validatorBindings: createGraph().describe(BANYANDB).defaultValidators,
+      });
+    expect(evaluate(sim.evidence)).toMatchObject({ status: "passed" });
+    const greenOf3 = (e: EvidenceRecord) => {
+      const p = e.payload as { command?: { id?: string }; checkout?: { written?: unknown } };
+      return p.command?.id === "finding-test-I3" && p.checkout?.written === undefined;
+    };
+    expect(evaluate(sim.evidence.filter((e) => !greenOf3(e)))).toMatchObject({ status: "failed" });
+    // Left with files changed, the batched run proves nothing.
+    const mutated = sim.evidence.map((e) => (greenOf3(e) ? { ...e, payload: { ...(e.payload as object), checkout: { ...(e.payload as { checkout: object }).checkout, mutations: ["x"] } } } : e));
+    expect(evaluate(mutated)).toMatchObject({ status: "failed" });
+  });
+
+  it("splits at the bounds: 16 commands, and four hours when every test times out", () => {
+    const waiting = tests(20).map((test, i) => ({ id: `I${i + 1}`, test }));
+    const sizes = (profile: typeof PROFILE) => {
+      const out: number[] = [];
+      for (let left = waiting; left.length > 0; left = left.slice(out.at(-1))) {
+        const batch = testBatch(profile, left, true);
+        const job = findingTestBatchJob(profile, batch, true);
+        expect(checkoutWriteProblem((job.checkout as { write: unknown }).write)).toBeUndefined();
+        out.push(batch.length);
+      }
+      return out;
+    };
+    expect(sizes({ ...PROFILE, regressionTimeoutMs: 60_000 })).toEqual([16, 4]);
+    expect(sizes({ ...PROFILE, regressionTimeoutMs: 30 * 60_000 })).toEqual([8, 8, 4]);
+    expect(sizes({ ...PROFILE, regressionTimeoutMs: 5 * 60 * 60_000 })).toEqual(Array(20).fill(1));
+    // The graph runs the split: the shipped profile's tests may take 30 minutes each.
+    expect(PROFILE.regressionTimeoutMs).toBe(30 * 60_000);
+    const sim = simulate(scenario(tests(10)));
+    finished(sim);
+    expect(ran(sim)).toEqual(["red 1,2,3,4,5,6,7,8", "red 9,10", "green 1,2,3,4,5,6,7,8", "green 9,10"]);
+  });
+
+  it("keeps tests that share a path, a parent path or a command out of one checkout", () => {
+    const [a, b, c, d] = tests(4) as [Test, Test, Test, Test];
+    const ids = (list: Test[], red: boolean) => testBatch(PROFILE, list.map((test, i) => ({ id: `I${i + 1}`, test })), red).map((w) => w.id);
+    expect(ids([a, { ...b, path: a.path }, c], true)).toEqual(["I1", "I3"]);
+    expect(ids([a, { ...b, path: `${a.path}/x_test.go` }, c], true)).toEqual(["I1", "I3"]);
+    // The same name in the same package is the same command: its run would not say whose file it ran.
+    expect(ids([a, { ...b, name: a.name }, c], true)).toEqual(["I1", "I3"]);
+    // On the change as it is nothing is written, so one file may hold several tests.
+    expect(ids([a, { ...b, path: a.path }, c, d], false)).toEqual(["I1", "I2", "I3", "I4"]);
+  });
+
+  it("runs a test alone when its batch did not prove it: a file that does not build costs no finding its reproduction", () => {
+    const sim = simulate(
+      scenario(tests(3), {
+        // The second file does not build, so neither does the third's package with it; alone, only the second fails.
+        testTrouble: (name, job) => (isRed(job) && (commandsOf(job).length > 1 ? !name.includes("01") : name.includes("02")) ? "build-failed" : undefined),
+      }, [{ output: RECORD }]),
+      (reason) => reason.includes("could not reproduce 1 behavioral finding(s)"),
+    );
+    expect(ran(sim)).toEqual(["red 1,2,3", "red 2", "red 3"]);
+    expect(sim.ledger.findings.map((f) => f.reproduction?.test.path)).toEqual(["pkg/timestamp/pinned_1_test.go", undefined, "pkg/timestamp/pinned_3_test.go"]);
+    expect(sim.ledger.findings[1]!.unreproduced!.observed).toContain("its run reports build-failed");
+  });
+
+  it("reruns alone what a changed file or a timeout in the batch left unproven", () => {
+    for (const half of ["red", "green"] as const) {
+      const inHalf = (job: JobSpec) => isRed(job) === (half === "red") && commandsOf(job).length > 1;
+      const other = half === "red" ? "green 1,2,3" : "red 1,2,3";
+      const order = (own: string[]) => (half === "red" ? [...own, other] : [other, ...own]);
+      // The second test changes a file, which the controller records on its run and every later one.
+      const changed = simulate(scenario(tests(3), { testTrouble: (name, job) => (inHalf(job) && name.includes("02") ? "mutates" : undefined) }));
+      finished(changed);
+      expect(ran(changed)).toEqual(order([`${half} 1,2,3`, `${half} 2`, `${half} 3`]));
+      const slow = simulate(scenario(tests(3), { testTrouble: (name, job) => (inHalf(job) && name.includes("02") ? "timeout" : undefined) }));
+      finished(slow);
+      expect(ran(slow)).toEqual(order([`${half} 1,2,3`, `${half} 2`]));
+    }
+  });
+
+  it("sends the change back on a batched assertion failure without running the test again", () => {
+    const list = tests(3);
+    let fails = true;
+    const sim = simulate(
+      scenario(list, { findingTests: { [list[1]!.name]: { get green() { return fails ? ("fail" as const) : ("pass" as const); } } } }, [
+        { output: RECORD, files: { ...filesOf(list), [SCHEDULER]: FIX_AGAIN } },
+        { output: RECORD, get files() { fails = false; return { [SCHEDULER]: `${FIX_AGAIN}// and again\n` }; } },
+      ]),
+    );
+    finished(sim);
+    expect(ran(sim)).toEqual(["red 1,2,3", "green 1,2,3", "green 1,2,3"]);
+    const works = sim.jobs.filter((j) => j.purpose === "work");
+    expect(assignmentOf(works.at(-1)!)).toContain(`I2's regression test \`${list[1]!.name}\``);
+    expect(assignmentOf(works.at(-1)!)).not.toContain(`I1's regression test \`${list[0]!.name}\` in \`${list[0]!.path}\`: regression test`);
+  });
+
+  it("runs each test alone after a batch's checkout failed, and escalates only a test that cannot run alone", () => {
+    const sim = simulate(scenario(tests(3), { testJobFails: (job) => isRed(job) && commandsOf(job).length > 1 }));
+    finished(sim);
+    expect(ran(sim)).toEqual(["red 1,2,3", "red 1", "red 2", "red 3", "green 1,2,3"]);
+    expect(() => simulate(scenario(tests(2), { testJobFails: (job) => isRed(job) && job.checkout !== undefined && "write" in job.checkout && job.checkout.write!.some((w) => w.path.includes("pinned_2")) }))).toThrow(
+      /a behavioral finding's regression test could not run on the reviewed change with only it added: checkout failed: cannot write a test/,
+    );
+  });
+
+  it("counts evidence recorded one test per job before 0.49.0: a run moved onto it repeats nothing", () => {
+    const list = tests(3);
+    const sim = simulate(scenario(list));
+    const batch = (e: EvidenceRecord) => /^finding-test-I(\d)$/.exec((e.payload as { command?: { id?: string } }).command?.id ?? "");
+    // The same runs as 0.48 recorded them: the plain id, and only the test's own file written.
+    const old = sim.evidence.map((e) => {
+      const m = batch(e);
+      if (m === null) return e;
+      const p = e.payload as { command: object; checkout: { written?: Array<{ path: string }> } };
+      const own = list[Number(m[1]) - 1]!.path;
+      return { ...e, payload: { ...p, command: { ...p.command, id: "finding-test" }, checkout: { ...p.checkout, ...(p.checkout.written !== undefined ? { written: p.checkout.written.filter((w) => w.path === own) } : {}) } } };
+    });
+    const digest = sim.evidence.at(-1)!.candidateDigest!;
+    const ledger = findingLedger(old, { receipts: sim.receipts, bindings: createGraph().describe(BANYANDB).defaultValidators, profile: PROFILE });
+    expect(ledger.findings.map((f) => [f.state, f.reproduction?.test.path])).toEqual(list.map((t) => ["fixed", t.path]));
+    for (const t of list) expect(regressionState(old, PROFILE, t, digest).kind).toBe("holds");
+    // A run alone is judged as it always was: one that left files changed is a failure, not a reason to run again.
+    const dirty = old.map((e) => ((e.payload as { command?: { id?: string } }).command?.id === "finding-test" ? { ...e, payload: { ...(e.payload as object), checkout: { ...(e.payload as { checkout: object }).checkout, mutations: ["x"] } } } : e));
+    expect(regressionState(dirty, PROFILE, list[0]!, digest)).toMatchObject({ kind: "problem", problem: expect.stringContaining("left files changed: x") });
   });
 });
 

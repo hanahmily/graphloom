@@ -13,7 +13,7 @@
  * its checks and their judgement, read alike by the ledger, the graph and the
  * code review validator.
  */
-import { checkoutWriteDigest, checkoutWritePathProblem, MAX_CHECKOUT_WRITE_BYTES, type EvidenceRecord, type JobSpec } from "@graphloom/sdk";
+import { checkoutWriteDigest, checkoutWritePathProblem, MAX_CHECKOUT_WRITE_BYTES, MAX_CHECKOUT_WRITE_FILES, type EvidenceRecord, type JobSpec } from "@graphloom/sdk";
 import { diffLines, READ_ONLY_TOOLS, type ChangeDiff } from "./change-diff.js";
 import { COMMAND, FIX_STAGE } from "./constants.js";
 import { agentRuns, commandRuns, latestFile, producer, ranArgv, type AgentRun, type CommandRun } from "./evidence.js";
@@ -103,28 +103,58 @@ export function testProblem(profile: Profile, t: FindingTest, changed: readonly 
   return undefined;
 }
 
-/** The test's run in a checkout of the reviewed change `digest` with exactly its bytes added, after the record at `after`: the failing half. */
-export function redRun(evidence: EvidenceRecord[], profile: Profile, t: FindingTest, digest: string, after: number): CommandRun | undefined {
+/**
+ * A test that ran with others in one checkout (`findingTestBatchJob`) has the command id `finding-test-<issue>`; one
+ * that ran alone, and every run recorded before 0.49.0, has `finding-test`.
+ */
+const BATCH_ID_PREFIX = `${COMMAND.findingTest}-`;
+const inBatch = (run: CommandRun): boolean => run.command.id.startsWith(BATCH_ID_PREFIX);
+const findingTestRuns = (evidence: EvidenceRecord[]): CommandRun[] => commandRuns(evidence).filter((r) => r.command.id === COMMAND.findingTest || inBatch(r));
+
+/** Every run of the test in a checkout of the reviewed change with its bytes added, alone or with other findings' test files, after the record at `after`. */
+function redRuns(evidence: EvidenceRecord[], profile: Profile, t: FindingTest, digest: string, after: number): CommandRun[] {
   const wanted = checkoutWriteDigest(t.content);
-  const argv = profile.runner.argv(proofTestRef(profile, t));
+  const argv = findingTestArgv(profile, t);
   const index = new Map(evidence.map((e, i) => [e.ref, i]));
-  return commandRuns(evidence, COMMAND.findingTest)
-    .filter((r) => {
-      if ((index.get(r.record.ref) ?? -1) <= after || r.record.candidateDigest !== digest) return false;
-      if (producer(r.record)?.stageId !== FIX_STAGE || r.checkout?.from !== "candidate" || r.checkout.phase !== "run" || r.checkout.reverted === true) return false;
-      const written = r.checkout.written ?? [];
-      return written.length === 1 && written[0]!.path === t.path && written[0]!.digest === wanted && ranArgv(r, argv);
-    })
-    .at(-1);
+  return findingTestRuns(evidence).filter((r) => {
+    if ((index.get(r.record.ref) ?? -1) <= after || r.record.candidateDigest !== digest) return false;
+    if (producer(r.record)?.stageId !== FIX_STAGE || r.checkout?.from !== "candidate" || r.checkout.phase !== "run" || r.checkout.reverted === true) return false;
+    const written = r.checkout.written ?? [];
+    const others = inBatch(r) ? written.every((w) => isTestPath(profile, w.path)) : written.length === 1;
+    return others && written.some((w) => w.path === t.path && w.digest === wanted) && ranArgv(r, argv);
+  });
 }
 
-/** The test's newest run on the change `digest` as it is, the test part of it: the passing half. */
-export function greenRun(evidence: EvidenceRecord[], profile: Profile, t: FindingTest, digest: string): CommandRun | undefined {
-  const argv = profile.runner.argv(proofTestRef(profile, t));
-  return commandRuns(evidence, COMMAND.findingTest)
-    .filter((r) => r.record.candidateDigest === digest && r.checkout?.from === "candidate" && r.checkout.phase === "run" && r.checkout.reverted !== true && (r.checkout.written ?? []).length === 0 && ranArgv(r, argv))
-    .at(-1);
+/** Every run of the test on the change `digest` as it is, alone or in a batch. */
+function greenRuns(evidence: EvidenceRecord[], profile: Profile, t: FindingTest, digest: string): CommandRun[] {
+  const argv = findingTestArgv(profile, t);
+  return findingTestRuns(evidence).filter(
+    (r) => r.record.candidateDigest === digest && r.checkout?.from === "candidate" && r.checkout.phase === "run" && r.checkout.reverted !== true && (r.checkout.written ?? []).length === 0 && ranArgv(r, argv),
+  );
 }
+
+/**
+ * The failing half: the test's newest run on the reviewed change `digest` with exactly its bytes added, after the
+ * record at `after`. A batched run counts only as a clean proof (it failed by assertion): anything else may be a
+ * neighbour's doing (a file that does not build, a file changed by an earlier test), so the test runs alone first.
+ */
+export const redRun = (evidence: EvidenceRecord[], profile: Profile, t: FindingTest, digest: string, after: number): CommandRun | undefined =>
+  redRuns(evidence, profile, t, digest, after)
+    .filter((r) => !inBatch(r) || redProblem(profile, t, r) === undefined)
+    .at(-1);
+
+/**
+ * The passing half: the test's newest run on the change `digest` as it is, the test part of it. A batched run counts
+ * when it passed clean or failed clean by assertion; after any other (a timeout, files changed) the test runs alone.
+ */
+export const greenRun = (evidence: EvidenceRecord[], profile: Profile, t: FindingTest, digest: string): CommandRun | undefined =>
+  greenRuns(evidence, profile, t, digest)
+    .filter((r) => !inBatch(r) || (["pass", "fail"] as const).some((expect) => proofProblem(profile, { ...t, expect }, r) === undefined))
+    .at(-1);
+
+/** Whether a batch already ran the test there: on the reviewed change after the record at `redAfter`, or, without it, on the change as it is. */
+export const ranInBatch = (evidence: EvidenceRecord[], profile: Profile, t: FindingTest, digest: string, redAfter?: number): boolean =>
+  (redAfter !== undefined ? redRuns(evidence, profile, t, digest, redAfter) : greenRuns(evidence, profile, t, digest)).some(inBatch);
 
 /** The runner's argv for a finding's regression test. */
 export const findingTestArgv = (profile: Profile, t: Pick<FindingTest, "path" | "name">): string[] => profile.runner.argv(proofTestRef(profile, t));
@@ -260,6 +290,57 @@ export function findingTestJob(profile: Profile, t: FindingTest, red: boolean): 
     instruction: `Regression test ${t.name}${red ? " on the reviewed change" : ""}`,
     checkout: red ? { from: "candidate", write: [{ path: t.path, content: t.content }] } : { from: "candidate" },
     input: { commands: [{ id: COMMAND.findingTest, argv: profile.runner.argv(proofTestRef(profile, t)), timeoutMs: profile.regressionTimeoutMs }] },
+  };
+}
+
+/** A finding's regression test waiting for a run, with the issue (`I<n>`) it is for. */
+export interface WaitingTest {
+  id: string;
+  test: FindingTest;
+}
+
+/** The tag of a batch's job: its failure (a checkout that could not take one test's file) is not any one test's. */
+export const TEST_BATCH_TAG = "finding-test-batch";
+/** Commands per job: the command executor takes 16, and a checkout adds at most `MAX_CHECKOUT_WRITE_FILES` files. */
+const MAX_TEST_BATCH = Math.min(16, MAX_CHECKOUT_WRITE_FILES);
+/** The longest a batch may run if every test in it times out (each keeps the profile's own regression timeout). */
+const MAX_TEST_BATCH_MS = 4 * 60 * 60_000;
+
+/**
+ * The next waiting tests that can share one checkout, in order, at least one. A test that runs the same command as an
+ * earlier one, or (`red`) whose file is at or under an earlier one's path, waits for a later job.
+ */
+export function testBatch(profile: Profile, waiting: readonly WaitingTest[], red: boolean): WaitingTest[] {
+  const limit = Math.max(1, Math.min(MAX_TEST_BATCH, Math.floor(MAX_TEST_BATCH_MS / profile.regressionTimeoutMs)));
+  const command = (w: WaitingTest) => JSON.stringify(findingTestArgv(profile, w.test));
+  const clash = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+  const batch: WaitingTest[] = [];
+  for (const w of waiting) {
+    if (batch.length === limit) break;
+    if (!batch.some((o) => command(o) === command(w) || (red && clash(o.test.path, w.test.path)))) batch.push(w);
+  }
+  return batch;
+}
+
+/**
+ * Several findings' regression tests in one prepared checkout of the candidate, one command each: with exactly their
+ * files added (`red`), or as the change has them. A failing test does not stop the next, and each has its own report
+ * and timeout; files one leaves changed are recorded on every later one's run too. One test is `findingTestJob`'s.
+ */
+export function findingTestBatchJob(profile: Profile, batch: readonly WaitingTest[], red: boolean): JobSpec {
+  if (batch.length === 1) return findingTestJob(profile, batch[0]!.test, red);
+  return {
+    stageId: FIX_STAGE,
+    kind: "command",
+    purpose: "check",
+    readOnly: true,
+    tag: TEST_BATCH_TAG,
+    instruction: `Regression tests of ${batch.map((w) => w.id).join(", ")}${red ? " on the reviewed change" : ""}`,
+    checkout: red ? { from: "candidate", write: batch.map((w) => ({ path: w.test.path, content: w.test.content })) } : { from: "candidate" },
+    input: {
+      commands: batch.map((w) => ({ id: `${BATCH_ID_PREFIX}${w.id}`, argv: findingTestArgv(profile, w.test), timeoutMs: profile.regressionTimeoutMs })),
+      continueOnFailure: true,
+    },
   };
 }
 

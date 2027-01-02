@@ -24,6 +24,7 @@ import {
   type EnvironmentCommand,
   type EnvironmentDeclaration,
   type EvidenceRecord,
+  type ExecutorFailureEvidence,
   type GraphDecision,
   type AgentRoleDeclaration,
   type GraphDefinition,
@@ -270,16 +271,20 @@ import { arbiterInstruction, arbiterRevisionInstruction } from "./arbiter.js";
 import {
   describeAttempt,
   describeTest,
-  findingTestJob,
+  findingTestBatchJob,
   greenRun,
   parseReproduction,
   pinRedJob,
+  ranInBatch,
   regressionState,
   REPRODUCTION_CONTRACT,
   REPRODUCTION_SCHEMA,
   reproductionInstruction,
   reproductionRuns,
+  TEST_BATCH_TAG,
+  testBatch,
   type FindingTest,
+  type WaitingTest,
 } from "./test-first.js";
 import { describeReuse, inputsComputed, inputsJob } from "./final-reuse.js";
 import { answeredAsImplementer, cleanRun, codeReview, finalRun, hasContractBoundWork, implementerRecord, latestImplementerRecord, observedChecks, plannerRecord, reportText, resolvedFinalRun, validatorById, verifiedChecks } from "./validators.js";
@@ -308,7 +313,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.48.2";
+export const GRAPH_VERSION = "0.49.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -1172,7 +1177,7 @@ function acceptanceStep(
  * sent back, each confirmed behavioral finding without a regression test on
  * the reviewed change gets one. The implementer returns the tests in a
  * read-only job (the worktree stays the reviewed change), and each runs on the
- * reviewed change with only it added, where it must fail by assertion; the
+ * reviewed change with only the findings' tests added (testRun), where it must fail by assertion; the
  * ledger judges the runs. Undefined when nothing needs a test, or every
  * finding has its test or its failed attempt.
  */
@@ -1201,10 +1206,7 @@ function testFirstStep(ctx: Context, view: RunView, state: FixPrivateState, rest
   const since = runs.length > 0 ? indexOf(view, runs.at(-1)!.record) : lastReview;
   const claimed = here.filter((f) => f.claim !== undefined);
   if (claimed.length > 0) {
-    const failures = view.evidence.slice(since + 1).flatMap((e) => {
-      const failure = executorFailureOf(e);
-      return failure !== undefined && failure.stageId === FIX_STAGE && failure.purpose === "check" && !isStaleFailure(e, view) ? [{ e, failure }] : [];
-    });
+    const { failures, batchFailed } = checkFailures(view, since);
     if (failures.length > 0) {
       return supervise(
         { reason: `a behavioral finding's regression test could not run on the reviewed change with only it added: ${failures.map((x) => clip(x.failure.summary, 300)).join("; ")}`, evidenceRefs: failures.map((x) => x.e.ref).slice(-3) },
@@ -1212,12 +1214,7 @@ function testFirstStep(ctx: Context, view: RunView, state: FixPrivateState, rest
         JSON.stringify(state),
       );
     }
-    const f = claimed[0]!;
-    const t = f.claim!.test;
-    return withPrivate(
-      dispatch(findingTestJob(profile, t, true), `run ${issueIdOf(f.id)}'s regression test ${t.name} (${t.path}) on the reviewed change with only it added: it must fail by assertion`),
-      state,
-    );
+    return withPrivate(testRun(view, profile, claimed.map((f) => ({ id: issueIdOf(f.id), test: f.claim!.test })), digest, batchFailed, since), state);
   }
   if (runs.length >= MAX_REPRODUCTION_RUNS) {
     return supervise(
@@ -1252,6 +1249,30 @@ function testFirstStep(ctx: Context, view: RunView, state: FixPrivateState, rest
     ...(record !== undefined ? { record: JSON.stringify(record, null, 2) } : {}),
   });
   return dispatchAgent(view, { job: reproductionJob(ctx, assignment, session), spills: context.spills, ...freshOf(session) }, `ask the implementer for tests of ${ids(here)} that fail on the reviewed change, before it fixes them (read-only)`, state);
+}
+
+/** Fix's check jobs that failed after the record at `since`, a batch of regression tests (`batchFailed`) apart: its tests run alone next. */
+function checkFailures(view: RunView, since: number): { failures: Array<{ e: EvidenceRecord; failure: ExecutorFailureEvidence }>; batchFailed: boolean } {
+  const all = view.evidence.slice(since + 1).flatMap((e) => {
+    const failure = executorFailureOf(e);
+    return failure !== undefined && failure.stageId === FIX_STAGE && failure.purpose === "check" && !isStaleFailure(e, view) ? [{ e, failure }] : [];
+  });
+  const failures = all.filter((x) => producer(x.e)?.tag !== TEST_BATCH_TAG);
+  return { failures, batchFailed: failures.length < all.length };
+}
+
+/**
+ * The next job for the regression tests still waiting for a run: as many as fit in one checkout (a checkout job costs
+ * two of the run's jobs), then, alone, each test a batch ran without settling it, or every one after a batch's job
+ * failed. `redAfter` is the record the failing half's runs follow; without it the tests run on the change as it is.
+ */
+function testRun(view: RunView, profile: Profile, waiting: WaitingTest[], digest: string, batchFailed: boolean, redAfter?: number): GraphDecision {
+  const red = redAfter !== undefined;
+  const fresh = batchFailed ? [] : waiting.filter((w) => !ranInBatch(view.evidence, profile, w.test, digest, redAfter));
+  const batch = fresh.length > 0 ? testBatch(profile, fresh, red) : waiting.slice(0, 1);
+  const one = batch.length === 1;
+  const names = one ? `${batch[0]!.id}'s regression test ${batch[0]!.test.name} (${batch[0]!.test.path})` : `the regression tests of ${batch.map((w) => w.id).join(", ")} in one checkout`;
+  return dispatch(findingTestBatchJob(profile, batch, red), `run ${names} on ${red ? `the reviewed change with only ${one ? "it" : "them"} added: ${one ? "it" : "each"} must fail by assertion` : `the current change: ${one ? "it" : "each"} must pass`}`);
 }
 
 /** Why the last reproduction left findings without an answer. */
@@ -1309,15 +1330,12 @@ function regressionStep(
     const content = (toFormat.s as { contents: string[] }).contents[0]!;
     return withPrivate(dispatch(formatJob(profile, FIX_STAGE, toFormat.t.path, content), `format ${issueIdOf(toFormat.f.id)}'s regression test ${toFormat.t.path} (${content === toFormat.t.content ? "as pinned" : "as the change has it"}) with the repository's formatter, to compare them`), state);
   }
-  const toRun = states.find((x) => x.s.kind === "run");
+  const toRun = states.filter((x) => x.s.kind === "run");
   // A file the operator approved replacing is proven before its pin moves: it must fail with the finding's fix reverted.
   const proving = states.filter((x) => x.f.reproduction!.pending !== undefined && x.s.kind === "problem" && (x.s as { differs?: boolean }).differs === true);
   // A check job that failed since the implementer's last run (a checkout that could not be prepared) is not retried here.
-  const failures = view.evidence.slice(lastWork(view) + 1).flatMap((e) => {
-    const failure = executorFailureOf(e);
-    return failure !== undefined && failure.stageId === FIX_STAGE && failure.purpose === "check" && !isStaleFailure(e, view) ? [{ e, failure }] : [];
-  });
-  if ((toRun !== undefined || proving.length > 0) && failures.length > 0) {
+  const { failures, batchFailed } = checkFailures(view, lastWork(view));
+  if ((toRun.length > 0 || proving.length > 0) && failures.length > 0) {
     return supervise(
       { reason: `a behavioral finding's regression test could not run on the current change: ${failures.map((x) => clip(x.failure.summary, 300)).join("; ")}`, evidenceRefs: failures.map((x) => x.e.ref).slice(-3) },
       "escalate a regression test that could not run on the current change",
@@ -1325,8 +1343,8 @@ function regressionStep(
     );
   }
   if (proving.length > 0) return pinProofStep(ctx, view, issue, state, record, digest, proving.map((x) => x.f), implementer);
-  if (toRun !== undefined) {
-    return withPrivate(dispatch(findingTestJob(profile, toRun.t, false), `run ${issueIdOf(toRun.f.id)}'s regression test ${toRun.t.name} on the current change: it must pass`), state);
+  if (toRun.length > 0) {
+    return withPrivate(testRun(view, profile, toRun.map((x) => ({ id: issueIdOf(x.f.id), test: x.t })), digest, batchFailed), state);
   }
   const failing = states.filter((x) => x.s.kind === "problem");
   if (failing.length === 0) return undefined;

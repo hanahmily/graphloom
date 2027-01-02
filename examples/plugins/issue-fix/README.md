@@ -520,7 +520,9 @@ with a confirmed behavioral finding, the implementer first returns a test for
 it in a read-only job (`finding-reproduction-v1`). The graph runs the test on
 the reviewed change with only that file added (`finding-test`), where it must
 fail by assertion. The fix must then carry the file byte for byte and pass it,
-on every later candidate as well. A test that does not fail there does not
+on every later candidate as well. Tests waiting for a run share one checkout
+job, and a test whose shared run proves nothing runs alone (0.49.0). A test that
+does not fail there does not
 count. A finding the implementer cannot reproduce is reported with its
 attempt and disputed, and no code changes for it. The graph hands it over from
 the accepted Fix, the supervisor can enter Arbitrate, and the arbiter rules:
