@@ -133,6 +133,8 @@ Version 0.49.0, 2027-01-02, runs [the findings' regression tests in batches](#re
 
 Version 0.50.0, 2027-01-02, keeps a pinned test and the repository's linters from working against each other, and a pinned test and a later finding too ([linted pins and conflicting findings](#linted-pins-and-findings-that-must-change-one-0500)): a generated test is formatted and linted (the profile's new `lint`) before it is proven and pinned; the linters' configuration (`lintConfig`) may be edited only after an answer of the operator allows it; and a confirmed finding that must change a pinned test asks for the `regression-test` approval before the implementer is sent round. No node, edge, approval or contract name changes, and without the new settings only the formatting is new, so a 0.48 or 0.49 run moves onto it with `--update-plugin`.
 
+Version 0.51.0, 2027-01-02, shows [what each review pass produced](#yield-per-review-pass-0510) in the round summary and the issues file, and asks the implementer to [check its change's failure paths](#failure-paths-before-the-first-review-0510) before the first review. No node, edge, outcome, contract, limit or reviewer assignment changes, and the yield of a run recorded earlier is read from its evidence, so a 0.49 run moves onto it with `--update-plugin`.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
@@ -1523,6 +1525,64 @@ twins were verified, fixed and re-verified separately. Now:
   pull request's table. A pair that sits in different files (run
   c44b4ae7-5d1's I4/I10, a source file and its test, and I6/I12) is not merged by
   location; the reviewer names the earlier issue instead.
+
+### Yield per review pass (0.51.0)
+
+Status: implemented in issue-fix 0.51.0, 2027-01-02. In two live runs all five
+correctness sweeps spent their four passes while still raising findings, and
+the fourth passes found 4 of the 24 bugs. Working that out took a hand count of
+the evidence; whether the limits are right needs the numbers of more runs. This
+section only shows them: the limits and the reviewer's effort are unchanged.
+
+`passYields` (`src/findings.ts`, text in `src/review-yield.ts`) derives one
+entry per review pass from the findings ledger, so it also works on evidence
+recorded before 0.51.0:
+
+- **New findings** by the reviewer's category: `bug`, `test` (a test request)
+  and everything else. A comment merged into a finding of its round is not new.
+  A medium comment tracked once its round passed is credited to the pass that
+  made it, although it was not a finding when the sweep ended.
+- **The verifier's verdict** on those findings: confirmed, uncertain, refuted,
+  or not judged. It is the last verdict given on the change the finding was
+  raised on; a verdict on a later regression does not replace it, and neither
+  does a ruling. It is the verifier's word, so a refutation whose quotes do not
+  match counts as refuted although the finding is then disputed.
+- **Known findings**, counted apart: `reopened` (fixed or dismissed and raised
+  again, or marked fixed by the implementer and still there) and `stillPresent`
+  (the other open ones the pass still saw).
+- **The kind of pass.** A verify-only pass is a `verification` and never has new
+  findings; its follow-ups are not findings. The verifier's jobs are no passes.
+- **How a sweep ended**, on its latest pass: `dry` (nothing it raised survived
+  the verifier) or `limit` (four passes without that). Neither while a finding
+  waits or the sweep goes on.
+
+It is shown in two places that exist already. The round summary, which the
+supervisor gets with a handed-over round, ends with it in words. The issues
+file gets it as `reviewPasses`, one line per pass, for a script, and
+`issues.md` as the table "Review passes". The graph writes that file as a
+command, so each version is in the run's evidence too. It carries the list when
+Fix starts again and at delivery, which costs a run with issues one more
+command job. The write before a review pass leaves it out: a reviewer should
+not search less because earlier passes found little. A run that never had an
+issue has no file, and no list. When the file would be too large to read back,
+issue texts are cut first, and the list is dropped before an issue is. The pull
+request body does not show it.
+
+### Failure paths before the first review (0.51.0)
+
+Status: implemented in issue-fix 0.51.0, 2027-01-02. The 24 bugs of the same
+two runs were of two kinds: memory allocated without being reserved against its
+budget first, and cleanup, panic, cancellation or error paths. The implementer
+can look for both before a reviewer does, and each one found in review costs a
+round.
+
+The implementer's assignment therefore asks it to read its change once for its
+failure paths (`FAILURE_PATHS_NOTE`, `src/prompts.ts`): resources released
+exactly once on every way out, no final error caused by unrelated input, and,
+where the repository accounts for memory or a quota, allocations reserved
+before they are made. It is given until an implementer has returned a `ready`
+record, and not in corrections after that. It names no project: what a
+repository's accounting is called belongs in the profile's `planning.notes`.
 
 ## Acceptance coverage
 

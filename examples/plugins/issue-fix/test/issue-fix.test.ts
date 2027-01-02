@@ -33,6 +33,7 @@ import {
   candidateCommands,
   commandsFor,
   commandSummary,
+  FAILURE_PATHS_NOTE,
   implementInstruction,
   commitMessage,
   deliverableFollowUp,
@@ -1424,6 +1425,41 @@ describe("issue-fix graph under the banyandb profile", () => {
       expect(correction).toContain("Code review of your previous change found 1 critical or high defect(s), each confirmed by an independent verifier:");
       expect(correction).toContain("I1 [open] pkg/timestamp/scheduler.go:88-95 (high, bug): Close now waits forever");
       expect(correction).toContain("pkg/timestamp/scheduler.go:7 `s.wait(ctx)`");
+    });
+
+    it("writes what each pass produced for Fix and at delivery, and never for a reviewer or in the pull request body", () => {
+      const { decision, jobs } = simulate({
+        graphReenters: {},
+        codeReviews: [reviewed([HANG]), priorPass({ F1: "still_present" }), priorPass({ F1: "resolved" })],
+      });
+      expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      const write = (j: JobSpec) => (j.input as { commands?: Array<{ id: string; argv: string[] }> }).commands?.find((c) => c.id === "issues-write");
+      const written = jobs.flatMap((j, i) => {
+        const c = write(j);
+        if (c === undefined) return [];
+        const passes = (JSON.parse(writtenJson(c.argv)!) as { reviewPasses?: Array<{ round: number; aspect: string; pass: number; new: { bug: number }; end?: string }> }).reviewPasses;
+        return [{ passes, reviewerNext: jobs[i + 1]?.purpose === "review", markdown: c.argv.join("") }];
+      });
+      for (const w of written) if (w.reviewerNext) expect(w.passes).toBeUndefined();
+      const listed = written.filter((w) => w.passes !== undefined);
+      // Once when Fix starts again, once at delivery with the whole run.
+      expect(listed).toHaveLength(2);
+      expect(listed[0]!.passes!.filter((p) => p.aspect === "correctness")).toMatchObject([{ round: 1, pass: 1, new: { bug: 1 } }, { round: 1, pass: 2, new: { bug: 0 }, end: "dry" }]);
+      expect(listed[1]!.passes!.filter((p) => p.round === 2 && p.aspect === "correctness")).toMatchObject([{ pass: 1, new: { bug: 0 }, end: "dry" }]);
+      expect(listed[1]!.markdown).toContain("## Review passes");
+      const deliver = jobs.flatMap((j) => (j.input as { commands?: Array<{ id: string; argv: string[] }> }).commands ?? []).find((c) => c.id === "deliver")!;
+      expect(deliver.argv.join("")).not.toMatch(/Review passes|reviewPasses|by pass:/);
+    });
+
+    it("asks for the failure paths in the first implementation only, not in the correction", () => {
+      const { jobs } = simulate({
+        graphReenters: {},
+        codeReviews: [reviewed([HANG]), priorPass({ F1: "still_present" }), priorPass({ F1: "resolved" })],
+      });
+      const work = jobs.filter((j) => j.purpose === "work");
+      expect(work.map((j) => assignment(j).includes(FAILURE_PATHS_NOTE))).toEqual([true, false]);
+      // The planner and the reviewers, which are read-only, are not asked to fix anything.
+      expect(jobs.filter((j) => j.kind === "agent" && j.purpose !== "work").some((j) => assignment(j).includes(FAILURE_PATHS_NOTE))).toBe(false);
     });
 
     it("reenters again in round 2 when fewer findings are open than in round 1", () => {
@@ -2941,7 +2977,8 @@ describe("the issues file", () => {
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     const issueJobs = jobs.filter((j) => commandIds(j).some((id) => id.startsWith("issues-")));
     // The first review round wrote no file; the fixer got it before its second pass, and the graph read it back after.
-    expect(issueJobs.map((j) => `${j.stageId}:${commandIds(j)[0]}`)).toEqual(["review:issues-write", "fix:issues-write", "fix:issues-read", "review:issues-write", "review:issues-write"]);
+    // The last write is delivery's, with what every review pass of the run produced.
+    expect(issueJobs.map((j) => `${j.stageId}:${commandIds(j)[0]}`)).toEqual(["review:issues-write", "fix:issues-write", "fix:issues-read", "review:issues-write", "review:issues-write", "review:issues-write"]);
     for (const j of issueJobs) expect(j).toMatchObject({ kind: "command", readOnly: true, purpose: "diagnostic" });
     for (const j of issueJobs) expect(j.checkout).toBeUndefined();
 

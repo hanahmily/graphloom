@@ -79,6 +79,7 @@ import {
   type RulingDecision,
 } from "./rulings.js";
 
+import { yieldText, type PassYield } from "./review-yield.js";
 import { taggedFindings } from "./verify-split.js";
 import { describeAttempt, describeTest, parseReproduction, pinRedProblem, pinRedRun, redProblem, redRun, pinRedArgv, regressionState, reproductionRuns, testProblem, type FindingTest } from "./test-first.js";
 
@@ -119,6 +120,8 @@ export interface Finding {
   regressedOn?: string;
   /** The verifier's latest verdict. */
   verdict?: ParsedVerdict;
+  /** The verifier's verdict on the change it was raised on, whatever a later one says; for the pass's yield. */
+  firstVerdict?: Verdict;
   /**
    * The design ruling that holds for the finding (`R<n>`): it dismissed it
    * (implementation-stands, or a refutation citing one), or confirmed it
@@ -244,6 +247,15 @@ export interface ReviewPass {
   problem?: string;
   /** Findings this pass raised: new ones, regressions and dismissed ones raised again. */
   raised: string[];
+  /** Whether the pass might raise new findings, or only verify the known ones. */
+  phase: ReviewPhase;
+  /** The findings first raised by this pass, a medium comment tracked once its round passed among them. */
+  fresh: string[];
+  /** Known findings that came back (`PassYield.reopened`), and open ones it still saw. */
+  reopened: string[];
+  stillPresent: string[];
+  /** Those of `raised` still standing once the verifier judged them, before any ruling. */
+  survived?: string[];
   /** Open findings the pass was shown and gave no status. */
   missingStatus: string[];
   /** New critical or high comments of a verify-only round, recorded as follow-ups instead of findings. */
@@ -891,8 +903,44 @@ export function roundSummary(ledger: FindingLedger, digest: string, passes: Revi
   return (
     `review round ${round} (${mode}); passes on this change: ${passes.length} (${per}${sweep}); ${fixed} fixed, ${dismissed} dismissed, ${confirmed} new confirmed, ${regressions} regression(s), ${disputed} disputed` +
     (followUps > 0 ? `, ${followUps} new comment(s) kept as follow-ups` : "") +
-    (fixed === 0 && !done ? "; not converging" : "")
+    (fixed === 0 && !done ? "; not converging" : "") +
+    (passes.length > 0 ? `; by pass: ${yieldText(passYields(ledger, passes))}` : "")
   );
+}
+
+/**
+ * What each of `passes` produced, every pass of the run by default (review-yield.ts). A pass is numbered, and its sweep's end
+ * judged, among the ledger's passes of the same aspect on the same change.
+ */
+export function passYields(ledger: FindingLedger, passes: readonly ReviewPass[] = ledger.passes): PassYield[] {
+  return passes.map((p) => {
+    const sweep = ledger.passes.filter((x) => x.digest === p.digest && x.aspect === p.aspect && x.phase === p.phase);
+    const pass = sweep.indexOf(p) + 1;
+    const y: PassYield = {
+      round: p.round,
+      candidate: shortDigest(p.digest),
+      aspect: p.aspect,
+      pass,
+      kind: p.phase === "verify-only" ? "verification" : "discovery",
+      usable: passUsable(p),
+      new: { bug: 0, test: 0, other: 0 },
+      verdicts: { confirmed: 0, uncertain: 0, refuted: 0, none: 0 },
+      reopened: p.reopened.length,
+      stillPresent: p.stillPresent.length,
+    };
+    for (const f of p.fresh.flatMap((id) => findingById(ledger, id) ?? [])) {
+      const category = (f.original ?? f.comment).category;
+      y.new[category === "bug" || category === "test" ? category : "other"] += 1;
+      y.verdicts[f.firstVerdict ?? "none"] += 1;
+    }
+    if (y.kind === "discovery" && pass === sweep.length) {
+      // A finding the verifier has yet to judge keeps the sweep open.
+      const standing = p.survived ?? p.raised.filter((id) => !settledAway(findingById(ledger, id)));
+      if (y.usable && standing.length === 0) y.end = "dry";
+      else if (pass >= MAX_SWEEP_PASSES) y.end = "limit";
+    }
+    return y;
+  });
 }
 
 /**
@@ -939,7 +987,7 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
   // The aspect is the one the graph dispatched, by its order (`nextAspect`), not the one the result names: a crashed pass names
   // none, and a reviewer that names another aspect still answered the assignment it was given.
   const aspect: PassAspect = nextAspect(ledger, earlier, phase);
-  const pass: ReviewPass = { run, digest, round, raised: [], missingStatus: [], followUps: 0, aspect, ...("report" in parsed ? { report: parsed.report } : { problem: parsed.problem }) };
+  const pass: ReviewPass = { run, digest, round, raised: [], phase, fresh: [], reopened: [], stillPresent: [], missingStatus: [], followUps: 0, aspect, ...("report" in parsed ? { report: parsed.report } : { problem: parsed.problem }) };
   ledger.passes.push(pass);
   if (pass.report === undefined) return;
   // The maintainability reviewer's first usable pass of a discovery round is given the leads, and must judge each one.
@@ -1001,6 +1049,7 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
     const s = status.get(f.id);
     if (s === undefined) pass.missingStatus.push(f.id);
     else applyStatus(f, s, digest, env);
+    if (s === "still_present") (issueById(ledger.issues, issueIdOf(f.id))?.status === "fixed" ? pass.reopened : pass.stillPresent).push(f.id);
     // Rule 6: a review-stands ruling holds while the lines it cites match; once they are observed changed it lapses.
     const r = holdingRuling(ledger, f);
     if (r?.decision === "review-stands" && r.code.length > 0 && r.digest !== digest && checkQuotes(r.code.map(asQuote), digest, files) === "mismatch") delete f.ruling;
@@ -1036,11 +1085,13 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
       delete known.ruling;
       known.regressedOn = digest;
       pass.raised.push(known.id);
+      pass.reopened.push(known.id);
       continue;
     }
     if (known?.state === "dismissed") {
       recheckDismissal(known, digest, files);
       pass.raised.push(known.id);
+      if (isOpen(known)) pass.reopened.push(known.id);
       continue;
     }
     // Discovery is closed: a new comment is a follow-up, not a finding.
@@ -1062,6 +1113,7 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
     const f: Finding = { id: nextFindingId(ledger), comment: c, state: "pending", on: digest, raisedOn: digest, round, aspect: aspect === "all" ? (c.aspect ?? "correctness") : aspect, ...(c.lead !== undefined ? { lead: c.lead } : {}) };
     ledger.findings.push(f);
     pass.raised.push(f.id);
+    pass.fresh.push(f.id);
   }
   // A twin merged after the issue exists adds its text to the issue's description.
   for (const f of ledger.findings) {
@@ -1166,6 +1218,7 @@ function applyVerification(ledger: FindingLedger, run: AgentRun, digest: string,
       continue;
     }
     f.verdict = v;
+    if (f.raisedOn === digest) f.firstVerdict = v.verdict;
     f.verifiedOn = digest;
     if (v.designLevel === true) f.designBasis = v.designBasis ?? "";
     else delete f.designBasis;
@@ -1211,6 +1264,9 @@ function applyVerification(ledger: FindingLedger, run: AgentRun, digest: string,
       if (check === "match") settle(f, "dismissed", digest);
       else f.awaiting = check;
     }
+  }
+  for (const p of ledger.passes) {
+    if (p.digest === digest && p.raised.some((id) => covered.some((f) => f.id === id))) p.survived = p.raised.filter((id) => !settledAway(findingById(ledger, id)));
   }
   syncIssuesAfterVerification(ledger, covered, before, ctx);
 }
@@ -1321,7 +1377,9 @@ function closeRound(ledger: FindingLedger, digest: string, round: number): void 
       mergeInto(twin, c, { digest, ref: p.run.record.ref });
       continue;
     }
-    ledger.findings.push({ id: nextFindingId(ledger), comment: c, state: "pending", on: digest, raisedOn: digest, round, aspect: p.aspect === "all" ? (c.aspect ?? "correctness") : p.aspect, promoted: true, ...(c.lead !== undefined ? { lead: c.lead } : {}) });
+    const id = nextFindingId(ledger);
+    p.fresh.push(id);
+    ledger.findings.push({ id, comment: c, state: "pending", on: digest, raisedOn: digest, round, aspect: p.aspect === "all" ? (c.aspect ?? "correctness") : p.aspect, promoted: true, ...(c.lead !== undefined ? { lead: c.lead } : {}) });
   }
 }
 

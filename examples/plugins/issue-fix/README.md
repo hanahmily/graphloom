@@ -14,7 +14,9 @@ critical and high findings as issues in `.graphloom/issues.json` in the run's
 worktree, with a readable `.graphloom/issues.md`: the verifier opens or
 dismisses them, the fixer marks them fixed, and the reviewer verifies each one
 done or reopens it. The graph owns the file and rejects any other edit, Git
-ignores it, and the pull request lists the table. The
+ignores it, and the pull request lists the table. From Fix's second visit on and at
+delivery the file also lists [what each review pass produced](../../../docs/design-issue-fix-graph.md#yield-per-review-pass-0510)
+(`reviewPasses`, 0.51.0). The
 [design](../../../docs/design-issue-fix-graph.md) gives the profile schema,
 how the config reaches the plugin, the
 [discovery rounds](../../../docs/design-issue-fix-graph.md#review-discovery-rounds)

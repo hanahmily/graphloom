@@ -133,6 +133,7 @@ import {
   pathsToObserve,
   reviewPhase,
   reviewRound,
+  passYields,
   roundSummary,
   severityWords,
   shortDigest,
@@ -295,6 +296,7 @@ import { describeReuse, inputsComputed, inputsJob } from "./final-reuse.js";
 import { answeredAsImplementer, cleanRun, codeReview, finalRun, hasContractBoundWork, implementerRecord, latestImplementerRecord, observedChecks, plannerRecord, reportText, resolvedFinalRun, validatorById, verifiedChecks } from "./validators.js";
 import { roleInput } from "./roles.js";
 import { MAX_FAILED_REVERT_READS, REVERT_PATCH_FILE, revertPatchReadJob, revertPatchState, type RevertPatchState } from "./revert-patch.js";
+import type { PassYield } from "./review-yield.js";
 import { loopCandidates } from "./loop.js";
 import {
   baseMoves,
@@ -318,7 +320,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.50.0";
+export const GRAPH_VERSION = "0.51.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -921,7 +923,8 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
     }
   }
   // Every implementer job starts from the file as the graph last accepted it.
-  const restore = issuesRestore(view, ledgerOf(view, profile), FIX_STAGE, state);
+  const ledger = ledgerOf(view, profile);
+  const restore = issuesRestore(view, ledger, FIX_STAGE, state, passYields(ledger));
   const implementer = (job: AgentJob, summary: string, next: FixPrivateState): GraphDecision => restore ?? dispatchAgent(view, job, summary, next);
   // Behavioral findings Review sent back are fixed test-first: their failing tests come before the implementer changes code.
   if (stalePreReentry) {
@@ -2371,7 +2374,7 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
   if (delivered === undefined) {
     // Leave the final table in the worktree for the operator; it stays out of the commit.
     const ledger = ledgerOf(view, profile);
-    const restore = issuesRestore(view, ledger, REVIEW_STAGE, state);
+    const restore = issuesRestore(view, ledger, REVIEW_STAGE, state, passYields(ledger));
     if (restore !== undefined) return restore;
     if (record === undefined || message === undefined) {
       return supervise({ reason: "no work run recorded a valid decision record for the pull request description; one is needed before delivery" }, "ask for the implementer's decision record", JSON.stringify(state));
@@ -2463,7 +2466,8 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
       // the reason a run escalates; its own bound is MAX_BODY_CORRECTIONS.
       const bodyRuns = agentRuns(view.evidence, FIX_STAGE, "work").filter((r) => r.producer.tag === BODY_CORRECTION_TAG).length;
       if (onlyBodyMisses(missing) && bodyRuns < MAX_BODY_CORRECTIONS && record !== undefined) {
-        const restore = issuesRestore(view, ledgerOf(view, profile), REVIEW_STAGE, state);
+        const ledger = ledgerOf(view, profile);
+        const restore = issuesRestore(view, ledger, REVIEW_STAGE, state, passYields(ledger));
         if (restore !== undefined) return restore;
         const given = implementJob(ctx, view, issue, record, bodyCorrectionFeedback(missing, profile.pullRequest.releaseNote?.heading));
         return dispatchAgent(
@@ -3448,6 +3452,10 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
   const rejected = rejectedSinceLastWork(view, table).map((r) => `${ISSUES_FILE}: the graph rejected your edit and restored the file: ${r.note}.`);
   const all: FeedbackItem[] = [...rejected, ...(feedback ?? [])].map((f) => (typeof f === "string" ? { text: f } : f));
   const context = contextDocuments(view.evidence, profile);
+  const first = !agentRuns(view.evidence, FIX_STAGE, "work").some((r) => {
+    const parsed = parseDecisionRecord(r.output);
+    return "record" in parsed && parsed.record.status === "ready";
+  });
   const fitted = fitParts({ feedback: all, record, governing: governing(view, profile, issue), ...(rulings.length > 0 ? { rulings } : {}), ...(handoff !== undefined ? { handoff } : {}) }, (parts) =>
     implementInstruction(profile, {
       issue,
@@ -3462,6 +3470,7 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
       ...(parts.record !== undefined ? { record: parts.record } : {}),
       files: parts.files,
       answers: operatorAnswers(view.evidence),
+      ...(first ? { first } : {}),
     }),
   );
   const sections: AssignmentSections = [
@@ -3557,22 +3566,24 @@ function issuesReadStep(view: RunView, stageId: string, state: FixPrivateState):
  * an agent works from it, or undefined when it already is: the newest issues
  * command in this generation, after the last implementer run, shows exactly
  * the table's JSON. A resume or a reentry starts a new generation, so the file
- * is always rewritten from evidence before the next agent job.
+ * is always rewritten from evidence before the next agent job. `passes`, what
+ * each review pass produced, is written for Fix and at delivery, not for a
+ * reviewer: how much the earlier passes found is no reason to look less.
  */
-function issuesRestore(view: RunView, ledger: FindingLedger, stageId: string, state: FixPrivateState): GraphDecision | undefined {
+function issuesRestore(view: RunView, ledger: FindingLedger, stageId: string, state: FixPrivateState, passes: readonly PassYield[] = []): GraphDecision | undefined {
   // Never write over fixer edits the graph has not read back.
   const unread = issuesReadStep(view, stageId, state);
   if (unread !== undefined) return unread;
   if (ledger.issues.issues.length === 0) return undefined;
   const { round, phase } = reviewPhase(ledger, view.candidateDigest ?? "");
-  const json = issueFileJson(ledger.issues, { round, phase });
+  const json = issueFileJson(ledger.issues, { round, phase, passes });
   const last = latestIssuesCommand(view);
   const fresh = last !== undefined && last.index > lastWork(view) && (last.record.generation ?? 0) === view.generation;
   if (fresh && last.ok && last.content === json) return undefined;
   if (fresh && !last.ok && last.kind === "write" && last.content === json) {
     return supervise({ reason: `the graph could not write ${ISSUES_FILE}`, evidenceRefs: [last.record.ref] }, "escalate a failed write of the issues file", JSON.stringify(state));
   }
-  const markdown = issueMarkdown(ledger.issues, { round, phase, followUps: ledger.followUps.map(describeFollowUp) });
+  const markdown = issueMarkdown(ledger.issues, { round, phase, passes, followUps: ledger.followUps.map(describeFollowUp) });
   const command = writeIssuesCommand(json, markdown);
   if (command === undefined) {
     return supervise({ reason: `${ISSUES_FILE} has grown larger than one command can write` }, "escalate an issues file too large to write", JSON.stringify(state));
