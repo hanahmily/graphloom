@@ -4,7 +4,8 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { COMMAND, MAX_DISCOVERY_ROUNDS, MAX_SWEEP_PASSES, REVIEW_STAGE } from "./constants.js";
 import { agentRuns, forIdentity, latestCheckoutRun, latestFile, ranArgv, type AgentRun, type CommandRun } from "./evidence.js";
-import { pinApproval, type PinApproval } from "./pin-conflict.js";
+import { pinApproval, pinConflictOf, type PinApproval, type PinDemand } from "./pin-conflict.js";
+import { pinForm } from "./pin-lint.js";
 import { ASPECTS, type Aspect } from "./kit/aspects.js";
 import { fixedP0Lead, parseLeadStatuses, type Lead } from "./kit/leads.js";
 import { givenLeads, recordedLeads } from "./review-aspects.js";
@@ -157,11 +158,27 @@ export interface Finding {
    */
   behavioral?: boolean;
   /** The test the implementer returned for it, waiting for its run on the reviewed change. */
-  claim?: { test: FindingTest; digest: string; ref: string; attempt: string };
+  claim?: {
+    test: FindingTest;
+    digest: string;
+    ref: string;
+    attempt: string;
+    /** The profile's formatters and linters have yet to run on the test (pin-lint.ts, since 0.50.0): `test` is as returned. */
+    prepare?: true;
+  };
+  /** Why the test the implementer last returned was refused before it ran: the repository's linter's findings in it (since 0.50.0). */
+  refusedTest?: { why: string; ref: string };
   /** Its regression test: a test that failed by assertion on the reviewed change, which the fix carries and must pass. */
   reproduction?: Reproduction;
   /** The implementer's attempt that did not reproduce it: the finding is disputed and goes to the arbiter. */
   unreproduced?: Unreproduced;
+  /**
+   * The pinned regression test file the verifier says fixing this finding must change, when its own comment or a quoted
+   * line is in that file; "" when none, undefined when a verdict never said (since 0.50.0). A ruling keeps it.
+   */
+  pinnedTest?: string;
+  /** The operator approved replacing the pinned tests this finding must change, until a new verdict or a reviewer still sees it. */
+  pinApproved?: true;
 }
 
 /** A behavioral finding's regression test, and the run that showed it fails on the reviewed change. */
@@ -173,6 +190,10 @@ export interface Reproduction {
   source: string;
   /** The run that failed by assertion. */
   red: string;
+  /** The profile's formatter or linter changed the bytes its author returned before they ran (since 0.50.0). */
+  prepared?: true;
+  /** Why a linter that applies to it did not judge it, so the repository's checks are the first to (since 0.50.0). */
+  unlinted?: string;
   /** Who wrote it: the implementer, or the design ruling (`R<n>`) whose proof test it is. */
   by: string;
   /**
@@ -268,6 +289,8 @@ export interface FindingLedger {
   rulings: Ruling[];
   /** The design points the operator declined to rule on. */
   deferred: DeferredPoint[];
+  /** The newest question about confirmed findings that must change a pinned test (pin-conflict.ts), and the approval that answered it. */
+  pinQuestion?: { ref: string; demands: PinDemand[]; approval?: string };
   /** Accepted rulings and deferrals on findings this evidence has not raised yet (a validator's partial view), by finding id. */
   unapplied?: Map<string, { ruling: Ruling; ctx: EventContext } | { defer: string; ctx: EventContext }>;
   /**
@@ -323,8 +346,10 @@ export function findingLedger(evidence: EvidenceRecord[], options: LedgerOptions
     const receipt = accepted.get(record.ref);
     if (receipt !== undefined) applyRuling(ledger, evidence, i, receipt, ctx, options.profile);
     const pin = pinApproval(record);
-    if (pin !== undefined) applyPinApproval(ledger, pin);
+    if (pin !== undefined) applyPinApproval(ledger, pin, ctx);
     if (record.candidateDigest === undefined) continue;
+    const asked = pinConflictOf(record);
+    if (asked !== undefined) ledger.pinQuestion = { ref: record.ref, demands: asked };
     const pinRed = pinRedRun(record);
     if (pinRed !== undefined && env.profile !== undefined) applyPinRed(ledger, evidence, env.profile, pinRed);
     const pass = agentRuns([record], REVIEW_STAGE, "review")[0];
@@ -364,10 +389,15 @@ export function findingLedger(evidence: EvidenceRecord[], options: LedgerOptions
  * approval makes each named finding's approval pending: the pinned bytes stand
  * until the change's version of the file is proven (`applyPinRed`), so an
  * approval never takes bytes the graph has not seen fail without the fix. A
- * decline drops every pending approval: the pinned bytes stand.
+ * decline drops every pending approval: the pinned bytes stand. When the
+ * graph had asked about findings that must change a pinned test
+ * (`pinQuestion`), a decline leaves those open, as a declined ruling does
+ * (`deferred`): nobody is asked again for a change the operator refused.
  */
-function applyPinApproval(ledger: FindingLedger, pin: PinApproval): void {
+function applyPinApproval(ledger: FindingLedger, pin: PinApproval, ctx: EventContext): void {
+  const question = ledger.pinQuestion;
   if (pin.decision === "decline") {
+    if (question !== undefined) leaveOpen(ledger, question, pin, ctx);
     for (const f of ledger.findings) if (f.reproduction?.pending !== undefined) delete f.reproduction.pending;
     return;
   }
@@ -376,6 +406,39 @@ function applyPinApproval(ledger: FindingLedger, pin: PinApproval): void {
     const r = f?.reproduction;
     if (f === undefined || r === undefined) continue;
     f.reproduction = { ...r, pending: { ref: pin.record.ref, operator: pin.operator, ...(pin.note !== undefined ? { note: pin.note } : {}) } };
+  }
+  if (question === undefined) return;
+  // A finding may change the pinned tests it must once the approval names every one of them; else the graph asks again.
+  for (const id of new Set(question.demands.map((d) => d.finding))) {
+    const f = findingById(ledger, id);
+    if (f === undefined || !question.demands.every((d) => d.finding !== id || pin.findings.includes(d.pin))) continue;
+    f.pinApproved = true;
+    question.approval = pin.record.ref;
+  }
+}
+
+/** The operator keeps the pinned tests `question` asked about: the findings that must change them no longer block. */
+function leaveOpen(ledger: FindingLedger, question: NonNullable<FindingLedger["pinQuestion"]>, pin: PinApproval, ctx: EventContext): void {
+  const why = pin.reason !== undefined ? `: ${pin.reason}` : "";
+  for (const id of new Set(question.demands.map((d) => d.finding))) {
+    const pins = question.demands.filter((d) => d.finding === id).map((d) => d.pin);
+    const f = findingById(ledger, id);
+    // The pin already moved to the version the finding needs (or the finding is settled): this decline is about something else.
+    const moved = question.approval !== undefined && pins.every((p) => findingById(ledger, p)?.reproduction?.approved?.ref === question.approval);
+    if (moved || (f !== undefined && f.state !== "confirmed")) continue;
+    const tests = pins.map((p) => `${issueIdOf(p)}${findingById(ledger, p)?.reproduction !== undefined ? ` (${findingById(ledger, p)!.reproduction!.test.path})` : ""}`).join(", ");
+    const note = `the operator keeps the pinned regression test of ${tests}, which fixing this would change${why}`;
+    ledger.deferred.push({
+      finding: id,
+      question: `Should the pinned regression test of ${tests} change for ${issueIdOf(id)}${f !== undefined ? ` (${f.comment.path}:${f.comment.start_line})` : ""}?`,
+      implementation: "The pinned test stands as it failed on the reviewed change.",
+      review: f !== undefined ? clip(`${describeComment(f.comment)}${f.verdict?.reason ? ` ${f.verdict.reason}` : ""}`, 1_200) : "See the finding.",
+      ...(pin.reason !== undefined ? { reason: pin.reason } : {}),
+      source: pin.record.ref,
+    });
+    // A validator's partial view: the deferral waits for the first comment naming the finding, like a declined ruling's.
+    if (f === undefined) (ledger.unapplied ??= new Map()).set(id, { defer: note, ctx });
+    else defer(ledger, f, note, ctx);
   }
 }
 
@@ -455,8 +518,11 @@ export function regressionNote(f: Finding): string | undefined {
  * that did not reproduce a finding disputes it (the arbiter takes it up); a
  * test whose run on the reviewed change, with only it added, failed by
  * assertion becomes the finding's regression test; any other run, or a test
- * that cannot be added there, is an attempt that did not reproduce it. A test
- * not run yet waits as the finding's claim. Answers for a finding that does
+ * that cannot be added there, is an attempt that did not reproduce it. Before
+ * it runs, a test passes the profile's formatters and linters (pin-lint.ts):
+ * the bytes they leave are the ones that run and are pinned, and one a linter
+ * still refuses goes back to its author. A test not run yet waits as the
+ * finding's claim. Answers for a finding that does
  * not need one on this change are ignored.
  */
 function applyReproduction(ledger: FindingLedger, run: AgentRun, digest: string, at: number, env: LedgerEnv): void {
@@ -468,6 +534,7 @@ function applyReproduction(ledger: FindingLedger, run: AgentRun, digest: string,
     const f = findingById(ledger, entry.finding);
     if (f === undefined || !needsReproduction(f) || f.confirmedOn !== digest) continue;
     delete f.claim;
+    delete f.refusedTest;
     const tried = entry.test.path !== "" && entry.test.name !== "" ? { test: { path: entry.test.path, name: entry.test.name } } : {};
     const unreproduced = (observed: string) => {
       f.unreproduced = { attempt: entry.attempt, ...tried, observed, ref: run.record.ref, digest };
@@ -486,14 +553,34 @@ function applyReproduction(ledger: FindingLedger, run: AgentRun, digest: string,
       unreproduced(`the test cannot be added to the reviewed change: ${problem}`);
       continue;
     }
-    const red = redRun(env.evidence, env.profile, entry.test, digest, at);
+    const claim = { test: entry.test, digest, ref: run.record.ref, attempt: entry.attempt };
+    // A run on the bytes as returned counts as it is: before 0.50.0 a test was not formatted or linted before it ran.
+    let red = redRun(env.evidence, env.profile, entry.test, digest, at);
+    let test = entry.test;
+    let prepared: Pick<Reproduction, "prepared" | "unlinted"> = {};
+    const form = pinForm(env.evidence, env.profile, test.path, test.content, digest);
+    if (red !== undefined) {
+      if (form.kind === "ready" && form.unlinted !== undefined) prepared = { unlinted: form.unlinted };
+    } else {
+      if (form.kind === "pending") {
+        f.claim = { ...claim, prepare: true };
+        continue;
+      }
+      if (form.kind === "refused") {
+        f.refusedTest = { why: form.why, ref: form.ref };
+        continue;
+      }
+      prepared = { ...(form.text !== test.content ? { prepared: true } : {}), ...(form.unlinted !== undefined ? { unlinted: form.unlinted } : {}) };
+      test = { ...test, content: form.text };
+      red = redRun(env.evidence, env.profile, test, digest, at);
+    }
     if (red === undefined) {
-      f.claim = { test: entry.test, digest, ref: run.record.ref, attempt: entry.attempt };
+      f.claim = { ...claim, test };
       continue;
     }
-    const failed = redProblem(env.profile, entry.test, red);
+    const failed = redProblem(env.profile, test, red);
     if (failed !== undefined) unreproduced(`${failed}; a test that does not fail on the reviewed change does not reproduce it`);
-    else f.reproduction = { test: entry.test, digest, source: run.record.ref, red: red.record.ref, by: "implementer" };
+    else f.reproduction = { test, digest, source: run.record.ref, red: red.record.ref, by: "implementer", ...prepared };
   }
 }
 
@@ -1023,6 +1110,8 @@ function applyStatus(f: Finding, status: PriorStatus, digest: string, env: Ledge
     if (status === "resolved") {
       if (f.confirmedOn !== digest && regressionHolds(f, digest, env)) settle(f, "fixed", digest);
     } else if (status === "still_present") {
+      // An approved change of a pinned test did not settle it: another one is the operator's decision again.
+      delete f.pinApproved;
       f.on = digest;
       f.confirmedOn = digest;
     } else {
@@ -1085,7 +1174,11 @@ function applyVerification(ledger: FindingLedger, run: AgentRun, digest: string,
     else delete f.behavioral;
     // A new verdict starts the finding's test-first story over.
     delete f.claim;
+    delete f.refusedTest;
     delete f.unreproduced;
+    delete f.pinApproved;
+    if (v.pinnedTest === undefined) delete f.pinnedTest;
+    else f.pinnedTest = v.pinnedTest !== "" && (f.comment.path === v.pinnedTest || v.quotes.some((q) => q.path === v.pinnedTest)) ? v.pinnedTest : "";
     // A review-stands ruling that holds keeps the finding confirmed, its witness the ruling: only a matching refutation settles it otherwise.
     const stands = holdingRuling(ledger, f)?.decision === "review-stands";
     if (v.verdict === "uncertain") {
@@ -1286,10 +1379,11 @@ const MAX_VERIFIER_ACCEPTANCE_CHARS = 400;
 /** The verifier's assignment: judge each finding against the current code, with its own evidence. */
 export function verificationInstruction(
   profile: Profile,
-  args: { findings: Finding[]; background: string; changed: string[]; diff?: ChangeDiff; context?: ContextDocument[]; rulings?: string[]; acceptance?: AcceptanceItem[] },
+  args: { findings: Finding[]; background: string; changed: string[]; diff?: ChangeDiff; context?: ContextDocument[]; rulings?: string[]; acceptance?: AcceptanceItem[]; pins?: Array<{ path: string; finding: string }> },
 ): string {
   const rulings = args.rulings ?? [];
   const acceptance = args.acceptance ?? [];
+  const pins = args.pins ?? [];
   const shown = acceptance.slice(0, MAX_VERIFIER_ACCEPTANCE_ITEMS);
   return [
     `You are an independent verifier of code review findings on the uncommitted change in this worktree (${profile.project}). You did not write the change or the review. ${READ_ONLY_TOOLS}`,
@@ -1336,7 +1430,15 @@ export function verificationInstruction(
           ...rulings.map((r) => `- ${r}`),
         ]
       : ["", "No design ruling holds in this run: `ruling` is \"\"."]),
+    ...(pins.length > 0
+      ? [
+          "",
+          "Pinned regression tests. Each of these files is the proof of an earlier finding, kept byte for byte; only the operator can allow a change to one:",
+          ...pins.map((p) => `- ${p.path} (pinned for ${p.finding})`),
+          "Set `pinnedTest` to one of these paths only when the finding is real and cannot be fixed without changing what that file says now, for example because the defect is an assertion or a count in it; then quote the line there that has to change. Set it to \"\" when the finding only cites the file as evidence, when the fix belongs in other code, or when what is missing can be added in another file. Leave it out if your result format has no such field.",
+        ]
+      : ["", "No regression test is pinned in this run: `pinnedTest` is \"\" (leave it out if your result format has no such field)."]),
     "",
-    "Each quote is one line: `path` relative to the repository root, `line` its line number in the current file, and `text` copied from that line without the line number. Your result: `verdicts`, one for every finding listed, each with `finding` (its name), `verdict`, `reason`, `quotes`, `behavioral`, `designLevel`, `designBasis` and `ruling`.",
+    "Each quote is one line: `path` relative to the repository root, `line` its line number in the current file, and `text` copied from that line without the line number. Your result: `verdicts`, one for every finding listed, each with `finding` (its name), `verdict`, `reason`, `quotes`, `behavioral`, `designLevel`, `designBasis`, `ruling` and `pinnedTest`.",
   ].join("\n");
 }

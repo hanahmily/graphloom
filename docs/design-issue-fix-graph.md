@@ -131,6 +131,8 @@ Version 0.48.2, 2027-01-02, lets a second review sweep report issues of any seve
 
 Version 0.49.0, 2027-01-02, runs [the findings' regression tests in batches](#regression-tests-in-batches-0490): the tests waiting for a run share one checkout job, on the reviewed change and on each Fix candidate, instead of one job each. What counts as proof is unchanged. No node, edge, outcome or contract changes, and runs recorded one test per job still count, so a 0.48 run moves onto it with `--update-plugin`.
 
+Version 0.50.0, 2027-01-02, keeps a pinned test and the repository's linters from working against each other, and a pinned test and a later finding too ([linted pins and conflicting findings](#linted-pins-and-findings-that-must-change-one-0500)): a generated test is formatted and linted (the profile's new `lint`) before it is proven and pinned; the linters' configuration (`lintConfig`) may be edited only after an answer of the operator allows it; and a confirmed finding that must change a pinned test asks for the `regression-test` approval before the implementer is sent round. No node, edge, approval or contract name changes, and without the new settings only the formatting is new, so a 0.48 or 0.49 run moves onto it with `--update-plugin`.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
@@ -185,6 +187,8 @@ The profile supplies, as data:
 | `verification` | Optional (since 0.38.0): `concurrency`, a whole number from 1 to 8, how many verification jobs a round's pending findings are split over ([verifying in parallel](#verifying-findings-in-parallel-0380)); the runner's `maxConcurrentAgentJobs` decides how many run at once | 1 | 1 |
 | `budgets` | Optional run budgets (`agentInvocations`, `jobs`, `decisions`, `corrections`, `waitMs`, `activeMs`, `recoveryReserve`, `probes`), positive integers. `describe` declares them as `defaultBudgets`; intake applies them over the controller's defaults and under the task's own `budgets` ([budgets](budgets.md)) | 6,000 agent calls, 250 jobs, 500 decisions, 100 corrections, 20 h active | 1,800, 250, 350, 30, 10 h |
 | `format` | Optional formatters (since 0.30.0): a list of `{ paths, argv }`, `paths` repository-relative globs (`**` crosses directories; a glob without a slash also matches the base name) and `argv` a command naming `{file}`, which formats that file in place in a prepared checkout. Every matching entry runs, in order. Used on [pinned tests](#formatting-testing-rules-and-pinned-tests-0300); absent, a pin compares exact bytes | none | none |
+| `lint` | Optional linters for test files (since 0.50.0): a list of `{ paths, argv, findingsExit? }`, `paths` and `argv` as in `format`, `argv` naming `{file}` or `{dir}` (the test's directory, `.` at the root); `findingsExit`, the exit codes that mean findings (absent: `[1]`). Every matching entry runs on a generated test [before it is proven and pinned](#linted-pins-and-findings-that-must-change-one-0500), its own fixes kept | none | none |
+| `lintConfig` | Optional list of the files or directories that configure the linters (since 0.50.0). A change to one fails the write scope, whatever the record's scope exceptions say, until an answer of the operator has the line `allowEdit: <path>` ([why](#linted-pins-and-findings-that-must-change-one-0500)) | none | none |
 | `testing` | Optional (since 0.30.0): `rules`, the repository's testing rules (at most 32 texts), which the planner, the implementer and the arbiter follow and an independent check holds every proof test to; `integration`, `{ names, wrapper, convention }`: a regular expression an integration test's name matches, the argv the regression runner's argv is appended to for such a test (it starts the services the test needs and cleans up), and how integration tests are written, for the agents ([testing rules](#testing-rules-and-integration-tests)); with `regression.runners`, an integration runner is an entry of that list instead | none | none |
 | `toolchains` | Optional exact versions of the toolchains the repository's runs need first on `PATH`, name to version (`{ "go": "1.27.4", "kind": "0.31.0" }`; names in lower case, versions exact and written without a leading `v`, at most 8), or, since 0.35.0, the repository file that holds the version (`{ "go": "from:go.mod", "node": "from:.nvmrc" }`), read by GraphLoom at each run's base commit at intake ([§2.1 there](design-toolchains.md#21-a-version-the-repository-names-fromfile)), so a repository's version bump needs no profile edit. `describe` declares them as `GraphDefinition.toolchains`; the task's own `toolchains:` block overrides them name by name, and each resolves only through the operator's toolchains config, which `check` refuses naming the mapped versions when it does not ([per-run toolchains](design-toolchains.md#2-declaration-the-task-file-and-the-graph)) | none | none |
 
@@ -4263,6 +4267,94 @@ The code is `pinProofStep` in `src/graph.ts`, `pinRedRun`, `pinRedProblem` and
 `pinRedJob` in `src/test-first.ts`, and `approvedFindings` in
 `src/pin-conflict.ts`. Tests: `test/arbitrate.test.ts`, "approving the
 change's version of pinned regression tests (0.34.0)".
+
+### Linted pins and findings that must change one (0.50.0)
+
+Decided and built 2027-01-02, after two live runs. In the first a generated
+test was pinned with the comment word "cancelled"; the repository's spelling
+linter then failed on the file, and the implementer, who may not change it,
+added an exception to the linter's configuration, which nothing refused. In the
+second I1's pinned test required three injected panics and a later finding,
+confirmed and upheld by a ruling, asked to drop the count. The implementer
+changed the file, was sent back, restored it and changed it again before the
+operator was asked.
+
+**Formatted and linted before it is proven.** A test the implementer returns,
+and an arbiter's proof test that is to fail, passes the profile's `format` and
+`lint` entries before its RED run (`src/pin-lint.ts`). A linter judges a file
+where it lies, so with a matching `lint` entry the file is written at its own
+path in a prepared, read-only checkout of the candidate, formatted, linted,
+formatted again and read back; what the linters fixed is therefore part of the
+bytes that fail and are pinned. With `format` alone the job is the one of
+0.30.0.
+
+- **A finding** is an exit code in `findingsExit` together with output that
+  names the file. The test is then neither run nor pinned: the implementer gets
+  the output with its next reproduction, within the two reproductions a round
+  has (the arbiter with its one revision).
+- **Anything else is no finding**: another exit code, a timeout, a program that
+  is not there, or findings that name only other files. The test goes on as the
+  formatter left it, the pin records why no linter judged it, and the
+  implementer is told that the repository's own checks are the first to.
+- When the tools changed the file, the implementer is handed the pinned one.
+
+For a Go repository that lints with golangci-lint (exit 1 is findings; a
+configuration or version problem exits 3):
+
+```json
+"format": [{ "paths": ["**/*.go"], "argv": ["gofmt", "-w", "{file}"] }],
+"lint": [{ "paths": ["**/*_test.go"], "argv": ["golangci-lint", "run", "--fix", "--new-from-rev=HEAD", "./{dir}"] }],
+"lintConfig": [".golangci.yml"]
+```
+
+`HEAD` in the checkout is the candidate and the test is not committed there, so
+`--new-from-rev=HEAD` reports on the test alone. `{dir}` lints its package: a
+linter needs the package to check types.
+
+**The linters' configuration is the operator's.** `protectedPaths` was not
+enough, because the implementer opens a protected path itself by giving a reason
+(`scopeExceptions`). Whether the issue asks for such an edit is a matter of
+reading prose, which the plugin cannot judge, and a model that judges it is the
+one that wants the edit. So a changed path under `lintConfig` fails the
+write-scope requirement until an `operator-answer` record of the run has a line
+`allowEdit: <path>` naming it (several separated by commas). The controller
+writes that record only from the operator's own command; no agent, issue or
+comment can, and only the exact line counts. When the issue does ask for the
+edit, the planner or the implementer returns `blocked` and asks for that answer.
+Otherwise the correction tells it to undo the edit, keep the pinned file, and
+return `blocked` naming the pinned test, which raises the `regression-test`
+approval. The paths are not in the job's own write scope: a breach there fails
+the whole job, without a word the implementer could act on.
+
+**A finding that must change a pinned test asks first.** The verifier is given
+the pinned files and answers `pinnedTest`: the file that fixing the finding must
+change, or "" when the finding only cites it, or can be fixed or added to
+elsewhere. It counts only when the finding's comment or a line the verifier
+quoted is in that file (`pinDemands` in `src/pin-conflict.ts`), and a ruling that
+upholds the finding keeps it.
+
+- On reentry, before any reproduction or work, Fix records the question (a
+  read-only command, `pin-conflict`, naming each finding and pin) and stops for
+  the existing `regression-test` approval. The blocker names the finding, the
+  ruling if one upholds it, and the pin. Review sends such a finding back even
+  in a round that did not converge, since the next step is a question.
+- **Approved** (`--input finding=` names the pins, not the finding), the
+  implementer changes the test, and the [0.34.0 proof](#an-approval-moves-the-pin-to-a-proven-version-0340)
+  decides: RED with the pinned finding's fix reverted, then GREEN. An approval
+  that leaves out a pin in question is asked again. Nothing approves by itself.
+- **Declined**, the finding is `deferred`, as a design point the operator
+  declines to rule on: it no longer blocks, nobody is told to change the file,
+  and the pull request lists it with the operator's reason. A decline of an
+  ordinary conflict with the checks, where no finding was asked about, means what
+  it did.
+- A review that still sees the finding after an approved change asks again.
+
+`pinnedTest` is a new required field of `finding-verification-v2`, as `behavioral`
+was in 0.18.0: a run keeps the contract it pinned, so its verifier never gives
+the field. For such a verdict the graph asks when the finding lies wholly in the
+pinned file (its comment and every quoted line), or when its comment does and
+the implementer changed the file. A pin made before 0.50.0, whose test ran as
+it was returned, stays as it is.
 
 ### Arbitrate after a supervisor's question
 

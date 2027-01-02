@@ -261,3 +261,9 @@ export function outOfScope(paths: string[], record: DecisionRecord | undefined, 
   const scope = writeScopeFor(record, profile);
   return paths.filter((p) => !writeScopeAllows(p, scope));
 }
+
+/** The changed paths that configure the repository's linters (`lintConfig`, a file or a directory) and that the operator has not opened (`allowed`, answers.ts). */
+export function lintConfigEdits(paths: readonly string[], profile: Pick<Profile, "lintConfig">, allowed: readonly string[]): string[] {
+  const under = (path: string, list: readonly string[]) => list.some((p) => path === p || path.startsWith(`${p}/`));
+  return paths.filter((p) => under(p, profile.lintConfig ?? []) && !under(p, allowed));
+}

@@ -120,11 +120,23 @@ whose integration tests carry a build tag and need a database):
 }
 ```
 
-The graph formats an arbiter's proof test before it runs and pins it, compares a
+The graph formats every generated test before it runs and pins it, compares a
 pinned regression test with the change's file through the formatter, checks every
 proof test against the rules, and runs every test whose name matches `names`
 through the wrapper with the regression runner's argv appended
 ([formatting, testing rules and pinned tests](../../../docs/design-issue-fix-graph.md#formatting-testing-rules-and-pinned-tests-0300)).
+
+To lint a generated test before it is pinned, and to keep the change from
+loosening the linter instead of fixing what it reports (since 0.50.0), add, for
+golangci-lint:
+
+```json
+"lint": [{ "paths": ["**/*_test.go"], "argv": ["golangci-lint", "run", "--fix", "--new-from-rev=HEAD", "./{dir}"] }],
+"lintConfig": [".golangci.yml"]
+```
+
+Only an answer of yours with the line `allowEdit: .golangci.yml` opens that file
+([linted pins](../../../docs/design-issue-fix-graph.md#linted-pins-and-findings-that-must-change-one-0500)).
 A pinned test the change cannot keep stops for the `regression-test` approval
 (`--input finding=I2,I9` names several); since 0.34.0 an approved finding's pin
 moves to the change's version only once it fails by assertion with the finding's

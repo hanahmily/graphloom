@@ -32,6 +32,7 @@ import {
   formatOutcome,
   formatPath,
   formattersFor,
+  lintersFor,
   GRAPH_VERSION,
   issueFileJson,
   needsReproduction,
@@ -163,6 +164,10 @@ interface Scenario {
   resumeCommand?: string;
   /** What the profile's formatter makes of a file (pin-format-* commands); `undefined` from it fails the formatter. */
   format?: (text: string) => string | undefined;
+  /** What the profile's linter does to a test file (pin-format-lint-* commands): the file it leaves, its exit code and its output. */
+  lint?: (text: string) => { text?: string; exitCode?: number; output?: string; spawnError?: string };
+  /** The operator's answers to a blocked record's question, in order. */
+  answers?: string[];
   /** Revert patches that do not apply to the candidate: the controller records git's message, and no command runs. */
   revertFails?: (patch: string) => boolean;
   /** The base moves once, conflicting in this file; the resolver then writes these bytes. */
@@ -195,6 +200,7 @@ function simulate(s: Scenario, endsAt?: (reason: string) => boolean) {
   const openAttempt: Record<string, boolean> = {};
   const approvals = [...(s.approvals ?? [])];
   const pinApprovals = [...(s.pinApprovals ?? [])];
+  const answers = [...(s.answers ?? [])];
   const supervisor = [...(s.supervisor ?? [])];
   let pathVisits: StageAttempt[] = [{ stageId: "fix", attempt: 1 }];
   attempts.fix = 1;
@@ -396,9 +402,17 @@ function simulate(s: Scenario, endsAt?: (reason: string) => boolean) {
         let exitCode = 0;
         let timedOut = false;
         let text: string | undefined;
-        if (c.id === "pin-format-write") {
+        let stdoutTail = "";
+        let spawnError: string | undefined;
+        if (c.id === "pin-format-write" || c.id === "pin-format-lint-write") {
           formatted = c.argv[5];
-        } else if (c.id === "pin-format-read") {
+        } else if (/^pin-format-lint-\d+$/.test(c.id)) {
+          const r = s.lint?.(formatted ?? "") ?? {};
+          formatted = r.text ?? formatted;
+          exitCode = r.exitCode ?? 0;
+          stdoutTail = r.output ?? "";
+          spawnError = r.spawnError;
+        } else if (c.id === "pin-format-read" || c.id === "pin-format-lint-read") {
           text = formatted ?? "";
         } else if (c.id.startsWith("pin-format-")) {
           const out = s.format !== undefined && formatted !== undefined ? s.format(formatted) : formatted;
@@ -430,11 +444,11 @@ function simulate(s: Scenario, endsAt?: (reason: string) => boolean) {
           text = ranTest(c.argv).vitest ? reportFor(c.argv, outcome) : report(t?.[0] ?? name, outcome);
           exitCode = outcome === "fail" ? 1 : 0;
         }
-        const stdout = c.id === "changes-diff" ? "+- Report a long-running action as running.\n" : "";
+        const stdout = c.id === "changes-diff" ? "+- Report a long-running action as running.\n" : stdoutTail;
         push(
           "command",
           {
-            command: { id: c.id, argv: c.argv, exitCode, ...(timedOut ? { timedOut } : {}), stdoutTail: stdout, stderrTail: "", ...(text !== undefined ? { report: { text, truncated: false } } : {}) },
+            command: { id: c.id, argv: c.argv, exitCode, ...(timedOut ? { timedOut } : {}), stdoutTail: stdout, stderrTail: "", ...(spawnError !== undefined ? { spawnError } : {}), ...(text !== undefined ? { report: { text, truncated: false } } : {}) },
             checkout: { from: checkout.from, base: "base-sha", commit: `c-${op}`, paths: checkout.from === "base" ? (checkout as { paths: string[] }).paths : changed, prepared: true, mutations: [...mutations], phase: "run", ...reverted, ...(written !== undefined ? { written } : {}) },
           },
           job,
@@ -519,6 +533,9 @@ function simulate(s: Scenario, endsAt?: (reason: string) => boolean) {
       const a = pinApprovals.shift()!;
       generation += 1;
       push("other", { type: "operator-approval", approvalId: "regression-test", decision: a.decision, files: [], ...(a.inputs !== undefined ? { inputs: a.inputs } : {}), ...(a.reason !== undefined ? { reason: a.reason } : {}), operator: "maintainer", at: "t", generation }, undefined, "op-pin-approval", false);
+    } else if (action.type === "stop" && action.stop.question !== undefined && answers.length > 0) {
+      generation += 1;
+      push("other", { type: "operator-answer", decision: "answer", questionId: action.stop.question.id, question: action.stop.question.text, text: answers.shift()!, operator: "maintainer", at: "t", generation }, undefined, "op-answer", false);
     } else if (action.type === "stop" && action.stop.reason === "design ruling needs the operator" && approvals.length > 0) {
       const a = approvals.shift()!;
       generation += 1;
@@ -1650,7 +1667,9 @@ describe("formatting, testing rules and pinned tests (0.30.0)", () => {
     const formattedProof = tidy(PROOF_TEXT);
     const sim = simulate(scenario({ fixes: [{ output: RECORD, files: { [PROOF.path]: formattedProof, [SCHEDULER]: FIX_AGAIN } }] }));
     expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-    const [fmt] = formatJobs(sim.jobs);
+    // The implementer's own test was formatted too, before it ran on the reviewed change (since 0.50.0).
+    expect(formatJobs(sim.jobs)[0]).toMatchObject({ stageId: "fix" });
+    const fmt = formatJobs(sim.jobs).find((j) => j.stageId === "arbitrate");
     const [proof] = proofJobs(sim.jobs);
     // The copy is written by the job's first command, after the checkout's preparation, never by the checkout itself.
     expect(fmt).toMatchObject({ stageId: "arbitrate", kind: "command", readOnly: true, checkout: { from: "candidate" } });
@@ -1675,7 +1694,7 @@ describe("formatting, testing rules and pinned tests (0.30.0)", () => {
     const held = simulate(scenario({ fixes: [{ output: RECORD, files: { [PROOF.path]: realigned, [SCHEDULER]: FIX_AGAIN } }] }));
     expect(held.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     expect(held.jobs.filter((j) => j.purpose === "work")).toHaveLength(3);
-    expect(formatJobs(held.jobs).filter((j) => j.stageId === "fix").map((j) => (j.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv[5])).toEqual([tidy(PROOF_TEXT), realigned]);
+    expect(formatJobs(held.jobs).filter((j) => j.stageId === "fix").map((j) => (j.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv[5])).toEqual(["package timestamp\n", tidy(PROOF_TEXT), realigned]);
     // A changed value is not formatting: the change goes back, naming the first differing line.
     const changed = tidy(PROOF_TEXT).replace('!= "running"', '!= "timed out"');
     const back = simulate(scenario({ fixes: [{ output: RECORD, files: { [PROOF.path]: changed, [SCHEDULER]: FIX_AGAIN } }, { output: RECORD, files: { [PROOF.path]: tidy(PROOF_TEXT) } }] }));
@@ -2099,5 +2118,353 @@ describe("regression runners selected per test", () => {
     expect(runsOf(sim.jobs, "finding-test")).toEqual([]);
     const said = [sim.supervised[0]!.reason, assignmentOf(arbiterJobs(sim.jobs)[0]!)].join("\n");
     expect(said).toContain('test "receipt polls" (web/src/receipt.test.ts) matches no regression runner of the profile, so it cannot be run: runner 1 (vitest, tests in files matching `ui/**/*.test.ts`)');
+  });
+});
+
+describe("generated tests are linted before they are pinned (0.50.0)", () => {
+  // The live case: a test pinned with the comment word "cancelled", which the repository's spelling linter refuses.
+  const LINT = [{ paths: ["**/*_test.go"], argv: ["golangci-lint", "run", "--fix", "./{dir}"] }];
+  const LINTED = { ...(BANYANDB as object), lint: LINT, lintConfig: [".golangci.yml"] };
+  const file = "pkg/timestamp/status_running_test.go";
+  const source = (comment: string) => `package timestamp\n\nimport "testing"\n\n// ${comment}\nfunc TestStatusRunningAtLimit(t *testing.T) {\n\tif Status(generatedLimit, true) != "running" {\n\t\tt.Fatal("wrong")\n\t}\n}\n`;
+  const BAD = source("The action is cancelled at the limit.");
+  const GOOD = source("The action is canceled at the limit.");
+  const answer = (content: string, finding = "I1") => ({ output: { reproductions: [{ finding, outcome: "reproduced", test: { path: file, name: "TestStatusRunningAtLimit", content }, attempt: "shown", observed: "--- FAIL" }] } });
+  const FIX_AGAIN = `${FIXED}// tells running apart at the limit\n`;
+  const misspell = (text: string) => (text.includes("cancelled") ? { exitCode: 1, output: `${file}:5:19: \`cancelled\` is a misspelling of \`canceled\` (misspell)` } : {});
+  const scenario = (reproductions: Reply[], fixes: Reply[], extra: Partial<Scenario> = {}): Scenario => ({
+    profile: LINTED,
+    lint: misspell,
+    results: {
+      "decision-record-v2": [...PLAN_AND_FIX(), ...fixes],
+      "code-review-v3": [{ output: pass([FINDING]) }, { output: pass([], [["F1", "still_present"]]) }, { output: pass([], [["I1", "resolved"]]) }],
+      "finding-verification-v2": [{ output: { verdicts: [verdict("F1", "confirmed", { behavioral: true, pinnedTest: "" })] } }],
+      "finding-reproduction-v1": reproductions,
+    },
+    ...extra,
+  });
+  const ids = (j: JobSpec) => ((j.input as { commands?: Array<{ id: string }> }).commands ?? []).map((c) => c.id);
+  const lintJobs = (jobs: JobSpec[]) => jobs.filter((j) => ids(j)[0] === "pin-format-lint-write");
+  const redJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "fix" && j.checkout !== undefined && "write" in j.checkout);
+  const verifies = (jobs: JobSpec[]) => jobs.filter((j) => j.resultSchema === "finding-reproduction-v1");
+  const works = (jobs: JobSpec[]) => jobs.filter((j) => j.purpose === "work");
+
+  it("checks the lint and lintConfig fields and tells every author of a test about the linter", () => {
+    const p = parseProfile(LINTED);
+    expect(lintersFor(p, file)).toHaveLength(1);
+    expect(lintersFor(p, SCHEDULER)).toEqual([]);
+    expect(testingGuidance(p).join("\n")).toContain("- Linting: every test passes the repository's linter (`golangci-lint run --fix ./{dir}` for **/*_test.go)");
+    const bad = (over: object) => () => parseProfile({ ...(BANYANDB as object), ...over });
+    expect(bad({ lint: [] })).toThrow(/lint must list 1 to 16 linters/);
+    expect(bad({ lint: [{ paths: ["*.go"], argv: ["golangci-lint", "run"] }] })).toThrow(/lint\[0\]\.argv must name what to lint as \{file\}/);
+    expect(bad({ lint: [{ ...LINT[0], findingsExit: [0] }] })).toThrow(/findingsExit must list exit codes from 1 to 125/);
+    expect(bad({ lint: [{ ...LINT[0], exit: [1] }] })).toThrow(/lint\[0\]\.exit is not a linter field/);
+    expect(bad({ lintConfig: [] })).toThrow(/lintConfig must list/);
+    expect(bad({ lintConfig: ["../.golangci.yml"] })).toThrow(/lintConfig must list/);
+  });
+
+  it("takes the linter's own fixes before the test runs, so the pinned bytes are the proven ones", () => {
+    const sim = simulate(scenario([answer(BAD)], [{ output: RECORD, files: { [file]: GOOD, [SCHEDULER]: FIX_AGAIN } }], { lint: (text) => ({ text: text.replace("cancelled", "canceled") }) }));
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(lintJobs(sim.jobs)).toHaveLength(1);
+    expect(lintJobs(sim.jobs)[0]).toMatchObject({ stageId: "fix", kind: "command", readOnly: true, checkout: { from: "candidate" }, input: { continueOnFailure: true } });
+    expect((lintJobs(sim.jobs)[0]!.input as { commands: Array<{ argv: string[] }> }).commands[1]!.argv).toEqual(["golangci-lint", "run", "--fix", "./pkg/timestamp"]);
+    expect(redJobs(sim.jobs).map((j) => j.checkout)).toEqual([{ from: "candidate", write: [{ path: file, content: GOOD }] }]);
+    expect(sim.ledger.findings[0]).toMatchObject({ state: "fixed", reproduction: { test: { content: GOOD }, prepared: true } });
+    // The pinned file differs from the one the implementer returned, so it is handed the file.
+    expect(assignmentOf(works(sim.jobs).at(-1)!)).toContain("as the repository's formatter and linter left it");
+    expect(assignmentOf(works(sim.jobs).at(-1)!)).toContain("The action is canceled at the limit.");
+  });
+
+  it("returns a test the linter still refuses to its author, with the output, before anything is run or pinned", () => {
+    const sim = simulate(scenario([answer(BAD), answer(GOOD)], [{ output: RECORD, files: { [file]: GOOD, [SCHEDULER]: FIX_AGAIN } }]));
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(verifies(sim.jobs)).toHaveLength(2);
+    expect(assignmentOf(verifies(sim.jobs)[1]!)).toContain("I1's test was not run or pinned: the repository's linter `golangci-lint run --fix ./pkg/timestamp` reports findings");
+    expect(assignmentOf(verifies(sim.jobs)[1]!)).toContain("`cancelled` is a misspelling of `canceled`");
+    expect(redJobs(sim.jobs)).toHaveLength(1);
+    expect(sim.ledger.findings[0]).toMatchObject({ state: "fixed", reproduction: { test: { content: GOOD } } });
+  });
+
+  it("lints every test of a round before any of them enters a batch", () => {
+    const OTHER = { ...FINDING, start_line: 3, end_line: 3, content: "Status reports ok for a negative elapsed time.", distinct: true };
+    const second = { path: "pkg/timestamp/negative_test.go", name: "TestNegative", content: BAD.replace("TestStatusRunningAtLimit", "TestNegative") };
+    const first = answer(BAD).output.reproductions[0]!;
+    const fixed = (text: string) => text.replace("cancelled", "canceled");
+    const base = scenario([{ output: { reproductions: [first, { ...first, finding: "I2", test: second }] } }], [{ output: RECORD, files: { [file]: GOOD, [second.path]: fixed(second.content), [SCHEDULER]: FIX_AGAIN } }], { lint: (text) => ({ text: fixed(text) }) });
+    base.results["code-review-v3"] = [pass([FINDING, OTHER]), pass([], [["F1", "still_present"], ["F2", "still_present"]]), pass([], [["I1", "resolved"], ["I2", "resolved"]])].map((output) => ({ output }));
+    base.results["finding-verification-v2"] = [{ output: { verdicts: ["F1", "F2"].map((f) => verdict(f, "confirmed", { behavioral: true, pinnedTest: "" })) } }];
+    const sim = simulate(base);
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const red = redJobs(sim.jobs);
+    expect(red.map((j) => j.checkout)).toEqual([{ from: "candidate", write: [{ path: file, content: GOOD }, { path: second.path, content: fixed(second.content) }] }]);
+    expect(lintJobs(sim.jobs)).toHaveLength(2);
+    expect(Math.max(...lintJobs(sim.jobs).map((j) => sim.jobs.indexOf(j)))).toBeLessThan(sim.jobs.indexOf(red[0]!));
+  });
+
+  it("stays within the reproduction limit, then hands the linter's output to the supervisor", () => {
+    expect(() => simulate(scenario([answer(BAD)], []))).toThrow(/no usable test-first reproduction for I1 after 2 reproduction job\(s\).*is a misspelling of/s);
+  });
+
+  it("does not take a linter that could not judge the file for a finding", () => {
+    const cases: Array<ReturnType<NonNullable<Scenario["lint"]>>> = [
+      { exitCode: 3, output: `${file}: can't load config: unsupported version` },
+      { exitCode: 127, output: "golangci-lint: not found" },
+      { exitCode: 1, spawnError: "ENOENT" },
+      // Findings, but in another file: they were there before this test.
+      { exitCode: 1, output: "pkg/timestamp/old_test.go:3: `teh` is a misspelling of `the` (misspell)" },
+    ];
+    for (const result of cases) {
+      const sim = simulate(scenario([answer(BAD)], [{ output: RECORD, files: { [file]: BAD, [SCHEDULER]: FIX_AGAIN } }], { lint: () => result }));
+      expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(verifies(sim.jobs)).toHaveLength(1);
+      expect(sim.ledger.findings[0]!.reproduction).toMatchObject({ test: { content: BAD }, unlinted: expect.stringContaining("golangci-lint run --fix ./pkg/timestamp") });
+      expect(assignmentOf(works(sim.jobs).at(-1)!)).toContain("The repository's linter did not judge the file before it was pinned");
+    }
+  });
+
+  it("reads the exit codes the profile lists as findings", () => {
+    const sim = simulate(scenario([answer(BAD), answer(GOOD)], [{ output: RECORD, files: { [file]: GOOD, [SCHEDULER]: FIX_AGAIN } }], { profile: { ...LINTED, lint: [{ ...LINT[0], argv: ["misspell", "-error", "{file}"], findingsExit: [2] }] }, lint: (text) => ({ ...misspell(text), ...(text.includes("cancelled") ? { exitCode: 2 } : {}) }) }));
+    expect(verifies(sim.jobs)).toHaveLength(2);
+    expect((lintJobs(sim.jobs)[0]!.input as { commands: Array<{ argv: string[] }> }).commands[1]!.argv).toEqual(["misspell", "-error", file]);
+  });
+
+  it("formats before and after the linters with the profile's formatter", () => {
+    const sim = simulate(scenario([answer(GOOD)], [{ output: RECORD, files: { [file]: GOOD, [SCHEDULER]: FIX_AGAIN } }], { profile: { ...LINTED, format: [{ paths: ["**/*.go"], argv: ["gofmt", "-w", "{file}"] }] } }));
+    expect(ids(lintJobs(sim.jobs)[0]!)).toEqual(["pin-format-lint-write", "pin-format-lint-before-1", "pin-format-lint-1", "pin-format-lint-after-1", "pin-format-lint-read"]);
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+  });
+
+  it("runs no linter and no formatter without the settings, as before", () => {
+    const sim = simulate(scenario([answer(BAD)], [{ output: RECORD, files: { [file]: BAD, [SCHEDULER]: FIX_AGAIN } }], { profile: BANYANDB }));
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(sim.jobs.filter((j) => ids(j)[0]?.startsWith("pin-format"))).toEqual([]);
+    expect(sim.ledger.findings[0]!.reproduction).toMatchObject({ test: { content: BAD } });
+  });
+
+  it("keeps a pin made before 0.50.0, whose test ran as it was returned", () => {
+    const raw = simulate(scenario([answer(BAD)], [{ output: RECORD, files: { [file]: BAD, [SCHEDULER]: FIX_AGAIN } }], { profile: BANYANDB }));
+    const ledger = findingLedger(raw.evidence, { receipts: raw.receipts, profile: parseProfile({ ...LINTED, format: [{ paths: ["**/*.go"], argv: ["gofmt", "-w", "{file}"] }] }) });
+    expect(ledger.findings[0]!.reproduction).toMatchObject({ test: { content: BAD }, by: "implementer" });
+    expect(ledger.findings[0]!.claim).toBeUndefined();
+  });
+
+  it("returns an arbiter's proof test with lint findings to the arbiter", () => {
+    const proof = { path: "pkg/timestamp/arbiter_running_test.go", name: "TestArbiterRunning", content: "package timestamp\n\n// cancelled\n", expect: "fail" as const, shows: "Status at the limit while running is wrong." };
+    const clean = { ...proof, content: "package timestamp\n\n// canceled\n" };
+    const base = scenario([{ output: { reproductions: [{ finding: "I1", outcome: "cannot-reproduce", test: { path: "", name: "", content: "" }, attempt: "tried", observed: "passes" }] } }], [{ output: RECORD }, { output: RECORD, files: { [proof.path]: clean.content, [SCHEDULER]: FIX_AGAIN } }]);
+    base.results["design-ruling-v1"] = [{ output: ruling({ ruling: "review-stands", proofTests: [proof] }) }, { output: ruling({ ruling: "review-stands", proofTests: [clean] }) }];
+    const sim = simulate({
+      ...base,
+      lint: (text) => (text.includes("cancelled") ? { exitCode: 1, output: `${proof.path}:3: cancelled is a misspelling` } : {}),
+      proofs: { [proof.name]: "fail" },
+      supervisor: [enter, back, leaveTo("fix"), back],
+    });
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(assignmentOf(arbiterJobs(sim.jobs)[1]!)).toContain("must pass the repository's linter before it can be pinned");
+    expect(sim.ledger.findings[0]!.reproduction).toMatchObject({ by: "R1", test: { content: clean.content } });
+  });
+
+  it("refuses an edit of the linters' configuration, scope exception or not, and says to report blocked with the pinned file", () => {
+    // The implementer grants itself the exception, as it did in the live run; the next pass undoes the edit.
+    const excused = { ...RECORD, scopeExceptions: [{ path: ".golangci.yml", reason: "the pinned test spells cancelled" }] };
+    const sim = simulate(
+      scenario(
+        [answer(BAD)],
+        [
+          { output: excused, files: { [file]: BAD, [SCHEDULER]: FIX_AGAIN, ".golangci.yml": "exclude: cancelled\n" } },
+          { output: { ...RECORD, status: "blocked", summary: `The linter refuses ${file} as pinned.` }, files: { ".golangci.yml": "linters: all\n" } },
+        ],
+        // The profile protects the file too, so the exception is one the decision record may name.
+        { lint: () => ({ exitCode: 3 }), profile: { ...LINTED, protectedPaths: [...PROFILE.protectedPaths, ".golangci.yml"] } },
+      ),
+    );
+    const told = assignmentOf(works(sim.jobs)[2]!);
+    expect(told).toContain("the change edits .golangci.yml, which configures the repository's linters. Undo that edit");
+    expect(told).toContain("leave the pinned file as it is, return status blocked and name the pinned test's file");
+    expect(told).toContain(`the pinned regression tests are ${file} (I1)`);
+    // The implementer then reports blocked, and the operator decides about the test.
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "regression test pin needs the operator" } });
+    // The assignment said so from the start.
+    expect(assignmentOf(works(sim.jobs)[0]!)).toContain("- Do not change .golangci.yml: it configures the repository's linters, and a scope exception does not open it.");
+  });
+
+  it("takes an edit of the linters' configuration only after the operator's answer allows that file", () => {
+    const edited = { ".golangci.yml": "linters: more\n" };
+    const run = (text: string) =>
+      simulate({
+        profile: LINTED,
+        results: {
+          "decision-record-v2": [{ output: RECORD }, { output: { ...RECORD, status: "blocked", summary: "The issue asks for a new linter.", draftComment: "May I edit .golangci.yml, as the issue asks?" } }, { output: RECORD, files: { [SCHEDULER]: FIXED, [SCHEDULER_TEST]: TEST_FILE, "CHANGES.md": CHANGES, ...edited } }],
+          "code-review-v3": [{ output: pass() }],
+        },
+        answers: [text],
+      });
+    expect(run("Yes, the issue asks for it.\nallowEdit: .golangci.yml").decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    // Prose that permits it, or a line for another file, does not.
+    for (const text of ["Yes, edit .golangci.yml as you like.", "allowEdit: .golangci.yaml"]) expect(() => run(text)).toThrow(/edits \.golangci\.yml, which configures the repository's linters/);
+  });
+});
+
+describe("a confirmed finding that must change a pinned test (0.50.0)", () => {
+  // The live case: I1's pinned test requires at least three injected panics; a later finding, confirmed and upheld by a
+  // ruling, asks to drop that count, which only a change of the pinned file can do.
+  const PIN = { path: "pkg/timestamp/panics_test.go", name: "TestInjectedPanics", content: 'package timestamp\n\nimport "testing"\n\nfunc TestInjectedPanics(t *testing.T) {\n\tif injected() < 3 {\n\t\tt.Fatal("fewer than three")\n\t}\n}\n' };
+  const REVISED = PIN.content.replace("injected() < 3", "injected() < 1");
+  const COUNT = { path: PIN.path, start_line: 6, end_line: 8, category: "test", severity: "high", content: "The test requires three injected panics, which the design does not promise.", evidence: "A run with two fails.", distinct: true };
+  const IN_PIN = [{ path: PIN.path, line: 6, text: "if injected() < 3 {" }];
+  const IN_CODE = [{ path: SCHEDULER, line: 5, text: "if running {" }];
+  const FIX_AGAIN = `${FIXED}// tells running apart at the limit\n`;
+  const demanding = (extra: Record<string, unknown> = {}) => verdict("F2", "confirmed", { behavioral: false, quotes: IN_PIN, pinnedTest: PIN.path, ...extra });
+  const revert = { ...RECORD, pinReverts: [{ finding: "I1", patch: SCHEDULER_REVERT }] };
+  const KEPT = { [PIN.path]: PIN.content, [SCHEDULER]: FIX_AGAIN };
+  /** F1 is fixed with its pinned test; the next round raises F2 in `comment`, judged by `second`; `fixes` answer it. */
+  const scenario = (fixes: Reply[], extra: { second?: object; comment?: object; last?: object[] } & Partial<Scenario> = {}): Scenario => {
+    const { second = demanding(), comment = COUNT, last = [pass([], [["I2", "resolved"]])], ...rest } = extra;
+    return {
+      results: {
+        "decision-record-v2": [...PLAN_AND_FIX(), { output: RECORD, files: KEPT }, ...fixes],
+        "code-review-v3": [pass([FINDING]), pass([], [["F1", "still_present"]]), pass([comment], [["I1", "resolved"]]), pass([], [["F2", "still_present"]]), ...last].map((output) => ({ output })),
+        "finding-verification-v2": [{ output: { verdicts: [verdict("F1", "confirmed", { behavioral: true, pinnedTest: "" })] } }, { output: { verdicts: [second] } }],
+        "finding-reproduction-v1": [{ output: { reproductions: [{ finding: "I1", outcome: "reproduced", test: PIN, attempt: "shown", observed: "--- FAIL" }] } }],
+      },
+      resumeCommand: "graphloom hub resume s-1",
+      ...rest,
+    };
+  };
+  type Sim = ReturnType<typeof simulate>;
+  const pinStops = (sim: Sim) => sim.decisions.flatMap((d) => (d.action.type === "stop" && d.action.stop.reason === "regression test pin needs the operator" ? [d.action.stop.blocker ?? ""] : []));
+  const works = (sim: Sim) => sim.jobs.filter((j) => j.purpose === "work");
+  const reverted = (sim: Sim) => sim.jobs.filter((j) => j.checkout !== undefined && "revertPatch" in j.checkout);
+  const DONE = { type: "stop", stop: { reason: "complete" } };
+  const WAITS = { type: "stop", stop: { reason: "regression test pin needs the operator" } };
+
+  it("asks the operator before the implementer is sent round, naming the finding and the pin", () => {
+    const sim = simulate(scenario([]));
+    expect(sim.decision.action).toMatchObject(WAITS);
+    // The plan's implementation and I1's fix: no round was spent on I2.
+    expect(works(sim)).toHaveLength(2);
+    const [blocker] = pinStops(sim);
+    expect(blocker).toContain(`Conflict: I2 (${PIN.path}:6, confirmed by the verifier) needs a change to I1's ${PIN.path}: The test requires three injected panics`);
+    expect(blocker).toContain('graphloom hub resume s-1 --approve regression-test --input finding=I1 --input note="…"');
+    expect(blocker).toContain('I2 is then left open and listed in the pull request: graphloom hub resume s-1 --decline regression-test --reason "…"');
+    // The verifier was told which files are pinned.
+    const asked = sim.jobs.filter((j) => j.resultSchema === "finding-verification-v2").map(assignmentOf);
+    expect(asked[0]).toContain("No regression test is pinned in this run");
+    expect(asked[1]).toContain(`- ${PIN.path} (pinned for F1)`);
+  });
+
+  it("after the approval proves the revised test without the fix and on the change, then moves the pin", () => {
+    const sim = simulate(scenario([{ output: revert, files: { [PIN.path]: REVISED } }], { pinApprovals: [{ decision: "approve", inputs: { finding: "I1", note: "one is enough" } }] }));
+    expect(sim.decision.action).toMatchObject(DONE);
+    expect(pinStops(sim)).toHaveLength(1);
+    expect(works(sim)).toHaveLength(3);
+    const told = assignmentOf(works(sim)[2]!);
+    expect(told).toContain(`The operator (maintainer) approved replacing the pinned regression test(s) I1 (${PIN.path}) with your version: one is enough`);
+    expect(told).toContain('Add "pinReverts" to your decision record');
+    expect(reverted(sim)).toHaveLength(1);
+    expect(sim.ledger.findings.map((f) => f.state)).toEqual(["fixed", "fixed"]);
+    expect(sim.ledger.findings[0]!.reproduction).toMatchObject({ test: { content: REVISED }, approved: { operator: "maintainer", red: expect.any(String) } });
+  });
+
+  it("does not move the pin when the revised test passes without the fix, or fails on the change", () => {
+    const again = simulate(scenario([{ output: revert, files: { [PIN.path]: REVISED } }], { pinApprovals: [{ decision: "approve", inputs: { finding: "I1" } }], findingTests: { [PIN.name]: { reverted: "pass" } } }));
+    expect(again.decision.action).toMatchObject(WAITS);
+    expect(pinStops(again).at(-1)).toContain("was to fail by assertion on the change with I1's fix reverted, but its run reports passed");
+    expect(again.ledger.findings[0]!.reproduction).toMatchObject({ test: { content: PIN.content } });
+  });
+
+  it("leaves the finding open on a decline: no further question, no round, and the pull request lists it", () => {
+    const sim = simulate(scenario([{ output: RECORD }], { pinApprovals: [{ decision: "decline", reason: "three is the contract" }], last: [pass()] }));
+    expect(sim.decision.action).toMatchObject(DONE);
+    expect(pinStops(sim)).toHaveLength(1);
+    expect(works(sim)).toHaveLength(3);
+    const told = assignmentOf(works(sim)[2]!);
+    expect(told).toContain(`keeps the pinned regression test(s) I1 (${PIN.path}) as pinned: three is the contract`);
+    expect(told).toContain("I2 would change a pinned test, so the operator leaves it open");
+    expect(told).toContain("without changing code");
+    expect(sim.ledger.findings.map((f) => f.state)).toEqual(["fixed", "deferred"]);
+    expect(sim.files[PIN.path]).toBe(PIN.content);
+    expect(sim.body).toContain("Should the pinned regression test of I1");
+    expect(sim.body).toContain("The operator: three is the contract");
+  });
+
+  it("names the ruling that upholds the finding, and asks after it", () => {
+    const disputed = demanding({ designLevel: true, designBasis: "Whether three panics are promised is the issue's design call." });
+    const base = scenario([], { second: disputed });
+    base.results["code-review-v3"] = [pass([FINDING]), pass([], [["F1", "still_present"]]), pass([COUNT], [["I1", "resolved"]]), pass([], [["F2", "still_present"]])].map((output) => ({ output }));
+    base.results["design-ruling-v1"] = [{ output: ruling({ finding: "F2", ruling: "review-stands", code: [{ path: PIN.path, line: 6, quote: "if injected() < 3 {" }] }) }];
+    const sim = simulate({ ...base, supervisor: [enter, back, leaveTo("fix"), back] });
+    expect(sim.decision.action).toMatchObject(WAITS);
+    expect(works(sim)).toHaveLength(2);
+    expect(pinStops(sim)[0]).toContain("upheld by design ruling R1");
+  });
+
+  it("does not ask for a finding that only cites the pinned test, or whose fix goes elsewhere", () => {
+    // Without a question for the operator, a round that confirms as many findings as the last goes to the supervisor.
+    const supervisor = [leaveTo("fix"), back];
+    const fixes = [{ output: RECORD, files: { [SCHEDULER]: `${FIX_AGAIN}// again\n` } }];
+    const cases: Array<{ comment: object; second: object }> = [
+      // Production code is wrong; the pinned test is quoted as evidence.
+      { comment: { ...COUNT, path: SCHEDULER, start_line: 2, end_line: 2 }, second: demanding({ quotes: [...IN_CODE, ...IN_PIN], pinnedTest: "" }) },
+      // It is raised on the pinned file, but what is missing can be added in another one.
+      { comment: COUNT, second: demanding({ pinnedTest: "" }) },
+      // The verifier names the file, but neither the finding nor a quote is in it.
+      { comment: { ...COUNT, path: SCHEDULER, start_line: 2, end_line: 2 }, second: demanding({ quotes: IN_CODE }) },
+      // It names a file that is not pinned.
+      { comment: COUNT, second: demanding({ pinnedTest: SCHEDULER_TEST }) },
+      // A run that pinned the result contract before the field: cited beside other code.
+      { comment: COUNT, second: demanding({ quotes: [...IN_CODE, ...IN_PIN], pinnedTest: undefined }) },
+      { comment: { ...COUNT, path: SCHEDULER, start_line: 2, end_line: 2 }, second: demanding({ quotes: IN_PIN, pinnedTest: undefined }) },
+    ];
+    for (const c of cases) {
+      const sim = simulate(scenario(fixes, { ...c, supervisor: [...supervisor] }));
+      expect(sim.decision.action).toMatchObject(DONE);
+      expect(pinStops(sim)).toEqual([]);
+      expect(works(sim)).toHaveLength(3);
+    }
+  });
+
+  it("asks without the field when the finding lies wholly in the pinned file (a run begun before 0.50.0)", () => {
+    const sim = simulate(scenario([], { second: demanding({ pinnedTest: undefined }) }));
+    expect(sim.decision.action).toMatchObject(WAITS);
+    expect(works(sim)).toHaveLength(2);
+  });
+
+  it("asks at once when the implementer changed the pinned file for such a finding, instead of having it restored", () => {
+    const sim = simulate(scenario([{ output: RECORD, files: { [PIN.path]: REVISED } }, { output: revert }], { second: demanding({ quotes: [...IN_CODE, ...IN_PIN], pinnedTest: undefined }), supervisor: [leaveTo("fix"), back], pinApprovals: [{ decision: "approve", inputs: { finding: "I1" } }] }));
+    expect(sim.decision.action).toMatchObject(DONE);
+    expect(pinStops(sim)).toHaveLength(1);
+    expect(works(sim)).toHaveLength(4);
+    expect(works(sim).some((j) => assignmentOf(j).includes("restore the pinned bytes"))).toBe(false);
+    expect(sim.ledger.findings[0]!.reproduction!.test.content).toBe(REVISED);
+  });
+
+  it("sends back a change of the pinned file the verifier says the finding does not need", () => {
+    const sim = simulate(scenario([{ output: RECORD, files: { [PIN.path]: REVISED } }, { output: RECORD, files: { [PIN.path]: PIN.content, [SCHEDULER]: `${FIX_AGAIN}// again\n` } }], { second: demanding({ pinnedTest: "" }), supervisor: [leaveTo("fix"), back] }));
+    expect(sim.decision.action).toMatchObject(DONE);
+    expect(pinStops(sim)).toEqual([]);
+    expect(assignmentOf(works(sim)[3]!)).toContain("restore the pinned bytes");
+  });
+
+  it("asks again when the approval names the finding instead of the pin", () => {
+    const sim = simulate(scenario([], { pinApprovals: [{ decision: "approve", inputs: { finding: "I2" } }] }));
+    expect(sim.decision.action).toMatchObject(WAITS);
+    expect(pinStops(sim)).toHaveLength(2);
+    expect(pinStops(sim)[1]).toContain("the last approval does not name I1, whose pinned test is in question");
+    expect(works(sim)).toHaveLength(2);
+  });
+
+  it("leaves the finding open when the operator declines after an approved version was not proven", () => {
+    const sim = simulate(
+      scenario([{ output: revert, files: { [PIN.path]: REVISED } }, { output: revert }, { output: RECORD, files: { [PIN.path]: PIN.content } }], {
+        pinApprovals: [{ decision: "approve", inputs: { finding: "I1" } }, { decision: "decline", reason: "then keep it" }],
+        findingTests: { [PIN.name]: { reverted: "pass" } },
+        last: [pass()],
+      }),
+    );
+    expect(sim.decision.action).toMatchObject(DONE);
+    expect(sim.ledger.findings.map((f) => f.state)).toEqual(["fixed", "deferred"]);
+    expect(sim.ledger.findings[0]!.reproduction!.pending).toBeUndefined();
   });
 });

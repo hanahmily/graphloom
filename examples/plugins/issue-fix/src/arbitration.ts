@@ -13,7 +13,6 @@ import type { EvidenceRecord } from "@graphloom/sdk";
 import { ARBITRATE_STAGE, COMMAND } from "./constants.js";
 import { issueSnapshot, latestCheckoutRun, producer, type AgentRun } from "./evidence.js";
 import { designConflicts, findingLedger, type Finding, type FindingLedger, type LedgerOptions } from "./findings.js";
-import { formatOutcome } from "./format.js";
 import type { Profile } from "./profile.js";
 import { hasTestingRules, proofRulesProblems, proofRulesRuns } from "./proof-rules.js";
 import { fileIndex } from "./review-common.js";
@@ -26,6 +25,7 @@ import {
   designPointOf,
   parseArbiterResult,
   pinnedTexts,
+  proofForm,
   proofProblem,
   proofRun,
   rulingApproval,
@@ -117,8 +117,11 @@ export function judgeArbiterRun(arb: Arbitration, at: { run: AgentRun; index: nu
   if (result.ruling === "undecidable") return { kind: "undecidable", result };
   if (check.observe.length > 0) return { kind: "observe", paths: check.observe, result };
   // Formatted before they run, so the bytes that run are the bytes a review-stands ruling pins (format.ts).
-  const unformatted = result.proofTests.filter((t) => formatOutcome(args.evidence, args.profile, t.path, t.content, args.digest).kind === "pending");
+  const forms = result.proofTests.map((t) => ({ t, form: proofForm(args.evidence, args.profile, t, args.digest) }));
+  const unformatted = forms.filter((x) => x.form.kind === "pending").map((x) => x.t);
   if (unformatted.length > 0) return { kind: "format", tests: unformatted, result };
+  const linted = forms.flatMap((x) => (x.form.kind === "refused" ? [`proof test ${x.t.name} (${x.t.path}) must pass the repository's linter before it can be pinned: ${x.form.why}`] : []));
+  if (linted.length > 0) return { kind: "problems", problems: linted, result };
   // Held to the repository's testing rules by an independent check, after this run of the arbiter.
   if (result.proofTests.length > 0 && hasTestingRules(args.profile)) {
     const check = proofRulesRuns(args.evidence.slice(at.index + 1)).at(-1);

@@ -12,6 +12,7 @@ import { checkoutWriteDigest, checkoutWritePathProblem, MAX_CHECKOUT_WRITE_BYTES
 import { ARBITRATE_STAGE, COMMAND, DESIGN_RULING_APPROVAL, REQUIREMENT_RULING } from "./constants.js";
 import { contextDocuments, readContext } from "./context.js";
 import { formattedContent } from "./format.js";
+import { pinForm, type PinForm } from "./pin-lint.js";
 import { agentRuns, commandRuns, describeCommand, issueComments, producer, succeeded, type AgentRun, type CommandRun, type Issue, type IssueComment } from "./evidence.js";
 import { issueCommand } from "./issues.js";
 import { harnessName, isTestPath, principlesRef, type Profile } from "./profile.js";
@@ -326,11 +327,21 @@ export function proofTestRef(profile: Profile, t: Pick<ProofTest, "path" | "name
 }
 
 /**
- * The bytes a proof test runs and is pinned with: the arbiter's content as the
- * profile's formatter leaves it, once the graph formatted it (format.ts); the
- * arbiter's own bytes when no formatter applies or formatting failed.
+ * Where a proof test stands before it runs: as the profile's formatter leaves
+ * it (format.ts), and one that is to fail, which a ruling may pin, as its
+ * linters leave it too (pin-lint.ts).
  */
-export const proofContent = (evidence: EvidenceRecord[], profile: Profile, t: Pick<ProofTest, "path" | "content">, digest: string | undefined): string => formattedContent(evidence, profile, t.path, t.content, digest);
+export const proofForm = (evidence: EvidenceRecord[], profile: Profile, t: Pick<ProofTest, "path" | "content" | "expect">, digest: string | undefined): PinForm => pinForm(evidence, proofTools(profile, t), t.path, t.content, digest);
+
+/** The tools a proof test passes: no linter for one that is never pinned. */
+export const proofTools = (profile: Profile, t: Pick<ProofTest, "expect">): Pick<Profile, "format" | "lint"> => ({ ...(profile.format !== undefined ? { format: profile.format } : {}), ...(profile.lint !== undefined && t.expect === "fail" ? { lint: profile.lint } : {}) });
+
+/** The bytes a proof test runs and is pinned with: `proofForm`'s, or the arbiter's own until they are made. */
+export function proofContent(evidence: EvidenceRecord[], profile: Profile, t: Pick<ProofTest, "path" | "content" | "expect">, digest: string | undefined): string {
+  const form = proofForm(evidence, profile, t, digest);
+  // A ruling accepted before the linter was declared keeps the formatted bytes it ran with.
+  return form.kind === "ready" ? form.text : formattedContent(evidence, profile, t.path, t.content, digest);
+}
 
 /** The newest run of `t`, after the record at `after`: its regression command in a candidate checkout of `digest` with exactly its bytes (formatted) added. */
 export function proofRun(evidence: EvidenceRecord[], profile: Profile, t: ProofTest, digest: string | undefined, after: number): CommandRun | undefined {
@@ -394,7 +405,7 @@ export interface Ruling {
   digest?: string;
 }
 
-/** A design point the operator declined to rule on: it no longer blocks, and the pull request lists it with both cases. */
+/** A design point the operator declined to rule on, or (since 0.50.0) a finding whose fix would change a pinned test the operator keeps: it no longer blocks, and the pull request lists it with both cases. */
 export interface DeferredPoint {
   finding: string;
   question: string;
@@ -402,7 +413,8 @@ export interface DeferredPoint {
   review: string;
   reason?: string;
   source: string;
-  receipt: string;
+  /** The Arbitrate receipt of a declined ruling; absent for a pinned test the operator keeps. */
+  receipt?: string;
 }
 
 /** Who decided a ruling, as people read it. */

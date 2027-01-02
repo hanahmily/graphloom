@@ -121,7 +121,7 @@ export const VERIFICATION_SCHEMA = JSON.stringify({
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["finding", "verdict", "reason", "quotes", "behavioral", "designLevel", "designBasis", "ruling"],
+        required: ["finding", "verdict", "reason", "quotes", "behavioral", "designLevel", "designBasis", "ruling", "pinnedTest"],
         properties: {
           finding: { type: "string" },
           verdict: { type: "string", enum: VERDICTS },
@@ -131,6 +131,7 @@ export const VERIFICATION_SCHEMA = JSON.stringify({
           designLevel: { type: "boolean" },
           designBasis: { type: "string" },
           ruling: { type: "string" },
+          pinnedTest: { type: "string" },
         },
       },
     },
@@ -148,6 +149,11 @@ export interface ParsedVerdict {
   designBasis?: string;
   /** The ruling a refutation cites, `R<n>`. */
   ruling?: string;
+  /**
+   * The pinned regression test file fixing the finding must change, "" when none (since 0.50.0). Undefined in a run that
+   * pinned the result contract before the field was added: the verifier was never asked.
+   */
+  pinnedTest?: string;
 }
 
 /** The verifier's verdicts by finding; conflicting verdicts for one finding count as uncertain. */
@@ -171,6 +177,7 @@ export function parseVerification(output: unknown): { verdicts: Map<string, Pars
       // A design-level finding is never behavioral: it keeps going to Arbitrate.
       ...(v.behavioral === true && !designLevel ? { behavioral: true } : {}),
       ...(designLevel ? { designLevel: true, designBasis: typeof v.designBasis === "string" ? v.designBasis.trim() : "" } : {}),
+      ...(typeof v.pinnedTest === "string" ? { pinnedTest: v.pinnedTest.trim() } : {}),
       ...(typeof v.ruling === "string" && /^R\d+$/.test(v.ruling.trim()) ? { ruling: v.ruling.trim() } : {}),
     };
     verdicts.set(
