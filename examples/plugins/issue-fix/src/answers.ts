@@ -47,6 +47,18 @@ export function operatorAnswers(evidence: readonly EvidenceRecord[]): OperatorAn
   return answers;
 }
 
+/** The line of an operator's answer that opens lint configuration to the change: `allowEdit: .golangci.yml`, several separated by commas. */
+const ALLOW_EDIT = /^\s*allowEdit:(.*)$/gm;
+
+/**
+ * The `lintConfig` paths the operator opened in this run. Only an `operator-answer` record counts, which the controller
+ * writes from the operator's own command, and only its exact line: no agent, issue or comment can open one, and no
+ * prose is read.
+ */
+export function allowedEdits(evidence: readonly EvidenceRecord[]): string[] {
+  return operatorAnswers(evidence).flatMap((a) => [...a.text.matchAll(ALLOW_EDIT)].flatMap((m) => m[1]!.split(",").map((p) => p.trim().replace(/^`|`$/g, "")).filter((p) => p !== "")));
+}
+
 /** One operator answer as an assignment states it: the question, the answer and who gave it. */
 export interface StandingAnswer {
   questionId: string;

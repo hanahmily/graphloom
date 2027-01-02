@@ -255,7 +255,7 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
         // would be a repeated proposal with nothing new learned (the controller stops those), so the second verdict says more.
         if (job.resultSchema === "finding-verification-v2" && (verifications += 1) === 2) {
           const quotes = [{ path: "pkg/timestamp/scheduler.go", line: 7, text: "if running {" }, { path: "pkg/timestamp/scheduler.go", line: 8, text: 'return "running"' }];
-          const output = { verdicts: [{ finding: /^- (F\d+) /m.exec((job.input as { assignment: string }).assignment)?.[1] ?? "F2", verdict: "refuted", reason: "On the reworked change too, Status returns running before it checks the limit.", quotes, behavioral: false, designLevel: false, designBasis: "", ruling: "" }] };
+          const output = { verdicts: [{ finding: /^- (F\d+) /m.exec((job.input as { assignment: string }).assignment)?.[1] ?? "F2", verdict: "refuted", reason: "On the reworked change too, Status returns running before it checks the limit.", quotes, behavioral: false, designLevel: false, designBasis: "", ruling: "", pinnedTest: "" }] };
           return { status: "ok", summary: "verified", runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation, evidence: [{ kind: "other", payload: { codingAgent: { harness: "claude-code", status: "completed", output } } }] };
         }
         const result = await agents.runJob(job, ctx);

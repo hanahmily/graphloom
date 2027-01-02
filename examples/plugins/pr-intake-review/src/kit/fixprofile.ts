@@ -282,6 +282,18 @@ export interface ProfileData {
    * formatter normalizes still holds. Absent: pins compare exact bytes.
    */
   format?: FormatterEntry[];
+  /**
+   * The repository's linters for test files (docs/design-issue-fix-graph.md, "Linted before a test is pinned"): every
+   * entry matching a generated test runs on it in a prepared checkout of the change, before the test is proven and
+   * pinned. Fixes a linter writes are kept; what it still reports goes back to the test's author. Absent: not linted.
+   */
+  lint?: LinterEntry[];
+  /**
+   * The files (or directories) that configure the repository's linters. The change may edit one only when the operator
+   * allows it in this run, in an answer with the line `allowEdit: <path>`: a decision record's scope exception does not
+   * open them. Absent: they are files like any other.
+   */
+  lintConfig?: string[];
   /** How this repository's tests must be written and run (docs/design-issue-fix-graph.md, "Testing rules"). */
   testing?: TestingRules;
 }
@@ -290,6 +302,19 @@ export interface ProfileData {
 export interface FormatterEntry {
   paths: string[];
   argv: string[];
+}
+
+/**
+ * One `lint` entry, shaped like a `format` entry: in `argv`, `{file}` is the
+ * test file's path and `{dir}` its directory (`.` at the repository root), both
+ * relative to the repository. `findingsExit` lists the exit codes that mean the
+ * linter ran and reports findings (absent: 1); any other failure means it could
+ * not run.
+ */
+export interface LinterEntry {
+  paths: string[];
+  argv: string[];
+  findingsExit?: number[];
 }
 
 /**
@@ -658,6 +683,11 @@ export function parseProfile(config: unknown): Profile {
     `agent.timeoutContinuations must be a whole number from 0 to ${MAX_TIMEOUT_CONTINUATIONS}`,
   );
   checkFormat(p.format);
+  checkLint(p.lint);
+  need(
+    p.lintConfig === undefined || (isStrings(p.lintConfig) && (p.lintConfig as string[]).length > 0 && (p.lintConfig as string[]).length <= 32 && (p.lintConfig as string[]).every(repositoryPath)),
+    'lintConfig must list 1 to 32 repository-relative paths, without "..", "." or empty segments, such as [".golangci.yml"]',
+  );
   const testing = checkTesting(p.testing);
   const entries = checkRunners(regression, testing);
   const data = structuredClone(p) as unknown as ProfileData;
@@ -678,6 +708,28 @@ export function parseProfile(config: unknown): Profile {
 
 /** The command ids the graph's formatter jobs use: a profile command may not start with this prefix. */
 export const FORMAT_COMMAND_PREFIX = "pin-format";
+
+/** A path or glob relative to the repository, without `..`, `.` or empty segments. */
+const repositoryPath = (g: string): boolean => g.length > 0 && g.length <= 512 && !g.startsWith("!") && !g.split("/").some((part) => part === ".." || part === "." || part === "");
+
+/** `lint`, checked like `format`; an entry names `{file}` or `{dir}`. */
+function checkLint(raw: unknown): void {
+  if (raw === undefined) return;
+  need(Array.isArray(raw) && raw.length > 0 && raw.length <= 16, 'lint must list 1 to 16 linters, each { "paths": ["**/*_test.go"], "argv": ["lint", "{file}"], "findingsExit": [1] }');
+  (raw as unknown[]).forEach((entry, i) => {
+    const where = `lint[${i}]`;
+    need(isObject(entry), `${where} must be an object`);
+    const l = entry as Record<string, unknown>;
+    for (const key of Object.keys(l)) need(key === "paths" || key === "argv" || key === "findingsExit", `${where}.${key} is not a linter field; they are paths, argv and findingsExit`);
+    need(isStrings(l.paths) && (l.paths as string[]).length > 0 && (l.paths as string[]).length <= 32 && (l.paths as string[]).every(repositoryPath), `${where}.paths must list 1 to 32 repository-relative globs, without "..", "." or empty segments`);
+    need(Array.isArray(l.argv) && l.argv.length > 0 && l.argv.length <= 64 && l.argv.every((a) => typeof a === "string") && (l.argv[0] as string).trim() !== "", `${where}.argv must be a non-empty list of strings that starts with a program`);
+    need((l.argv as string[]).some((a) => a.includes("{file}") || a.includes("{dir}")), `${where}.argv must name what to lint as {file} (the test file) or {dir} (its directory)`);
+    need(
+      l.findingsExit === undefined || (Array.isArray(l.findingsExit) && l.findingsExit.length > 0 && l.findingsExit.every((n) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 125)),
+      `${where}.findingsExit must list exit codes from 1 to 125: those that mean the linter ran and reports findings`,
+    );
+  });
+}
 
 /** `format`, checked: 1 to 16 entries, each with repository-relative globs and an argv naming `{file}`. */
 function checkFormat(raw: unknown): void {
@@ -838,13 +890,18 @@ export function formattersFor(profile: Pick<ProfileData, "format">, path: string
   return (profile.format ?? []).filter((f) => matchesGeneratedGlob(f.paths, path));
 }
 
-/** The formatters for `path` as people read them, such as `gofmt -w {file}`. */
-export const describeFormatters = (entries: readonly FormatterEntry[]): string => listAnd(entries.map((f) => `\`${f.argv.join(" ")}\``));
+/** The linters for the test file `path`, in declaration order; empty when none matches or the profile declares none. */
+export function lintersFor(profile: Pick<ProfileData, "lint">, path: string): LinterEntry[] {
+  return (profile.lint ?? []).filter((l) => matchesGeneratedGlob(l.paths, path));
+}
+
+/** The formatters for `path` as people read them, such as `gofmt -w {file}`; or linters. */
+export const describeFormatters = (entries: ReadonlyArray<Pick<FormatterEntry, "argv">>): string => listAnd(entries.map((f) => `\`${f.argv.join(" ")}\``));
 
 /**
  * What the agents that write tests are told about this repository's testing
- * rules and its formatters: lines for an assignment, empty when the profile
- * declares neither. The runners, with an integration runner's convention, are
+ * rules, its formatters and its linters: lines for an assignment, empty when the profile
+ * declares none. The runners, with an integration runner's convention, are
  * `runnerGuidance`.
  */
 export function testingGuidance(profile: Profile): string[] {
@@ -852,6 +909,9 @@ export function testingGuidance(profile: Profile): string[] {
     ...profile.testingRules.map((r) => `- ${r}`),
     ...(profile.format !== undefined
       ? [`- Formatting: write every file as the repository's formatter leaves it (${profile.format.map((f) => `${describeFormatters([f])} for ${f.paths.join(", ")}`).join("; ")}); the controller formats a proof test with it before running and pinning it.`]
+      : []),
+    ...(profile.lint !== undefined
+      ? [`- Linting: every test passes the repository's linter (${profile.lint.map((l) => `${describeFormatters([l])} for ${l.paths.join(", ")}`).join("; ")}); the controller lints a test that is to be pinned before it runs it, and returns one with findings to its author.`]
       : []),
   ];
   return lines.length > 0 ? ["The repository's testing rules, which every test you write follows:", ...lines] : [];

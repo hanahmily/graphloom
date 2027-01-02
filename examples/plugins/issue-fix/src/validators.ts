@@ -3,7 +3,8 @@
 
 import { evidenceOriginOf, isGraphOwn, type AgentSessionView, type EvidenceRecord, type ValidationInput, type ValidationResult, type Validator } from "@graphloom/sdk";
 import { ARBITRATE_STAGE, COMMAND, FIX_STAGE, IMPLEMENTER_JOB, REVIEW_STAGE } from "./constants.js";
-import { decisionProblems, outOfScope, parseDecisionRecord, type DecisionRecord } from "./decision-record.js";
+import { allowedEdits } from "./answers.js";
+import { decisionProblems, lintConfigEdits, outOfScope, parseDecisionRecord, type DecisionRecord } from "./decision-record.js";
 import {
   agentRuns,
   chronological,
@@ -322,11 +323,20 @@ export const builds: Validator = profiled((input, profile) => {
   return problems.length === 0 ? passed(`${ids.join(", ")} pass on the change`) : failed(problems.join("; "));
 });
 
+/** What a change that edits the linters' configuration without the operator's word is told. */
+const lintConfigProblem = (paths: string[]): string =>
+  `the change edits ${paths.join(", ")}, which configures the repository's linters. Undo that edit: a check is passed by changing the code, not the linter, and a scope exception does not open this file. ` +
+  `If a linter refuses a pinned regression test, leave the pinned file as it is, return status blocked and name the pinned test's file and the linter's message: the operator then decides about the test. ` +
+  `If the issue itself asks for this configuration change, return status blocked with a draftComment asking the operator to allow it with an answer that has the line "allowEdit: ${paths.join(", ")}".`;
+
 export const inScope: Validator = profiled((input, profile) => {
   const green = latestCheckoutRun(input.evidence, COMMAND.regression, "candidate", input.candidateDigest);
   if (green === undefined) return inconclusive("the current change has not been checked out");
   const { record } = decisionsOf(input);
-  const outside = outOfScope(green.checkout!.paths, record, profile);
+  // A scope exception is the implementer's own word, so it does not open the linters' configuration: only the operator's answer does.
+  const config = lintConfigEdits(green.checkout!.paths, profile, allowedEdits([...(input.history ?? []), ...input.evidence]));
+  const outside = outOfScope(green.checkout!.paths, record, profile).filter((p) => !config.includes(p));
+  if (config.length > 0) return failed(`${lintConfigProblem(config)}${outside.length > 0 ? ` Also changed outside the write scope: ${outside.join(", ")}` : ""}`);
   return outside.length === 0 ? passed(`${green.checkout!.paths.length} changed paths are within the write scope`) : failed(`changed outside the write scope: ${outside.join(", ")}`);
 });
 

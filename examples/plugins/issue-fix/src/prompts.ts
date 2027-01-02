@@ -72,6 +72,15 @@ function contextSection(context: ContextDocument[] | undefined): string[] {
 /** The issue and the operator's request (run-context.ts) as a block of a prompt. */
 const governingSection = (lines: string[] | undefined): string[] => (lines !== undefined && lines.length > 0 ? ["", ...lines, ""] : []);
 
+/** The linters' configuration is the operator's to open, not a scope exception's (`lintConfig`); nothing when the profile names none. */
+function lintConfigNote(profile: Profile): string[] {
+  if (profile.lintConfig === undefined) return [];
+  const files = profile.lintConfig.join(", ");
+  return [
+    `- Do not change ${files}: ${profile.lintConfig.length > 1 ? "they configure" : "it configures"} the repository's linters, and a scope exception does not open ${profile.lintConfig.length > 1 ? "them" : "it"}. When a linter refuses a pinned regression test, return status blocked and name the test's file. Only when the issue itself asks for a change there and no operator answer allows it yet, return status blocked with a draftComment asking the operator to answer with the line \`allowEdit: <path>\`.`,
+  ];
+}
+
 export function planInstruction(profile: Profile, args: { issue: number; request: string; snapshot: string; context?: ContextDocument[]; answers?: readonly OperatorAnswer[] }): string {
   const e2e = profile.planning.e2e !== undefined ? `needsE2E when the behaviour needs ${profile.planning.e2e}, ` : "";
   return [
@@ -102,6 +111,7 @@ export function planInstruction(profile: Profile, args: { issue: number; request
     `- openQuestions for maintainers, followUps, ${e2e}and title for the pull request.`,
     ACCEPTANCE_FIELD + ((args.context ?? []).length > 0 ? " Where the issue defers to a context document, one item per requirement of that document the issue assigns to this change; an item's text may cite the document by its name." : ""),
     ...(enforcedProtectedPaths(profile).length > 0 ? [`- scopeExceptions: only when the fix must change ${enforcedProtectedPaths(profile).join(", ")}, with the reason; name the protected path itself or the files under a protected directory the fix changes.`] : []),
+    ...lintConfigNote(profile),
   ].join("\n");
 }
 
@@ -310,6 +320,7 @@ export function implementInstruction(
     `- Change the production caller (${plan.productionCaller ?? "name it"}) so the test passes. ${profile.implementation.conventions}`,
     ...(profile.changelog !== undefined ? [`- Add an entry for the fix under the current release (the first "## " section) of ${profile.changelog.path}, in the matching subsection.`] : []),
     `- ${excluded.length > 0 ? `Do not change ${excluded.join(", ")}${granted.length > 0 ? `, except ${granted.join(", ")}, which the decision record's scope exceptions open` : ""}${exceptions.length > 0 ? `${granted.length > 0 ? ", and" : ", except"} ${exceptions.join(", ")}, which a check regenerates` : ""}. ` : ""}${regenerated === "" ? "Do not commit, push, create branches or edit generated files." : `Do not commit, push or create branches. Do not edit generated files by hand${regenerated}.`}`,
+    ...lintConfigNote(profile),
     checksNote(profile),
     ...selfCheckNote(profile, plan),
     ...runDisciplineNote(profile),

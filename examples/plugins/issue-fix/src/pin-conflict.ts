@@ -15,9 +15,17 @@
  * approval is pending and the pinned bytes stand. A decline keeps the pinned
  * bytes, drops pending approvals and hands the operator's reason to the
  * implementer.
+ *
+ * Since 0.50.0 the same decision is asked before the implementer runs when a
+ * confirmed finding can only be fixed by changing another finding's pinned
+ * test (`pinDemands`): the graph records what it asks (`pin-conflict`), so the
+ * ledger knows which findings an answer is about, and a decline leaves them
+ * open instead of sending the implementer round a change it may not make.
  */
-import type { EvidenceRecord } from "@graphloom/sdk";
+import type { EvidenceRecord, EnvironmentCommand } from "@graphloom/sdk";
 import { REGRESSION_TEST_APPROVAL } from "./constants.js";
+import type { Finding } from "./findings.js";
+import { issueCommand } from "./issues.js";
 import { asFindingId } from "./rulings.js";
 
 export interface PinApproval {
@@ -65,3 +73,58 @@ export function pinDecisionAfter(evidence: readonly EvidenceRecord[], after: num
   }
   return undefined;
 }
+
+/** A confirmed finding whose fix must change the file another finding's regression test is pinned to. */
+export interface PinDemand {
+  /** The finding that demands the change, `F<n>`. */
+  finding: string;
+  /** The finding whose pinned test it is. */
+  pin: string;
+}
+
+/** The findings whose regression test the change must carry, byte for byte. */
+export const pinnedFindings = (findings: readonly Finding[]): Finding[] => findings.filter((f) => f.reproduction !== undefined && (f.state === "confirmed" || f.state === "fixed"));
+
+/**
+ * The pinned tests confirmed findings demand a change to, from structured data
+ * only. The verifier's `pinnedTest` decides when it gave one, and counts only
+ * when the finding's own comment or a line the verifier quoted is in that file;
+ * "" means the fix can leave every pinned test alone. A verdict made before the
+ * field existed says nothing, so the finding must lie wholly in the pinned
+ * file: its comment, and every line its witness quotes. `changed` names pinned
+ * files the implementer has already changed for it: there the comment's path
+ * is enough for such a verdict.
+ */
+export function pinDemands(findings: readonly Finding[], changed: readonly string[] = []): PinDemand[] {
+  const pinned = pinnedFindings(findings);
+  return findings
+    .filter((f) => f.state === "confirmed" && f.pinApproved !== true)
+    .flatMap((f) => {
+      const quotes = f.verdict?.quotes ?? [];
+      const demands = (path: string): boolean => {
+        if (f.pinnedTest !== undefined) return f.pinnedTest === path;
+        return f.comment.path === path && (changed.includes(path) || quotes.every((q) => q.path === path));
+      };
+      return pinned.filter((p) => p.id !== f.id && demands(p.reproduction!.test.path)).map((p) => ({ finding: f.id, pin: p.id }));
+    });
+}
+
+/** The command that records which demands a `regression-test` decision is asked about: `F10:F1`, one argument each. */
+export const PIN_CONFLICT_COMMAND = "pin-conflict";
+
+export function pinConflictCommand(demands: readonly PinDemand[]): EnvironmentCommand {
+  return { id: PIN_CONFLICT_COMMAND, argv: ["sh", "-c", `printf '%s\\n' "$@"`, PIN_CONFLICT_COMMAND, ...demands.map((d) => `${d.finding}:${d.pin}`)] };
+}
+
+/** The demands a `pin-conflict` record names, or undefined. */
+export function pinConflictOf(e: EvidenceRecord): PinDemand[] | undefined {
+  const run = issueCommand(e, PIN_CONFLICT_COMMAND);
+  if (run === undefined || !run.ok || run.argv[3] !== PIN_CONFLICT_COMMAND) return undefined;
+  const demands = run.argv.slice(4).flatMap((a) => {
+    const m = /^(F\d+):(F\d+)$/.exec(a);
+    return m === null ? [] : [{ finding: m[1]!, pin: m[2]! }];
+  });
+  return demands.length > 0 ? demands : undefined;
+}
+
+export const sameDemands = (a: readonly PinDemand[], b: readonly PinDemand[]): boolean => a.length === b.length && a.every((d) => b.some((o) => o.finding === d.finding && o.pin === d.pin));

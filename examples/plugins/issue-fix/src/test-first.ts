@@ -370,6 +370,7 @@ export function reproductionInstruction(
     "Code review confirmed the findings below in the change in this worktree, each with an independent verifier's witness, and judged them behavioral: about what the code does at run time. They are fixed test-first. Before any code changes, write for each finding a test that fails on the change as it is now, the change the code reviewer reviewed, and will pass once the finding is fixed.",
     "",
     `Do not modify any file in the worktree; this job is read-only. Return each test's whole file in your result. ${READ_ONLY_TOOLS} The controller runs the test: it adds your file, byte for byte, to a clean checkout of the reviewed change and runs the test with the regression runner, and the test must fail by assertion, not by a build error, a panic or a timeout. A test that passes there does not reproduce the finding. Your fix then adds the same file unchanged, and the test must pass on it.`,
+    ...(profile.lint !== undefined ? ["Before it runs the test, the controller runs the repository's formatter and linter on your file and keeps what they fix. A file with findings left is returned to you with the linter's output: no linter exception, in the file or in the linter's configuration, unless the repository's own tests use the same one."] : []),
     "The expected value must come from the issue, its discussion or the code's documented contract, never from the current code's output.",
     "",
     "Findings:",
