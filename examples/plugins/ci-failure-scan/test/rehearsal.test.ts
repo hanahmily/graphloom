@@ -3,7 +3,8 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { anyRehearsalConfig, fixRehearsalConfig, rehearsal, rehearsalFor } from "../src/rehearsal.js";
+import { parseProfile } from "../src/profile.js";
+import { anyRehearsalConfig, fixRehearsalConfig, flakyRehearsalConfig, rehearsal, rehearsalFor } from "../src/rehearsal.js";
 import { sampleConfig } from "../src/samples.js";
 
 describe("the rehearsal scenarios", () => {
@@ -50,6 +51,21 @@ describe("the rehearsal scenarios", () => {
     expect(s.expect.receipts).toEqual(["scan", "extract", "cluster", "summarize", "analyze", "covered", "fix", "review", "deliver"]);
     expect(s.commands).toEqual({});
     expect(rehearsal(sampleConfig())!.scenarios["fix-branch"]).toBeUndefined();
+  });
+
+  it("offers the fix-flaky scenario for its sample profile only: the reproduction and the proof runs are the graph's commands, the agents' replies are recorded", () => {
+    const flaky = rehearsal(flakyRehearsalConfig())!.scenarios;
+    expect(Object.keys(flaky)).toEqual(["fix-flaky"]);
+    const s = flaky["fix-flaky"]!;
+    expect(Object.keys(s.results).sort()).toEqual(["ci-fix-review-v1", "ci-fix-v1", "ci-root-cause-v1"]);
+    expect(s.results["ci-fix-v1"]![0]!.effects!.map((e) => e.path)).toEqual(["series/merge.go"]);
+    expect(s.expect.receipts).toEqual(["scan", "extract", "cluster", "summarize", "analyze", "covered", "fix", "review", "deliver"]);
+    expect(rehearsal(fixRehearsalConfig())!.scenarios["fix-flaky"]).toBeUndefined();
+    expect(rehearsal(sampleConfig())!.scenarios["fix-flaky"]).toBeUndefined();
+    // The shipped example profile for the flaky scope parses and has no rehearsal of its own (its commands are Go's).
+    const example = JSON.parse(readFileSync(new URL("../profiles/fix-flaky.json", import.meta.url), "utf8"));
+    expect(parseProfile(example).fix).toMatchObject({ scope: "reproduced", repro: { commands: { test: expect.any(Array) } } });
+    expect(rehearsal(example)).toBeUndefined();
   });
 
   it("offers the pr-introduced scenario for the analyze.scope any profile only: the changed files are read once and one agent reply is recorded", () => {

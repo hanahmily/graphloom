@@ -236,7 +236,7 @@ describe("a repository's single failure", () => {
     expect(r.calls).not.toContain(LIST_PULL_FILES.id);
     expect(r.receipts.map((x) => x.stageId)).toContain("covered");
     expect(r.calls.filter((c) => c.startsWith("fixclaim-"))).toEqual([]);
-    expect(stopOf(r).blocker).toContain("Not fixed (one failure does not show it is consistent)");
+    expect(stopOf(r).blocker).toContain("not fixed: one failure does not show it is consistent");
     expect(stopOf(r).blocker).not.toContain("Flaky, not fixed");
   });
 

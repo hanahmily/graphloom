@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
-import { COMMAND, DAY_MS, HOUR_MS, LEDGER_MOVED, LEDGER_REF, claimCommandId, fixClaimCommandId } from "./constants.js";
+import { COMMAND, DAY_MS, HOUR_MS, LEDGER_MOVED, LEDGER_REF, claimCommandId, fixClaimCommandId, reproClaimCommandId } from "./constants.js";
 import { commandRuns } from "./evidence.js";
 import { nameOf, type Window } from "./window.js";
 
@@ -131,9 +131,9 @@ export function ledgerReadCommand(w: Window, marginHours = GAP_HOURS, retainDays
 const dayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 /** The claim of the cluster `fp` by a scan of window `w` (see `CLAIM`): the cap is `maxPerDay` claims of the window's UTC day. `key` is the ledger entry when it is not the fingerprint (a pull request's cluster is claimed per pull request). */
-export function claimCommand(w: Window, fp: string, maxPerDay: number, cooldownDays: number, retainDays: number, tree: "claims" | "fixes" = "claims", key: string = fp): EnvironmentCommand {
+export function claimCommand(w: Window, fp: string, maxPerDay: number, cooldownDays: number, retainDays: number, tree: "claims" | "fixes" | "repros" = "claims", key: string = fp): EnvironmentCommand {
   const day = w.name.slice(0, 10);
-  const id = tree === "claims" ? claimCommandId(fp) : fixClaimCommandId(fp);
+  const id = tree === "claims" ? claimCommandId(fp) : tree === "fixes" ? fixClaimCommandId(fp) : reproClaimCommandId(fp);
   return { id, argv: ["sh", "-c", CLAIM, id, LEDGER_REF, day, key, String(maxPerDay), dayOf(w.startMs - cooldownDays * DAY_MS), dayOf(w.startMs - Math.max(retainDays, cooldownDays) * DAY_MS), tree], timeoutMs: 60_000 };
 }
 

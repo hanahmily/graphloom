@@ -44,6 +44,11 @@ export interface SimulateOptions {
   fixStatus?: string;
   baseExit?: number;
   checkExit?: number;
+  /** The graph's own repeated runs of a flaky test: failures of the reproduction at the base (default 6) and of the verification with the change (default 0), and what the locate command prints. */
+  reproFailed?: number;
+  reproErrored?: number;
+  verifyFailed?: number;
+  located?: string;
   jobs?: number;
   maxSteps?: number;
   capture?: RunView[];
@@ -113,6 +118,16 @@ export function simulate(options: SimulateOptions): Simulated {
       return;
     }
     if (command.id === COMMAND.ledgerRead) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: options.world.ledger ?? "ledger absent\nend\n", argv: command.argv }));
+    else if (command.id.startsWith("reproclaim-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `claimed ${"9".repeat(40)}\nhead ${"a".repeat(40)}\n`, argv: command.argv }));
+    else if (command.id.startsWith("locate-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `located ${options.located ?? "./series"}\n`, argv: command.argv }));
+    else if (command.id.startsWith("repro-") || command.id.startsWith("verify-")) {
+      const planned = Number(command.argv[4]);
+      const failed = command.id.startsWith("repro-") ? (options.reproFailed ?? 6) : (options.verifyFailed ?? 0);
+      const errored = command.id.startsWith("repro-") ? (options.reproErrored ?? 0) : 0;
+      const head = `repro ${command.id} runs=${planned} planned=${planned} passed=${planned - failed - errored} failed=${failed} errored=${errored}`;
+      const text = `${head}\n${failed > 0 ? "--- first failure\n--- FAIL: TestMergeSeries\n    merge_test.go:12: expected 3 series, got 4\n" : errored > 0 ? "--- first error\n# series [build failed]\n" : ""}`;
+      evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `${head}\n`, report: text, argv: command.argv }));
+    }
     else if (command.id.startsWith("fixclaim-")) evidence.push(commandEvidence(ref, command.id, { exitCode: 0, stdout: `claimed ${"e".repeat(40)}\nhead ${"a".repeat(40)}\n`, argv: command.argv }));
     else if (command.id === "fix-status") {
       const list = options.fixStatus ?? "A\tseries/merge_test.go\nM\tseries/merge.go\n";

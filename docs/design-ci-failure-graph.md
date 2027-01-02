@@ -309,6 +309,99 @@ One comprehensive fix per run: a root-cause group that merges several fingerprin
 one change with one test per fingerprint it claims to cover. A change that cannot
 cover all of them says which it covers, and the rest stay open in the ledger.
 
+### 3.7 Fixing a flaky failure: reproduce, fix, prove (decided 2027-01-02, built in 0.8.0)
+
+The maintainer's goal is pull requests that merge sooner. A graph that names the failures
+and fixes none has not met it, and on a real repository almost every failure is a flaky
+test or the platform: analyses come back `likely` (a spec that broadcasts right after
+registering two nodes without checking both are active), `unknown` (a cluster that fails
+to create) or a single occurrence (class `unknown`). Until 0.8.0 Fix acted only on a
+consistent cluster whose cause was `established`, so no fix was ever proposed. 0.8.0 adds
+a way to act on the rest that rests on evidence **the graph makes itself**, never on the
+agent's claim. It is off unless the profile sets `fix.scope`; every guardrail of §3.6, §5
+and §6 stays (no issue, comment or label write; no workflow or agent configuration
+edited; a draft pull request at most; an author's cause never fixed; `fix.maxPerDay`,
+`fix.maxOpenPulls`, the cooldown, the covered-by check and a reviewer's approval).
+
+**Scope.** `fix.scope` says which clusters Fix may act on:
+
+| `fix.scope` | Fix acts on |
+|---|---|
+| `established` (default) | only a consistent failure with an established cause: today's rule, unchanged |
+| `reproduced` | also a repository failure of a test whose failure **the graph reproduced**, whatever the analysis said (`established`, `likely`, `unverified` or `unknown`) and whatever the class (`flaky`, `consistent` or a single `unknown`) |
+| `likely` | also a cause the analysis called `likely` (or `established`) that did **not** reproduce by repetition, when the implementer's regression test fails deterministically at the base |
+
+Never in any scope: a pull request author's cluster; an **infrastructure** failure (class or kind
+`infra`, or a signature, excerpt or analysed cause that names a cluster, registry, runner,
+download or rate limit: kubeadm, `kind create cluster`, image pulls, name resolution and the
+like: "not the repository's code"); a cluster of a kind with no declared reproduction command;
+a unit that is not a test name (a step such as `Run e2e tests`). Only deterministic test and
+build flakiness in the repository's own code or tests is in scope, and the result says why
+each cluster was left.
+
+**Reproduce (in the Fix node, before the implementer).** A deterministic sequence of commands
+in the run's worktree at the base head, per candidate, recorded as evidence:
+
+1. `reproclaim-<fp>`: the reproduction is claimed in the ledger (tree `repros/<day>/<fp>`,
+   `fix.repro.maxPerDay` a day, once in `fix.cooldownDays`), so a failure that does not reproduce
+   neither repeats its forty runs every scan nor takes a fix's slot (`fix.maxPerDay`).
+2. `locate-<fp>` (when the template has `{package}`): the one package whose tracked
+   `*_test.go` defines `func <Test>(`; none, or several, is "not fixed" with that reason.
+3. `repro-<fp>`: the profile's command for the cluster's kind, with `{test}` (the top-level Go test of the
+   unit) and `{package}` filled in, run `fix.flakyReproRuns` times one after another (each with
+   `fix.repro.runTimeoutMs`, a hung run counts as a failure, no run starts past the job's deadline). A run
+   that exits 0 passed; one that cannot build or finds no test (`[build failed]`, `no tests to run`)
+   **errored** and is neither a pass nor a failure; any other failed. The result is `runs`, `passed`, `failed`,
+   `errored` and the tail of the first failing run. The counts must add up and the measurement
+   must come **before** the implementer's result in the evidence; both are checked by the validator.
+   `failed >= 1` with nothing errored is **reproduced**; the cluster then takes the fix claim of §3.6.
+   No failure in the runs is "not fixed: did not reproduce in N runs", except in scope `likely` for a `likely` or
+   `established` cause, which goes on with a regression test (below).
+
+The command is one run, not `-count=N`: the graph repeats it, so one hung or crashed run cannot
+hide the others, and `-count=1` (required by the profile parser) keeps Go's test cache out of the
+measurement. The job runs in the worktree as `fix.checks` do (read-only: a test that writes into the
+worktree fails the job, which is a defect of the test), under the run's own sandbox; the graph adds no
+confinement of its own.
+
+**Prove.** For a reproduced failure the implementer needs no regression test that fails at the base:
+the measured rate is the base proof. After its change the graph runs all `fix.checks`, then the **same
+command** `fix.flakyReproRuns x fix.repro.verifyFactor` times (default 20 x 3 = 60): **none** may
+fail or error, and all must finish (a verification the deadline cut short is not proof; the first failure ends the runs early, since it settles the attempt). For a `likely`
+cause that did not reproduce, today's rule is the proof (a new test file that fails at the base with
+only the tests applied) plus the same verification runs with the change. An established,
+consistent cause is proved as before, with no repetition.
+
+**Hard checks on the diff** (read off the staged diff of the whole change before any reviewer is
+asked; the attempt ends `unfixed` with the reason): a test, a benchmark or a spec removed, a skip
+added to a test (`t.Skip`, `Skip(`, `XIt`, `.skip(`, `@Disabled`, ...), an assertion removed from a
+test file (more assertion lines removed than added in it), a test file deleted. The graph also
+notices, without ending the attempt, a sleep added, a timeout or duration line changed and a retry
+added; these go to the reviewer and into the pull request text.
+
+**Reviewer.** The read-only reviewer of a flaky fix is shown the graph's measurement (failures at the
+base, passes with the change) and the notices, and must answer `masksSymptom` in the
+`ci-fix-review-v1` result: true when the change hides the failure (a blind sleep, a retry, a skip, a
+longer timeout without a reason, a weakened or removed assertion) instead of fixing its cause.
+The graph approves only on `approve`, `addressesCause: true`, `masksSymptom: false` and no `high`
+finding; an answer without `masksSymptom` is not an approval.
+
+**Delivery** is unchanged (`branch`, or `draft-pr` into the fork). The pull request text states the
+evidence (`Evidence: reproduced at the base: 6/20 runs failed; with the change 60/60 runs pass`, the
+command, that the analysis called the cause `likely` and not established, the notices). Fixes count
+against the same caps, and Already covered? runs for every cluster Fix may act on (not only the
+established ones), so an open pull request that already names the test is `covered-by`.
+
+**Result.** Each analysed cluster gets one line saying why it was or was not fixed: `fixed: reproduced at the
+base: 6/20 runs failed; with the change 60/60 runs pass`, `not fixed: infrastructure (...)`,
+`not fixed: did not reproduce in 20 runs`, `not fixed: covered-by #N (...)`, `not fixed: cause likely, not
+established (fix.scope "established")`, `not fixed: no reproduction command for a build failure`, and so on. The lines
+end the result text, which keeps its tail whole and cuts the front to fit. (The day's report page is published
+before Fix and is not updated with them.)
+
+**Budgets.** At most `fix.repro.maxPerDay` reproductions a day, at most six candidates looked at a run, one
+fix attempt a run. The jobs budget gains three per candidate and two.
+
 ## 4. Where the summary goes
 
 | Option | For | Against |
@@ -679,7 +772,10 @@ unknown key):
       "covered": { "maxPulls": 100, "maxPullReads": 20, "maxAgentJobs": 3, "maxDiffBytes": 24000,
                    "maxCommentBytes": 4000, "staleDays": 7, "reproduce": null },
       "fix": { "enabled": false, "maxPerDay": 1, "maxInFlight": 1, "maxOpenPulls": 2,
-               "cooldownDays": 7, "flakyReproRuns": 20 },
+               "cooldownDays": 7, "flakyReproRuns": 20,
+               "scope": "established",          // "reproduced" | "likely": §3.7, needs repro.commands
+               "repro": { "commands": { "test": ["go", "test", "-race", "-count=1", "-run", "^{test}$", "{package}"] },
+                          "runTimeoutMs": 300000, "verifyFactor": 3, "maxPerDay": 3 } },
       "deliver": { "mode": "branch", "pushRepo": null, "branchPrefix": "graphloom/ci-fix/", "allowReady": false }
     }
   }
@@ -863,3 +959,4 @@ history line to this document.
 - 2026-12-29: phase 5 built (`ci-failure-scan` 0.6.0; off until `deliver.mode: "draft-pr"`): after the delivery is accepted the branch is pushed to `deliver.pushRepo` and a draft pull request is opened into `deliver.baseBranch`. Deviations: (1) the push is the existing `graphloom.github/publish-branch` (issue-fix's: a branch that does not exist or stands at the run's own commit, never the default or a protected branch, reconciled by reading the remote), not a new `push-new-branch`: it already has the guarantees §5.3 asks for, and the executor package is not changed; the fork-only and prefix rules are the plugin's (the profile refuses a `pushRepo` equal to the project, the branch is always `graphloom/ci-fix/<fingerprint>`) and `delivery-whole` fails a push to any other repository, branch or commit. (2) `create-pull` reads the open pull requests for the head and base before it opens one (the duplicate search of the stage before Fix having run in this same run); an open pull request that is not the run's ends `proposed` with the reason. (3) `deliver.baseBranch` is required and must be one of the scanned base branches; the graph cannot see which branch the task's repository ref checks out, so the operator sets that ref to `baseBranch` (a fix proved against another head would open a pull request carrying unrelated commits; it is a draft, and the pull request text names the base commit it was proved on). (4) Never a non-draft pull request: `allowReady` must stay false and mode `pr` is refused (§14, question 6; phase 6 is not built). (5) Missing grants are not a failure: the run ends `proposed` with the local branch, saying which grant is missing. The push and the pull request are separate executor jobs of the Deliver node after its receipt, so a resume reads the results before it writes again.
 - 2026-12-29: the fix path rehearsed through the real controller (`ci-failure-scan` 0.6.1, no behavior change): scenario `fix-branch` for the sample profile with `analyze` and `fix` on, replayed with `--commands run` (the claim, citation check, status, base and worktree checks, diff and local commit run for real; the three agents are stand-in replies and the implementer's files its effects). All nine receipts were minted by the real validators and the run ended `proposed` with the branch `graphloom/ci-fix/<fingerprint>` on the base head; no defect found. Stubbed commands cannot rehearse this path (the stand-in writes no report file, which the status, diff and deliver commands use), so it is a `--commands run` scenario in its own test (`apps/graphloom/test/ci-failure-scan-fix-rehearsal.test.ts`, tier group `ci-failure-scan`), not a scenario of the shipped-graph hub suite. A rehearsal leaves the branch and the ledger ref in the repository it ran in. The `draft-pr` delivery is not rehearsed (its two writes need the push and pull request grants).
 - 2026-12-30: `analyze.scope: "any"` (`ci-failure-scan` 0.7.0; the topology is unchanged; off unless the profile sets it): the maintainer decided that a test that fails once is analysed, to make sure the pull request did not introduce it. With `any` a single failure (class `unknown`) and a pull request author's cluster qualify (thresholds as the profile sets, infra never, the repository's first then the most recent under the same claims and caps); an author's cluster gets the pull request's head, its changed files (a `list-pull-files` read in Analyze, `onFailure: return`; a pull request's cluster is skipped with a recorded command, not claimed, when the runner does not serve it) and the base-branch facts the graph has, and the `ci-root-cause-v1` result gains `introducedByPull` (`yes` / `no` / `unknown` / `not-applicable`, statement, citations; a new `pull` citation source names a changed file), judged like the claims and checked by `root-cause-evidenced`. Already covered? and Fix take only the repository's established causes (`establishedOf` requires owner `repo`), so no author's cause is fixed or looked up; a repository cluster of class `unknown` is covered-checked and named not fixed. With `report.publish` and `scope: any` the day's page is published a second time after Analyze with an Analysis section and `analysis-<window>.html` (analysis stage, two attempts, never a stop; a profile with the default scope publishes the one page as before). Deviations: (1) the analysis file is the only way the answer survives a later scan of the day, which rewrites `index.html` from the ledger's headlines (deviation 5 of phase 2 stands). (2) No passing-run record exists, so "passed on the base branch" is not read from CI; the agent judges from the code and is told so. Rehearsal scenario `pr-introduced` (`profiles/analyze-any.json`).
+- 2027-01-02: fixing flaky failures (`ci-failure-scan` 0.8.0; the topology is unchanged; off unless the profile sets `fix.scope`): the maintainer's goal is pull requests that merge sooner and a graph that cannot fix a failed job has not met it; real results were `likely`, `unknown` or single occurrences, so nothing was ever fixed. `fix.scope` `reproduced` lets Fix act on a repository test failure the graph **reproduced itself** (a repeated run of the profile's `fix.repro.commands.<kind>` template at the base head, `fix.flakyReproRuns` runs, its own ledger claim `repros/`, the package found by a `git grep`), proved after the change by the same command `flakyReproRuns x verifyFactor` times with no failure; `likely` also takes a likely cause that did not reproduce, proved by a regression test that fails at the base plus the same verification. Infrastructure, an author's cluster, a kind with no command and a unit that is no test are never fixed and the result says why, one line per analysed cluster (§3.7). Hard checks on the diff (no test, spec or assertion removed, no skip added) end the attempt before the reviewer, who must also answer `masksSymptom` and is shown the statistics. Already covered? now looks up every cluster Fix may act on. Deviations: (1) reproduction and proof are steps of the Fix node (commands `reproclaim-`, `locate-`, `repro-`, `verify-`), not a new stage: the topology is fixed per run and the node's requirement already covers "the failure is proved fixed". (2) The repeated command is not confined by the graph (as `fix.checks` are not); it runs in the worktree under the run's sandbox and is read-only for the job. (3) The day's page is not updated with the fix lines (it is published before Fix). (4) A cluster whose failure depends on the CI environment (a service container, a cluster, a quota) may not reproduce locally and is then "not fixed: did not reproduce"; that is the intended limit. Rehearsal scenario `fix-flaky` (`apps/graphloom/test/ci-failure-scan-fix-rehearsal.test.ts`): a shell stand-in for the test command that fails every third run while the bug is there, twenty runs (six fail) at the base, sixty with the change (none fail), through the real controller.

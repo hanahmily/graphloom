@@ -52,4 +52,13 @@ export function commandRuns(evidence: readonly EvidenceRecord[], id: string): Co
   return out;
 }
 
+/** The command's newest run; undefined when it has not run (or failed and the operator has resumed since), a problem string when it ran and failed to run. */
+export function ran(evidence: readonly EvidenceRecord[], id: string, stale: (r: EvidenceRecord) => boolean): CommandRun | undefined | { problem: string } {
+  const run = commandRuns(evidence, id).at(-1);
+  if (run === undefined || (!run.ok && stale(run.record))) return undefined;
+  if (!run.ok) return { problem: `${id} failed (exit ${run.exitCode ?? "none"}): ${run.text.trim().slice(-200)}` };
+  return run;
+}
+export const isProblem = (v: CommandRun | undefined | { problem: string }): v is { problem: string } => v !== undefined && "problem" in v;
+
 export { executorFailureOf };

@@ -1,0 +1,35 @@
+{
+  "project": "acme/app",
+  "graphs": {
+    "ci-failure-scan": {
+      "loop": {},
+      "ci": {
+        "scan": {
+          "workflows": [
+            { "path": ".github/workflows/ci.yml", "kind": "pull_request" },
+            { "path": ".github/workflows/test.yml", "kind": "base", "branches": ["main"] },
+            { "path": ".github/workflows/daily.yml", "kind": "scheduled" },
+            { "path": ".github/workflows/flaky.yml", "kind": "flaky" }
+          ]
+        }
+      },
+      "analyze": { "enabled": true, "scope": "any", "minFailures": 1, "minRuns": 1, "maxPerRun": 1, "maxPerDay": 3 },
+      "fix": {
+        "enabled": true,
+        "scope": "reproduced",
+        "flakyReproRuns": 20,
+        "repro": {
+          "commands": {
+            "test": ["go", "test", "-race", "-count=1", "-run", "^{test}$", "{package}"]
+          },
+          "runTimeoutMs": 300000,
+          "verifyFactor": 3,
+          "maxPerDay": 3
+        },
+        "checks": [{ "id": "unit", "argv": ["go", "test", "-count=1", "./..."], "timeoutMs": 1800000 }],
+        "maxPerDay": 1,
+        "maxOpenPulls": 2
+      }
+    }
+  }
+}
