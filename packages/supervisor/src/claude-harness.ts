@@ -388,6 +388,8 @@ async function openClaudeSupervisorSession(
           launchScope: {
             writable: writableRoots(),
             trustedWritable: [shared.configDir],
+            // The operator's own instructions are for their sessions, never recovery policy.
+            hide: ["CLAUDE.md", "rules"].map((name) => path.join(shared.configDir, name)),
             // The executable must stay visible inside the sandbox (a private /tmp would hide one there).
             readPaths: [turnCwd, ...commandPaths(shared.command, shared.env.PATH)],
           },

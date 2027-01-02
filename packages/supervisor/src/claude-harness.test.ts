@@ -74,6 +74,8 @@ describe("Claude Code supervisor harness: protocol", () => {
     expect(first!.argv.join(" ")).toContain(`--setting-sources ${CLAUDE_SUPERVISOR_SETTING_SOURCES}`);
     expect(CLAUDE_SUPERVISOR_SETTING_SOURCES).toBe("user");
     expect(second!.argv.join(" ")).toContain("--setting-sources user");
+    // Nor the operator's personal instructions.
+    expect(fake.scopes.map((scope) => scope.hide)).toEqual(Array(2).fill(["CLAUDE.md", "rules"].map((name) => path.join(fake.configDir, name))));
     // The re-ask is the next user turn of the same Claude Code session.
     expect(second!.resumed).toBe(true);
     expect(second!.sessionId).toBe(first!.sessionId);

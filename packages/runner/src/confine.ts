@@ -335,6 +335,8 @@ export function confineWorker(options: {
   writable: readonly string[];
   /** Writable directories that are the executor's own state (an agent's login), which may legitimately be links. */
   trustedWritable?: readonly string[];
+  /** Files and directories that read as empty even inside a writable path (personal agent instructions in an agent's own state); one that does not exist is left out. */
+  hide?: readonly string[];
   /** Paths the job reads that must stay visible (the worker and executor modules, the runtime). */
   readPaths?: readonly string[];
   keepUserState: boolean;
@@ -464,6 +466,7 @@ export function confineWorker(options: {
       "--json-status-fd", "3",
       ...binds.flatMap((p) => ["--bind", p, p]),
       ...(own?.after ?? []),
+      ...(options.hide ?? []).flatMap(hideMount),
       // Last, so nothing above can reopen a socket: a Unix socket is not reached through the network namespace.
       ...hostSocketMasks(
         options.hostSocketPaths ?? hostSocketPaths([process.env, options.env], undefined, [os.homedir()]),
@@ -520,6 +523,13 @@ function seedSumdb(source: string, scratch: string, rel: string): void {
     }
   };
   walk(source, rel);
+}
+
+/** The mount that empties `p`: at its real path, since bubblewrap cannot mount over a link. */
+function hideMount(p: string): string[] {
+  if (!existsSync(p)) return [];
+  const real = realOrSame(path.resolve(p));
+  return lstatOrUndefined(real)?.isDirectory() ? ["--tmpfs", real] : ["--ro-bind", "/dev/null", real];
 }
 
 function underTmp(p: string): boolean {

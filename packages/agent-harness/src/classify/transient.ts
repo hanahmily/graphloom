@@ -23,6 +23,8 @@ const TRANSIENT: Array<[RegExp, string]> = [
     /\bECONNRESET\b|connection reset|socket hang up|\bEPIPE\b|\bETIMEDOUT\b|\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|connection (?:closed|error|lost)|network error|fetch failed/i,
     "connection failure",
   ],
+  // bubblewrap's own setup, before the agent ran: a container's short-lived mount went while it was being copied.
+  [/bwrap: Can't bind mount .*Unable to apply mount flags: remount/, "host mount changed during sandbox setup"],
   [/temporarily unavailable|try again later/i, "provider temporarily unavailable"],
 ];
 

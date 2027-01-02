@@ -99,7 +99,7 @@ A new workspace package, `packages/agent-harness`, owns everything about
 | `session/` | `harness.ts`, `session-files.ts` | `sessionSaver` (early capture, #204), `completeJsonl`, safe file scans and copies |
 | `process/` | `process-group.ts`, `child-env.ts` | Process groups, `drainOnExit`, `minimalEnv`, `passEnv` |
 | `classify/` | `quota.ts`, `transient.ts` | `classifyQuota` (`resetAt`), `classifyTransient`, `retryAfterMs` |
-| `launch` | — | A `launch(command, args, env, cwd, { writable, trustedWritable, readPaths })` function returning the `{ command, args, env }` to spawn. Callers inject the runner's `confineWorker` (`packages/runner/src/confine.ts`); the library does not depend on the runner. The default, `directLaunch`, spawns the command as given |
+| `launch` | — | A `launch(command, args, env, cwd, { writable, trustedWritable, readPaths, hide })` function returning the `{ command, args, env }` to spawn. Callers inject the runner's `confineWorker` (`packages/runner/src/confine.ts`); the library does not depend on the runner. The default, `directLaunch`, spawns the command as given |
 
 As built in S1, each driver exposes the turn-level functions the executor
 already had, with the executor-specific parts passed in:
@@ -788,6 +788,7 @@ through the injected `launch`, which is the runner's `confineWorker`:
 | Process | Read | Write (bwrap binds) |
 |---|---|---|
 | Decide turn | Whole filesystem read-only (`--ro-bind / /`) | `<stateDir>/supervisor/<harness>/scratch`, and the CLI's own login/state dir (`CLAUDE_CONFIG_DIR` or `~/.claude`; `CODEX_HOME` or `~/.codex`) as `trustedWritable`, like the executor's `ownState` (`executors/coding-agent/src/package.ts:59`, `packages/runner/src/registry.ts:601`) |
+| Operator's personal instructions | Hidden (`hide`): `CLAUDE.md` and `rules/` in Claude Code's config dir, `AGENTS.md` and `AGENTS.override.md` in Codex's home. They are written for the operator's own sessions, and neither `--setting-sources user` nor `project_doc_max_bytes=0` leaves them out | None |
 | Patch turn | Same | The above plus the controller-issued candidate root (`<stateDir>/repairs/<artifactId>/candidate`), only while the grant is active |
 | Repair reviewer | Same | Scratch and own state dir only |
 

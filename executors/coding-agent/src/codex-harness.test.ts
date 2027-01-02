@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,8 @@ interface Invocation {
   env: Record<string, string>;
   schema: unknown;
 }
+
+const bwrapWorks = spawnSync("bwrap", ["--dev-bind", "/", "/", "true"]).status === 0;
 
 const temps: string[] = [];
 afterEach(async () => {
@@ -94,6 +96,27 @@ function alive(pid: number): boolean {
 }
 
 describe("Codex harness", () => {
+  it.skipIf(!bwrapWorks)("hides the operator's personal AGENTS.md from the process, through a link too, and leaves the home alone", async () => {
+    const h = await setup();
+    const home = path.join(h.worktree, "..", "codex-home");
+    await mkdir(home);
+    await writeFile(path.join(home, "dotfiles.md"), "PERSONAL");
+    await symlink("dotfiles.md", path.join(home, "AGENTS.md"));
+    await writeFile(path.join(home, "AGENTS.override.md"), "PERSONAL-OVERRIDE");
+    await writeFile(path.join(home, "auth.json"), "login");
+    vi.stubEnv("CODEX_HOME", home);
+    // Stands in front of the fake, in the namespace Codex runs in: what it can read, and a login it renews by a rename.
+    const seen = path.join(home, "seen");
+    const bin = path.join(h.worktree, "..", "codex");
+    const original = await readFile(bin, "utf8");
+    await writeFile(bin, original.replace("exec ", `cat "${home}/AGENTS.md" "${home}/AGENTS.override.md" "${home}/auth.json" > "${seen}" 2>&1\necho renewed > "${home}/auth.new" && mv "${home}/auth.new" "${home}/auth.json"\nexec `));
+    await h.script(turn());
+    expect(await h.executor.execute({ assignment: "a", resultSchema: SCHEMA }, h.ctx())).toMatchObject({ status: "ok" });
+    expect(await readFile(seen, "utf8")).toBe("login");
+    expect(await readFile(path.join(home, "auth.json"), "utf8")).toBe("renewed\n");
+    expect(await readFile(path.join(home, "AGENTS.md"), "utf8")).toBe("PERSONAL");
+  });
+
   it("lets a job's effort override the executor's, and refuses an effort Codex does not have", async () => {
     vi.stubEnv("GRAPHLOOM_CODEX_REASONING_EFFORT", "low");
     const h = await setup({ reasoningEffort: "high" });

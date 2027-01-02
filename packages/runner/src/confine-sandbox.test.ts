@@ -34,7 +34,7 @@ afterAll(async () => {
 });
 
 /** Run `script` under the confinement, as a job would: the home directory is the test's own. */
-async function run(sandbox: BwrapSandbox, script: string, extra: { trustedWritable?: string[]; readPaths?: string[] } = {}): Promise<{ status: number | null; stdout: string; stderr: string }> {
+async function run(sandbox: BwrapSandbox, script: string, extra: { trustedWritable?: string[]; readPaths?: string[]; hide?: string[] } = {}): Promise<{ status: number | null; stdout: string; stderr: string }> {
   const launch = confineWorker({
     command: "sh",
     args: ["-c", script],
@@ -129,6 +129,25 @@ describe.skipIf(unsupported !== undefined)("a job's own bwrap sandbox", async ()
     expect(readFileSync(path.join(state, "login"), "utf8")).toBe("changed\n");
     expect(existsSync(path.join(home, "new.txt"))).toBe(false);
     expect(readFileSync(path.join(home, "private.txt"), "utf8")).toBe("mine");
+  });
+
+  it("empties what is hidden inside the executor's own state, through a link too, and nothing else there", async () => {
+    const state = path.join(home, ".codex-like");
+    mkdirSync(path.join(state, "notes"), { recursive: true });
+    writeFileSync(path.join(state, "login"), "agent-login");
+    writeFileSync(path.join(state, "notes", "a.md"), "PERSONAL-DIR");
+    const dotfiles = path.join(root, "dotfiles.md");
+    writeFileSync(dotfiles, "PERSONAL-FILE");
+    symlinkSync(dotfiles, path.join(state, "AGENTS.md"));
+    const res = await run(
+      { network: true, mask: [], binds: [] },
+      `cat ${state}/AGENTS.md; cat ${state}/notes/* 2>/dev/null; cat ${state}/login; echo refreshed > ${state}/login`,
+      { trustedWritable: [state], hide: ["AGENTS.md", "notes", "absent.md"].map((name) => path.join(state, name)) },
+    );
+    expect(res.stdout, res.stderr).toBe("agent-login");
+    expect(readFileSync(path.join(state, "login"), "utf8")).toBe("refreshed\n");
+    expect(readFileSync(dotfiles, "utf8")).toBe("PERSONAL-FILE");
+    expect(existsSync(path.join(state, "absent.md"))).toBe(false);
   });
 
   it("keeps a single own-state file, such as ~/.claude.json, readable and writable in the hidden home", async () => {
