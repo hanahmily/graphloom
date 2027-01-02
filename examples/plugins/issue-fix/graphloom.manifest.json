@@ -1,6 +1,6 @@
 {
   "graphId": "issue-fix",
-  "version": "0.48.2",
+  "version": "0.49.0",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -24,10 +24,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "8ef1c55780f5e8a5fc297906ddaa4776522ab87d7d7ada4cc8c5f090c69187ac",
+    "sourceTree": "72f52ec33a35f8a9b81bf12564f7a471250ee827515872d81e0ddd75cff9bcc7",
     "packageLock": "ab4ca6c6676084f573f24b1b58e71d384dbd95fad3de0c3c56d6658cfbc30aa8",
     "files": {
-      "package.json": "653e49439201fd55eb87071add56645245680e3028dfd3ee631d22a24373c0f5",
+      "package.json": "d618bb430715bb69e1fab01b224a9fdf869b845c65a3c4293e9ea9e790a47519",
       "package-lock.json": "ab4ca6c6676084f573f24b1b58e71d384dbd95fad3de0c3c56d6658cfbc30aa8",
       "tsconfig.json": "3bafb75902b6084b621c996ae838dbfb87088cf095ce411be9809ce79bf3916b",
       "profiles/banyandb-ql.json": "04adc2de673a92724269946a40c78c4c4f3df068ef47a8e939ae88ed8e49bdde",
@@ -54,9 +54,9 @@
       "src/fit-assignment.ts": "c4a75cd4246d195859ebf39a6792c9731de0f2046c72ebe31971b59c5e8fe475",
       "src/format.ts": "8a8c0ad43536e36912dc9d458cc4788d60464a6953fdf5f00128ebc231a2e496",
       "src/fresh-session.ts": "350bc3167c7d5e9728b6619e8b4d6f279e883cb6d89fac9127d76a6bed48592f",
-      "src/graph.ts": "4ee4d8c0c32f691b6fc20c76dd43cc003fb4334a299686078ba0a57715dfd730",
+      "src/graph.ts": "0a5b525e43c1276f9cbe1ee67833fdb3dbb20a3d290a0aa3edd0e96ff9c854e6",
       "src/handoff.ts": "99262b7afbd973d1f18601e0cab5f18b37964ae6d5ca38a80789bd7ed0c8265c",
-      "src/index.ts": "5677f736fa5fdd328cba385d6401f4445361f4e7b6d100e25ef8d9874fd7e2d1",
+      "src/index.ts": "20af61dfb54ea695243ef8d9a9eff1e04e4c1519ddb8491a294e701ae809594d",
       "src/integrate.ts": "2a22ebd7340b9ee667e38a7bb8356c9f31658141d9a3a75e3f11b8b49976a348",
       "src/issues.ts": "bf99ecce8acdd1d0b0518b6a14c53ea2f6e19ba5888fcdbc24b5921f66d42c69",
       "src/kit/analysis.ts": "e87eb41841e608c20c0687a835c41f18d9df9861da8489bbd60ea32317df9e62",
@@ -183,7 +183,7 @@
       "src/runners/select.ts": "c57e71ab770ab171ed5884e4a69e026c9dab9a3461df40573bab96c56772d649",
       "src/runners/types.ts": "ec8c5266c32e5b84dfe00f7e79875e0efa64ff898861aa01ccf007a8cc1107a1",
       "src/runners/vitest.ts": "480a3335ac5b0a9a174ffb6ba9d288d4885208200408ffd7e07bea4b9484ebaa",
-      "src/test-first.ts": "46d6fce00107b94aead2ba8aa95bc9ecfaf5bd5e579320d18bd399fecee3ad75",
+      "src/test-first.ts": "0538d79c8869c8239cc50e9580e756d9d8798da0b1bf1bff39a47ad078fc2d54",
       "src/triage.ts": "347384ad371a3ef32533b534f27b09c1e6a16c00455f2dc7799b47b871012802",
       "src/validators.ts": "203a00449f0120b084965f2572f1f0b227076d5e2f51b40a6755650024b50461",
       "src/verify-split.ts": "880be9bbd1e0ffa565477f5db72e003a9a6abb3b94b111528c19bac31b4076a2",
@@ -195,7 +195,7 @@
       "tools/gometrics/testdata/corpus/closures.go": "454bbc3416c0183cddbf9d17cbe27f46e58b3e871518dad8d7ee357a3020c29f",
       "tools/gometrics/testdata/gocyclo-expected.json": "9c6a7cc52edfce37fb13dec96efb4b8a789ff108b0a504b6571272b49049f6b8",
       "test/acceptance-evidence.test.ts": "a6ce6def1c200a6c44285a17dd99fb807cc4cbbcaf62c665f8d81ca158765b67",
-      "test/arbitrate.test.ts": "530d1894945ccd23b9ec349b58cd5959cabcf343fc1ad440cd49ca14dc19f031",
+      "test/arbitrate.test.ts": "de43325e39a777fd9adaa0f7a086e9a730785c3fb317e363f533deac9a0cc8a6",
       "test/change-diff.test.ts": "2e3ab80f80dd008c95873047811d7329df2dec44dab611a7acc3482f317d37f6",
       "test/delivery-acceptance.test.ts": "06b486ac7dbc9f2323403c363bd6c46692c4919aa8ed91beb93534541f2ce46d",
       "test/fit-assignment.test.ts": "fbf7f6103b4f42e3b3c124aa35c4ff30f4ad7ad68fa011766c92bf565ba9144e",

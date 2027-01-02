@@ -149,6 +149,7 @@ export { arbiterInstruction, arbiterRevisionInstruction, type ArbiterInputs } fr
 export { designConflicts, describeConflict, fixerRaised, holdingRulings, needsReproduction, pointCases, regressionHolds, regressionNote, regressionSectionLines, settledAway, unreproducedInFix, type LedgerOptions, type Reproduction, type Unreproduced } from "./findings.js";
 export {
   describeAttempt,
+  findingTestBatchJob,
   findingTestJob,
   greenRun,
   parseReproduction,
@@ -159,6 +160,7 @@ export {
   REPRODUCTION_SCHEMA,
   reproductionInstruction,
   reproductionRuns,
+  testBatch,
   testProblem,
   type FindingTest,
   type RegressionState,

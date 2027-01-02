@@ -129,6 +129,8 @@ Version 0.48.1, 2027-01-02, changes two assignments. The code reviewer reports e
 
 Version 0.48.2, 2027-01-02, lets a second review sweep report issues of any severity, as the first pass does since 0.48.1; which ones are tracked in a round is unchanged. It also carries the review kit change of pr-intake-review 0.22.2.
 
+Version 0.49.0, 2027-01-02, runs [the findings' regression tests in batches](#regression-tests-in-batches-0490): the tests waiting for a run share one checkout job, on the reviewed change and on each Fix candidate, instead of one job each. What counts as proof is unchanged. No node, edge, outcome or contract changes, and runs recorded one test per job still count, so a 0.48 run moves onto it with `--update-plugin`.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
@@ -3893,7 +3895,7 @@ the reentry, the graph:
    profile's runners that selects the file and the name; for `go-test` the
    package is the file's directory, for `vitest` the file.
 2. **Runs each test on the reviewed change.** One read-only command job per
-   test, `finding-test` (a reserved command id), in a prepared checkout of
+   test (since 0.49.0 [per batch of tests](#regression-tests-in-batches-0490)), `finding-test` (a reserved command id), in a prepared checkout of
    the candidate with exactly that file added
    (`checkout: { from: "candidate", write: [{ path, content }] }`). The
    candidate is still the reviewed change, so this checkout is the reviewed
@@ -3998,9 +4000,55 @@ before.
 ### Budgets
 
 A behavioral finding costs one read-only agent job (shared by every finding
-of the round), and two `finding-test` checkouts per regression test: one on
-the reviewed change and one on each Fix candidate. The shipped profiles keep
+of the round), and two `finding-test` runs per regression test: one on
+the reviewed change and one on each Fix candidate, which share checkout jobs
+since [0.49.0](#regression-tests-in-batches-0490). The shipped profiles keep
 their measured budgets until a live run measures test-first.
+
+### Regression tests in batches (0.49.0)
+
+Status: implemented in issue-fix 0.49.0, 2027-01-02, after one live run spent
+118 of its 250 jobs on 59 regression test jobs (21 on reviewed changes, 38 on
+Fix candidates): every pin is proven again on each candidate, and a checkout
+job costs two of the run's jobs. No test ran twice on the same bytes, so there
+was nothing to cache. The code is `testBatch`, `findingTestBatchJob`, `redRun`,
+`greenRun` and `ranInBatch` in `src/test-first.ts` and `testRun` in
+`src/graph.ts`.
+
+- **The batch.** Every test waiting for a run goes into one checkout job, one
+  command each (`finding-test-I<n>`), with `continueOnFailure`. On the reviewed
+  change the checkout adds exactly the batch's test files; on a Fix candidate
+  it adds nothing. A batch holds at most 16 tests (the command executor's
+  commands per job and the checkout's added files) and at most four hours if
+  every test timed out, so 8 tests at the shipped 30 minutes each. Two tests
+  with the same command, or on the reviewed change with the same or a nested
+  path, never share a checkout. A single waiting test runs as before.
+- **What the controller gives each command**: its own report file, timeout and
+  evidence record. Files left changed accumulate: one test's are on the record
+  of every later test in the checkout.
+- **Proof on the reviewed change.** A batched run counts only when it is a
+  clean proof: the test failed by assertion, finished, and no file was
+  changed. After anything else the test runs alone, and only that run can say
+  that it does not reproduce the finding: a neighbour that does not build (Go
+  compiles a package's test files together) costs nobody a reproduction.
+- **Proof on the candidate.** A batched run counts when it passed clean or
+  failed clean by assertion, which goes back to the implementer at once. After
+  any other (a timeout, files changed, a panic) the test runs alone first.
+- **A batch whose job failed** (a file the checkout cannot take, a stopped
+  command) is not escalated by the graph, which runs the tests still waiting
+  alone; a test that cannot run alone is escalated as before. The controller
+  still starts a recovery episode for the failed job, as for any check job.
+- **One judgement.** The ledger, the graph and the code review validator all
+  read `redRun` and `greenRun`, so they accept the same runs. A run with the id
+  `finding-test` (a test alone, and every run before 0.49.0) is judged as it
+  always was.
+
+What a clean batched proof on the reviewed change shows is slightly weaker
+than a run alone: the other findings' test files are in the checkout too. The
+runner selects the test by name, so another file could matter only through
+package-level code (an `init`, a `TestMain`). The proof that an operator's
+approved version fails with the fix reverted stays one job per finding, because
+each has its own revert patch.
 
 ### Verification
 
@@ -4023,6 +4071,12 @@ test-first") run the controller stand-in through:
 - findings not judged behavioral, and verdicts without the field, which
   keep today's handling;
 - two reproductions with no answer, which go to the supervisor.
+
+"Pinned regression tests run in batches" covers 0.49.0: the jobs dispatched for
+several findings, the split at both bounds, clashing paths and commands, a file
+that does not build, a changed file and a timeout on each half, a failing test
+sent back without a second run, a batch whose checkout failed, the validator on
+a batch, and evidence recorded one test per job.
 
 The rehearsal scenarios' verdicts declare `behavioral: false`, so they
 rehearse the paths they did before. No rehearsal scenario covers test-first
