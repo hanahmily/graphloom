@@ -715,10 +715,12 @@ configured from the environment):
   Claude Code sends several at once.
 - A job does not get the operator's own context ([#616](https://github.com/hanahmily/graphloom/issues/616),
   0.3.0). The harness passes this on the command line for the one process and
-  never writes to the config dir, whose login, gateway settings, hooks and user
-  `CLAUDE.md` still apply:
+  never writes to the config dir, whose login, gateway settings and hooks still
+  apply:
   - Auto memory is off, for reading and writing (`autoMemoryEnabled` and
     `CLAUDE_CODE_DISABLE_AUTO_MEMORY`).
+  - The operator's user `CLAUDE.md`, the config dir's, is excluded (0.3.1,
+    `claudeMdExcludes`), so that a result depends on the repository's instructions.
   - Project instructions come from the worktree only. `claudeMdExcludes` names
     the `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/rules/` of every
     directory above it. Nested files still load when the agent reads in their
