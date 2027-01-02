@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.30.2",
+  "version": "0.30.3",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -26,10 +26,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "f36d221918e0d58c228eeba66014c8ad357a263236f7b684fbb0e67f5fd3bcb5",
+    "sourceTree": "12a7686321bafa2123fd9de6fa6a0bc341b0913be581e878ff1742ba5ea180f6",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "17273d304f7a3cb76ee588615cb1c1cf5aeb00d372e3da85e1286d46f4c1503b",
+      "package.json": "02826e43f51d5ac6fde32ab4074efcc28c2b637525d40e99495531036eba30a5",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "feb999c7c483b9327c38813551b9cc59a9b71ad38d09f93c75f172d38847595d",
@@ -37,7 +37,7 @@
       "src/approve.ts": "daad1c203622bc1977d2dab436b29525ab2aaf553769d2f6584ef8f09d9ee2ad",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "84acb227a3ff8161c5bba9314a716c96fd3aaa2811f317e75e56ea7cc6215619",
+      "src/constants.ts": "19541a94613ac21464911d6945350683987de483c43a654047562f9d4f4dbce0",
       "src/contributor.ts": "bbc88fcbd1ad32713bcd10f4ea7a04779c403ece87e27bf058d6e0018e8d733b",
       "src/evidence.ts": "3f293a9a0cb457eb03f0ec94fe1fe7e27b1315376b34705987912023abfe8675",
       "src/flow.ts": "4704f3b056f386eb08e1bfec9ae545dcd7650e9b8164941b2fcb5ba4d4a59e24",
@@ -162,7 +162,7 @@
       "src/taskplan.ts": "fa47a6e6af74a2868cec945b4cb401142964a507cc105182e422997942785760",
       "src/tests.ts": "bd1b89ceeb9b6f57e825be9ca32ad151463d95b562f2d62648b1d55094ad363f",
       "src/titlekind.ts": "05b8e11cc34d42319edee049069d38c478453cb392783c7f4850aaafec1ef986",
-      "src/triage-classify.ts": "1fbeb2d047ea9037e2e81d96fe25a1bf48db3c4f7173c7b4c904523c2a1e8da4",
+      "src/triage-classify.ts": "c53090a83d90c67e72eef8af33aadc8006865116818075579084b97954d00c26",
       "src/triage.ts": "748d1558dd7cd222e8de4ba3a05412e5b31a493c1e92e58ccf0606fe31f5ab5c",
       "src/trust.ts": "c5ff0c091d40223dd259c12e4ad9612664a574cae03c95e73af12dd26b9a1c8c",
       "src/validators.ts": "be08ad31e27393589fb7091c7db0684e2627de764b3b3a48d3703344e6518371",
@@ -199,7 +199,7 @@
       "test/scripts.test.ts": "027db4b4bc99a02cbd10ed91a9802ea20606e6039d0917b47fcc93cb32b893be",
       "test/snapshot.test.ts": "b400ff783e8e4feffc8db4ce9a87dd2d80528495aed1c1e47354c0269ec01b2e",
       "test/suites.test.ts": "8e405f668c48d7f9a0e583800de66160a737690fafdd0634bd6416c3afeabcd8",
-      "test/triage-classify.test.ts": "751e9d3ba56f9a01b4232768258db76c231bfb32acc653088dbb3a412b39a18e",
+      "test/triage-classify.test.ts": "d49a54d88f66db9fc4854245b6d82f355735727755608d7216165830a8807aa1",
       "test/triage.test.ts": "aeac59f3cbb253d3fa83a050ce6ad2851fea5fdf7f61e3386f92b862f111890c",
       "test/versions.test.ts": "ec1169bc160d65c3ab7136d01d50e4aa9672be762b69e3d3c12227463ee6c5ba",
       "test/yaml.test.ts": "99b0fef7ef4f1fbe62cf41691094fbd213a6173884a08f6faf70c506b277095f"

@@ -252,6 +252,8 @@ const DOCKER_FAILURE: RegExp[] = [
   /i\/o timeout/i,
   /connection reset by peer/i,
   /unexpected EOF/i,
+  // The registry closed the connection on a request of its API (docker compose: `Get "https://ghcr.io/v2/...": EOF`).
+  /"https?:\/\/[^"\s/]+\/v2\/[^"\s]*": EOF\b/,
   /received unexpected HTTP status: 50\d|status code 50\d|50[0-4] (?:Service Unavailable|Bad Gateway|Gateway Time-?out|Internal Server Error)/i,
   /failed to fetch anonymous token/i,
 ];
