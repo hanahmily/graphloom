@@ -228,6 +228,10 @@ export const RUN_DISCIPLINE = "- Run only targeted tests for what you changed (y
 /** RED is the controller's run; no agent proves it in the worktree. */
 export const CONTROLLER_RED = "- The controller runs the checks that count, RED among them (the test on the code without the fix, in a checkout of its own): do not stash, revert or check out files to show a test failing.";
 
+/** What the implementer checks in its own change before the first code review: the failure paths, where the review finds most bugs. */
+export const FAILURE_PATHS_NOTE =
+  "- Before you return status ready, read your whole change once for its failure paths and fix what you find: they are where code review finds most bugs, and each one it finds costs another round. Check that every resource the change acquires is released exactly once, on success, error, cancellation and panic (or exception); that an error the change makes final cannot be triggered by input it has nothing to do with; and, where this repository accounts for memory or a quota, that every allocation that grows with input is reserved before it is made and released afterwards.";
+
 function runDisciplineNote(profile: Profile): string[] {
   const own = (profile.implementation.selfCheck ?? []).length > 0 ? " The self-check commands above are the exception: run those." : "";
   return [`${RUN_DISCIPLINE}${own}`, CONTROLLER_RED];
@@ -292,6 +296,8 @@ export function implementInstruction(
     governing?: string[];
     /** A fresh session's hand-off (handoff.ts); absent when the implementer's session is continued. */
     handoff?: string[];
+    /** No implementer has returned `ready` yet: the change is checked for its failure paths before its first review. */
+    first?: boolean;
   },
 ): string {
   const { plan } = args;
@@ -324,6 +330,7 @@ export function implementInstruction(
     checksNote(profile),
     ...selfCheckNote(profile, plan),
     ...runDisciplineNote(profile),
+    ...(args.first === true ? [FAILURE_PATHS_NOTE] : []),
     ...coverageNote(plan),
     ...(args.issues === true ? [issuesProtocol()] : []),
     ...rulingsNote(args.rulings, args.rulingsMore),
