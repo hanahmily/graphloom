@@ -180,9 +180,9 @@ describe("medium findings in the last discovery round", () => {
     expect(text).toContain("the last discovery round");
     expect(text).toContain("medium findings are tracked too");
     expect(text).toContain("The run tracks critical, high and medium findings as issues");
-    expect(text).toContain("look for critical, high or medium issues that are not on the list");
+    expect(text).toContain("report every issue, of any severity, that is not on the list");
     const round2 = codeReviewInstruction(p, { ocr: "/bin/ocr", base: "abc", background: "bg", round: 2, sweep: true, issues: { file: ".graphloom/issues.json", markdown: ".graphloom/issues.md" } });
     expect(round2).not.toContain("medium findings are tracked too");
-    expect(round2).toContain("look for critical or high issues");
+    expect(round2).toContain("report every issue, of any severity, that is not on the list");
   });
 });

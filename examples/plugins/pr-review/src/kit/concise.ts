@@ -278,6 +278,7 @@ export const NEWCOMER_PROMPT = [
   `- Show it with ONE concrete worked example with real-looking values (numbers, names, the text a user sees), as a before and after: what the user does, what they see now, what they should see.`,
   `- Use everyday words. Do not use a word of this project (a component, a protocol, an internal concept, a data structure, an acronym) when an everyday word says it: "the server that takes in writes", not its name in the code. Only when no everyday word exists, use the project's word and explain it in the SAME sentence, the first time ("the liaison, the server that takes in a client's writes, ..."). A word you have to look up in the code to understand is such a word. Do not assume the reader knows what a "node", "bucket", "stream", "measure" or "lifecycle" is in this project.`,
   `- Short sentences, one idea each (at most ${MAX_SENTENCE_WORDS} words). No sentence made only of jargon.`,
+  `- When a text has a maximum number of words or characters, aim for about 70% of it: text comes out longer than you estimate, and one over its limit is sent back.`,
   `- Be concise by saying less, never by cutting a sentence: every sentence you write is shown whole, so none ends in "...".`,
   `- Say everything in your own words. Never copy or closely repeat a sentence of the pull request's description: the reader has it on the pull request, and a text that shares a run of its words is sent back.`,
 ].join("\n");

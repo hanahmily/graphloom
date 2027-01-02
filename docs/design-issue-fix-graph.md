@@ -127,6 +127,8 @@ Version 0.48.0, 2027-01-01, checks [the evidence of an acceptance judgement](#ev
 
 Version 0.48.1, 2027-01-02, changes two assignments. The code reviewer reports every issue it finds and says in `evidence` what it is unsure of, instead of dropping likely false positives: the independent verifier is what rejects a finding. The arbiter is told that it cannot run its proof tests, which its read-only session never could; the controller runs them. No node, edge, outcome or contract changes.
 
+Version 0.48.2, 2027-01-02, lets a second review sweep report issues of any severity, as the first pass does since 0.48.1; which ones are tracked in a round is unchanged. It also carries the review kit change of pr-intake-review 0.22.2.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
