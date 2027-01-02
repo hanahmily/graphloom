@@ -29,8 +29,10 @@ export interface Measurement {
   failed: number;
   /** Runs that did not run the test (a build error, no test matched): never counted as a failure or a pass. */
   errored: number;
-  /** The tail of the first failing run, or of the first errored one. */
+  /** The tail of the first failing run (empty when none failed). */
   tail: string;
+  /** The tail of the first run that errored, when one did. */
+  errorTail: string;
 }
 
 /** Whether a line of the local failure's output says what the CI failure's signature says (lines normalised alike). */
@@ -119,8 +121,9 @@ export function parseMeasurement(run: CommandRun, id: string): Measurement | { p
   const [runs, planned, passed, failed, errored] = m.slice(1).map(Number) as [number, number, number, number, number];
   if (passed + failed + errored !== runs || runs > planned) return { problem: `${id}'s counts do not add up (${runs} runs: ${passed} passed, ${failed} failed, ${errored} errored, ${planned} planned)` };
   const at = run.text.indexOf("\n--- first ");
-  const tail = at < 0 ? "" : run.text.slice(run.text.indexOf("\n", at + 1) + 1).trim();
-  return { planned, runs, passed, failed, errored, tail: tail.slice(0, 2500) };
+  const section = at < 0 ? "" : run.text.slice(run.text.indexOf("\n", at + 1) + 1).trim().slice(0, 2500);
+  const isFailure = at >= 0 && run.text.startsWith("--- first failure", at + 1);
+  return { planned, runs, passed, failed, errored, tail: isFailure ? section : "", errorTail: isFailure ? "" : section };
 }
 
 // ---------------------------------------------------------------------------
@@ -234,7 +237,7 @@ export function reproState(profile: Profile, cluster: Cluster, analysis: Analysi
     return { kind: "skip", reason: `did not reproduce in ${measurement.runs} run${measurement.runs === 1 ? "" : "s"}${measurement.runs < measurement.planned ? ` (the time allowed ended it at ${measurement.runs} of ${measurement.planned})` : ""}` };
   }
   if (measurement.runs === 0) return { kind: "skip", reason: "no run of the reproduction finished in the time allowed" };
-  const why = oneLine(measurement.tail).slice(0, 120);
+  const why = oneLine(measurement.errorTail !== "" ? measurement.errorTail : measurement.tail).slice(0, 120);
   return { kind: "skip", reason: `the reproduction command could not run the test (${measurement.errored} of ${measurement.runs} runs errored${measurement.failed > 0 ? `, ${measurement.failed} failed` : ""}${why !== "" ? `: ${why}` : ""})` };
 }
 

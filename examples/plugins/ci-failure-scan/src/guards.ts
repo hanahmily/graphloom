@@ -73,7 +73,7 @@ export function guardProblems(diff: string): string[] {
     const skips = f.added.filter((l) => SKIP.test(l) && !COMMENT.test(l));
     // A line moved or re-indented is removed and added: only more skips than before are a skip added.
     if (skips.length > f.removed.filter((l) => SKIP.test(l) && !COMMENT.test(l)).length) problems.push(`${f.path} adds a skip (${skips[0]!.trim().slice(0, 60)})`);
-    const lost = f.removed.flatMap((l) => (TEST_FUNC.exec(l)?.[1] !== undefined && !addedFuncs.some((n) => n.includes(TEST_FUNC.exec(l)![1]!) || TEST_FUNC.exec(l)![1]!.includes(n)) ? [TEST_FUNC.exec(l)![1]!] : []));
+    const lost = f.removed.flatMap((l) => (TEST_FUNC.exec(l)?.[1] !== undefined && !addedFuncs.includes(TEST_FUNC.exec(l)![1]!) ? [TEST_FUNC.exec(l)![1]!] : []));
     if (lost.length > 0) problems.push(`${f.path} removes the test ${lost[0]}`);
     const specs = count(f.removed, SPEC) - count(f.added, SPEC);
     if (specs > 0) problems.push(`${f.path} removes ${specs} spec(s)`);

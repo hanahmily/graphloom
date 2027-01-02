@@ -127,8 +127,8 @@ describe("the diff guards", () => {
     expect(guardProblems(diff("pub_test.go", ['-\tt.Skip("needs docker")', '+\t\tt.Skip("needs docker")']))).toEqual([]);
     expect(guardProblems(diff("internal/testutil/cluster.go", ['+\tt.Skip("no cluster")']))).toEqual([expect.stringContaining("adds a skip of the test that calls it")]);
     expect(guardProblems(diff("internal/testutil/reader.go", ["+\treader.Skip(4)", "+\tb.Skip(n)", "+\tt.Skip(n)"]))).toEqual([]);
-    // A test renamed, or its assertions moved into a helper in another file, is not a weakening.
-    expect(guardProblems(diff("pub_test.go", ["-func TestPub(t *testing.T) {", "+func TestPubBroadcast(t *testing.T) {"]))).toEqual([]);
+    // A test deleted while another is added is a deletion (a rename is the reviewer's to judge, not the graph's to allow); its assertions moved into a helper in another file are not lost.
+    expect(guardProblems(diff("pub_test.go", ["-func TestPub(t *testing.T) {", "+func TestPubBroadcast(t *testing.T) {"]))).toEqual([expect.stringContaining("removes the test TestPub")]);
     expect(guardProblems(`${diff("pub_test.go", ["-\tExpect(a).To(Equal(1))", "-\tExpect(b).To(Equal(2))", "+\twaitActive(pub)"])}${diff("helpers.go", ["+\tExpect(a).To(Equal(1))", "+\tExpect(b).To(Equal(2))"])}`)).toEqual([]);
     expect(guardProblems(`${diff("pub_test.go", ["-\tExpect(a).To(Equal(1))", "-\tExpect(b).To(Equal(2))", "+\twaitActive(pub)"])}${diff("helpers.go", ["+\tExpect(a).To(Equal(1))"])}`)).toEqual([expect.stringContaining("removes 1 assertion")]);
     // Inside a hunk a removed line that starts with `-- ` is a line, not a header.
