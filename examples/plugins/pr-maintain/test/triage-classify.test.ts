@@ -149,6 +149,20 @@ describe("the classifier's signature table (docs/design-pr-maintain.md §18.1)",
       expect(v.reason).toContain("TLS handshake timeout");
     });
 
+    it("registry-pull: the registry closed the connection while docker compose pulled (#1633)", () => {
+      const compose = (error: string) => job({ steps: steps("Cluster"), log: tail("WARNING[2027-01-01 19:25:07] collect files error: some collect items failed:", `ERROR[2027-01-01 19:25:07] compose up error: compose up: ${error} `, "##[error]Process completed with exit code 1.") });
+      const manifest = "https://ghcr.io/v2/apache/skywalking/e2e-service-consumer/manifests/sha256:3835c78ed470f7b31af640e5621400815f1f3bcb0cfc08a925b35c54dc674a7e";
+      const v = classifyJob(compose(`Get "${manifest}": EOF`), files(file("server/a.go")));
+      expect(v).toMatchObject({ verdict: "unrelated", row: "registry-pull" });
+      expect(v.reason).toContain("ghcr.io/v2/");
+      // A missing image is the pull request's to see: it may have changed the tag.
+      for (const error of ["manifest unknown", `failed to resolve reference "ghcr.io/apache/x:bad": ghcr.io/apache/x:bad: not found`, `unexpected status from HEAD request to ${manifest}: 404 Not Found`]) {
+        expect(classifyJob(compose(error), files(file("server/a.go")))).toMatchObject({ verdict: "related", row: "ambiguous" });
+      }
+      // An EOF from a service under test is not a registry's.
+      expect(classifyJob(compose('Get "http://localhost:17913/api/healthz": EOF, ghcr.io'), files(file("server/a.go")))).toMatchObject({ verdict: "related" });
+    });
+
     it("runner-lost: the runner received a shutdown signal", () => {
       expect(classifyJob(job({ log: RUNNER_LOST }), files(file("a.go")))).toMatchObject({ verdict: "unrelated", row: "runner-lost" });
     });
