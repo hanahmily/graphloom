@@ -247,7 +247,8 @@ export function parseProfile(config: unknown): Profile {
       const holes = (raw as string[]).flatMap((a) => [...a.matchAll(PLACEHOLDER)].map((m) => m[1]!));
       need(holes.every((h) => h === "test" || h === "package"), `${at} may hold only the placeholders {test} and {package}`);
       need(holes.length === 0 || kind === "test" || kind === "timeout", `${at}: {test} and {package} belong to a test or timeout failure`);
-      need(!(raw as string[]).some((a) => a === "-count=0" || /^-count=(?!1$)/.test(a)), `${at}: the graph repeats the command itself; use -count=1 (no cache), not another -count`);
+      const args = raw as string[];
+      need(!args.some((a, i) => (/^-{1,2}(?:test\.)?count$/.test(a) && args[i + 1] !== "1") || /^-{1,2}(?:test\.)?count=(?!1$)/.test(a)), `${at}: the graph repeats the command itself; use -count=1 (no cache), not another -count`);
       reproCommands[kind as ReproKind] = raw as string[];
     }
   }

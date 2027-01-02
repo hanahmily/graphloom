@@ -331,7 +331,7 @@ edited; a draft pull request at most; an author's cause never fixed; `fix.maxPer
 | `reproduced` | also a repository failure of a test whose failure **the graph reproduced**, whatever the analysis said (`established`, `likely`, `unverified` or `unknown`) and whatever the class (`flaky`, `consistent` or a single `unknown`) |
 | `likely` | also a cause the analysis called `likely` (or `established`) that did **not** reproduce by repetition, when the implementer's regression test fails deterministically at the base |
 
-Never in any scope: a pull request author's cluster; an **infrastructure** failure (class or kind
+Never in any scope: a pull request author's cluster; an **infrastructure** failure (for the routes that reproduce: an established, consistent cause is fixed as before, whatever words its log holds) (class or kind
 `infra`, or a signature, excerpt or analysed cause that names a cluster, registry, runner,
 download or rate limit: kubeadm, `kind create cluster`, image pulls, name resolution and the
 like: "not the repository's code"); a cluster of a kind with no declared reproduction command;
@@ -354,7 +354,7 @@ in the run's worktree at the base head, per candidate, recorded as evidence:
    **errored** and is neither a pass nor a failure; any other failed. The result is `runs`, `passed`, `failed`,
    `errored` and the tail of the first failing run. The counts must add up and the measurement
    must come **before** the implementer's result in the evidence; both are checked by the validator.
-   `failed >= 1` with nothing errored is **reproduced**; the cluster then takes the fix claim of §3.6.
+   `failed >= 1` with at most a quarter of the runs errored is **reproduced**; the cluster then takes the fix claim of §3.6.
    No failure in the runs is "not fixed: did not reproduce in N runs", except in scope `likely` for a `likely` or
    `established` cause, which goes on with a regression test (below).
 
@@ -374,7 +374,7 @@ consistent cause is proved as before, with no repetition.
 
 **Hard checks on the diff** (read off the staged diff of the whole change before any reviewer is
 asked; the attempt ends `unfixed` with the reason): a test, a benchmark or a spec removed, a skip
-added to a test (`t.Skip`, `Skip(`, `XIt`, `.skip(`, `@Disabled`, ...), an assertion removed from a
+added to a test file (`t.Skip`, `Skip(`, `XIt`, `.skip(`, `@Disabled`, ...; a line only moved is not one) or a `t.Skip(`/`ginkgo.Skip(` added in any file (a helper can skip its caller), an assertion removed from a
 test file (more assertion lines removed than added in it), a test file deleted. The graph also
 notices, without ending the attempt, a sleep added, a timeout or duration line changed and a retry
 added; these go to the reviewer and into the pull request text.
@@ -399,7 +399,7 @@ established (fix.scope "established")`, `not fixed: no reproduction command for 
 end the result text, which keeps its tail whole and cuts the front to fit. (The day's report page is published
 before Fix and is not updated with them.)
 
-**Budgets.** At most `fix.repro.maxPerDay` reproductions a day, at most six candidates looked at a run, one
+**Budgets.** At most `fix.repro.maxPerDay` reproductions a day (no other is started once the claim is refused for the day), at most six candidates tried a run (the rest are named "not attempted"), one
 fix attempt a run. The jobs budget gains three per candidate and two.
 
 ## 4. Where the summary goes

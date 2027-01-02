@@ -56,6 +56,9 @@ describe("the fix.scope profile", () => {
     expect(() => parseProfile(cfg({ repro: { commands: { test: ["go", "test", "{what}"] } } }))).toThrow(/placeholders/);
     expect(() => parseProfile(cfg({ repro: { commands: { build: ["make", "{test}"] } } }))).toThrow(/belong to a test/);
     expect(() => parseProfile(cfg({ repro: { commands: { test: ["go", "test", "-count=20", "{package}"] } } }))).toThrow(/-count=1/);
+    expect(() => parseProfile(cfg({ repro: { commands: { test: ["go", "test", "-count", "20", "{package}"] } } }))).toThrow(/-count=1/);
+    expect(() => parseProfile(cfg({ repro: { commands: { test: ["go", "test", "-test.count=5", "{package}"] } } }))).toThrow(/-count=1/);
+    expect(parseProfile(cfg({ repro: { commands: { test: ["go", "test", "-count", "1", "{package}"] } } })).fix.scope).toBe("reproduced");
     expect(() => parseProfile(cfg({ flakyReproRuns: 200, repro: { commands: { test: TEMPLATE }, verifyFactor: 10 } }))).toThrow(/more than 1000 runs/);
     expect(() => parseProfile(sampleConfig({ analyze: { enabled: true }, fix: { scope: "reproduced", repro: { commands: { test: TEMPLATE } } } }))).toThrow(/fix\.scope reproduced needs fix\.enabled/);
     expect(() => parseProfile(cfg({ repro: { commands: { test: TEMPLATE }, colour: 1 } }))).toThrow(/colour/);
@@ -85,6 +88,9 @@ describe("eligibility", () => {
     expect(eligibility(profile("reproduced"), cluster({ unit: "Run e2e tests" }), analysis())).toMatchObject({ reason: expect.stringContaining("not a test name") });
     expect(eligibility(profile("reproduced"), cluster(), { fingerprint: FP, status: "refused", reason: "day-cap 3" } as never)).toMatchObject({ reason: expect.stringContaining("not analysed") });
   });
+  it("does not filter today's rule by the infrastructure words: an established, consistent cause is fixed as before", () => {
+    expect(eligibility(profile("established"), cluster({ class: "consistent" }), analysis({ verdict: "established", rootCause: "the rate limit exceeded path in our own limiter drops a token" }))).toEqual({ route: "established" });
+  });
   it("finds infrastructure by the log and by the analysed cause, not by the words connection or timeout", () => {
     expect(infraReason(cluster({ signature: "Temporary failure in name resolution" }), undefined)).toBeDefined();
     expect(infraReason(cluster({ signature: "rpc error: connection refused" }), analysis({ rootCause: "the spec broadcasts before both nodes are active" }))).toBeUndefined();
@@ -112,6 +118,11 @@ describe("the diff guards", () => {
     expect(guardProblems(diff("pub_test.go", ['-\tIt("broadcasts to both", func() {', "-\t})"]))).toEqual([expect.stringContaining("spec")]);
     expect(guardProblems(diff("pub_test.go", ["-func TestPub(t *testing.T) {"]))).toEqual([expect.stringContaining("removes the test TestPub")]);
     expect(guardProblems(diff("pub_test.go", ["-func TestPub(t *testing.T) {", "+func TestPub(t *testing.T) {"]))).toEqual([]);
+    // A line moved or re-indented is not a skip added; a helper that skips its caller's test is; a method called Skip is not.
+    expect(guardProblems(diff("pub_test.go", ['-\tt.Skip("needs docker")', '+\t\tt.Skip("needs docker")']))).toEqual([]);
+    expect(guardProblems(diff("internal/testutil/cluster.go", ['+\tt.Skip("no cluster")']))).toEqual([expect.stringContaining("adds a skip of the test that calls it")]);
+    expect(guardProblems(diff("internal/testutil/reader.go", ["+\treader.Skip(4)"]))).toEqual([]);
+    expect(guardProblems(diff("pub_test.go", ["+\t// t.Skip(...) was here"]))).toEqual([]);
     // Production files are not judged by these.
     expect(guardProblems(diff("pub.go", ["-\tExpect(x)", '+\tSkip("x")']))).toEqual([]);
   });
@@ -207,6 +218,11 @@ describe("Fix of a flaky failure the graph reproduced", () => {
     expect(body).toContain("not established");
   });
 
+  it("counts a reproduction whose runs mostly failed and a few errored, and refuses one where a quarter errored", () => {
+    expect(stopOf(run({ reproFailed: 6, reproErrored: 2 })).outcome).toBe("proposed");
+    expect(stopOf(run({ reproFailed: 6, reproErrored: 6 })).blocker).toContain("could not run the test");
+  });
+
   it("does not claim a fix, start the implementer or spend a day's slot when the failure does not reproduce", () => {
     const r = run({ reproFailed: 0 });
     expect(r.calls).toContain(`repro-${FP}`);
@@ -240,7 +256,7 @@ describe("Fix of a flaky failure the graph reproduced", () => {
     expect(stopOf(still).blocker).toContain("the change still fails 2/60 verification runs");
     expect(still.calls.filter((c) => c === CODING_AGENT.id)).toHaveLength(2);
     expect(stopOf(still).outcome).toBe("unfixed");
-    expect(stopOf(still).blocker).toContain("reproduced 6/20 at the base");
+    expect(stopOf(still).blocker).toContain("(reproduced 6/20 at the base)");
     const short = run({ override: (job: Over["job"]) => (idOf(job).startsWith("verify-") ? { stdout: `repro verify-${FP} runs=40 planned=60 passed=40 failed=0 errored=0\n` } : undefined) });
     expect(stopOf(short).blocker).toContain("finished 40 of 60 runs");
     const errored = run({ override: (job: Over["job"]) => (idOf(job).startsWith("verify-") ? { stdout: `repro verify-${FP} runs=60 planned=60 passed=0 failed=0 errored=60\n` } : undefined) });
@@ -297,6 +313,11 @@ describe("scope likely", () => {
     const unknownCause = run({ config: likely, reproFailed: 0 }, { cause: "unknown" });
     expect(stopOf(unknownCause).blocker).toContain("did not reproduce in 20 runs");
   });
+  it("does not call an unreproduced failure reproduced when the verification fails", () => {
+    const r = run({ config: cfg({ scope: "likely" }), reproFailed: 0, verifyFailed: 2, fixStatus: "A\tseries/merge_test.go\nM\tseries/merge.go\n" }, { fix: { ...fixed, reproduced: true, regressionTests: ["series/merge_test.go"] } });
+    expect(stopOf(r).blocker).toContain("(not reproduced in 20 runs at the base)");
+    expect(stopOf(r).blocker).not.toContain("reproduced 0/20");
+  });
   it("reproduced scope does not fix what did not reproduce", () => {
     expect(stopOf(run({ reproFailed: 0 }, { cause: "established" })).blocker).toContain("did not reproduce");
   });
@@ -335,5 +356,39 @@ describe("validators of the evidence", () => {
     expect((r.last.action as { stop: { outcome: string } }).stop.outcome).toBe("proposed");
     expect(r.calls.some((c) => /^(reproclaim|locate|repro|verify)-/.test(c))).toBe(false);
     expect(REVIEW_CONTRACT).toBe("ci-fix-review-v1");
+  });
+});
+
+describe("several candidates", () => {
+  const two: World = { ...ONE_CLUSTER_WORLD, jobs: [...ONE_CLUSTER_WORLD.jobs, { ...ONE_CLUSTER_WORLD.jobs[0]!, id: 1002 }], logs: { ...ONE_CLUSTER_WORLD.logs, 1002: ONE_CLUSTER_WORLD.logs[1001]!.replaceAll("TestMergeSeries", "TestOther") } } as World;
+  const go = (over: Record<string, unknown> = {}) =>
+    simulate({
+      config: cfg({}, { maxPerRun: 2 }),
+      world: two,
+      executors,
+      repo: { "series/merge.go": ["package series", "func Merge(a, b []int) int {", "\treturn len(a) + len(b) + 1", "}"] },
+      fixStatus: "M\tseries/merge.go\n",
+      agent: ((job: { resultSchema?: string; jobId?: string }) => {
+        const fp = String(job.jobId).replace(/^(analyze|fix|review)-/, "");
+        if (job.resultSchema === ROOT_CAUSE_CONTRACT) return { output: { ...causeOf("likely"), fingerprint: fp } };
+        if (job.resultSchema === FIX_CONTRACT) return { output: { fingerprint: fp, ...fixed } };
+        return { output: { fingerprint: fp, ...approved } };
+      }) as never,
+      ...over,
+    } as never);
+
+  it("moves on to the next cluster when one does not reproduce, and fixes the first that does", () => {
+    let n = 0;
+    const r = go({ override: (job: Over["job"]) => (idOf(job).startsWith("repro-") ? (n++ === 0 ? { stdout: "repro x runs=20 planned=20 passed=20 failed=0 errored=0\n".replace(" x ", ` ${idOf(job)} `) } : undefined) : undefined) });
+    expect(r.calls.filter((c) => c.startsWith("reproclaim-"))).toHaveLength(2);
+    expect(stopOf(r).outcome).toBe("proposed");
+    expect(stopOf(r).blocker).toContain("not fixed: did not reproduce in 20 runs");
+    expect(stopOf(r).blocker).toContain("fixed: reproduced at the base");
+  });
+
+  it("starts no reproduction once the day's are used", () => {
+    const r = go({ override: (job: Over["job"]) => (idOf(job).startsWith("reproclaim-") ? { stdout: "refused day-cap 3\n" } : undefined) });
+    expect(r.calls.filter((c) => c.startsWith("reproclaim-"))).toHaveLength(1);
+    expect(stopOf(r).blocker).toContain("the day's reproductions are used");
   });
 });

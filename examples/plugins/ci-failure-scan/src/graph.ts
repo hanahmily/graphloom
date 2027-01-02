@@ -335,9 +335,20 @@ export function advanceScanGraph(view: RunView): GraphDecision {
 }
 
 /** The lines that say why a cluster was not fixed, for the result text. */
-const noteText = (notes: readonly Note[]): string => (notes.length === 0 ? "" : `Fix: ${notes.map((n) => `${n.fingerprint}: ${n.line}`).join(" | ")}`);
+const noteText = (notes: readonly Note[], max = 800): string => {
+  if (notes.length === 0) return "";
+  const lines: string[] = [];
+  let used = 5;
+  for (const n of notes) {
+    const line = clip(`${n.fingerprint}: ${n.line}`, 200);
+    if (used + line.length + 3 > max - 20) break;
+    lines.push(line);
+    used += line.length + 3;
+  }
+  return `Fix: ${lines.join(" | ")}${lines.length < notes.length ? ` | (+${notes.length - lines.length} more)` : ""}`;
+};
 
-/** The result text within its bound: the tail (what Fix did, and why it did not fix the rest) is kept whole and the front is cut to make room. */
+/** The result text within its bound: the tail (what Fix did, and why it did not fix the rest: at most about 1,300 characters by construction) is kept whole and the front is cut to make room. */
 function compose(front: string, tail: string, max = 1_900): string {
   if (tail === "") return front.slice(0, max);
   const room = Math.max(600, max - tail.length - 2);
@@ -353,7 +364,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
   if (p.kind === "problem") return supervise({ reason: p.problem, evidenceRefs: refs(view) }, "escalate a fix step that failed");
   if (p.kind === "refused" || (p.kind === "unfixed" && p.at === "fix")) {
     if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
-    const line = p.kind === "refused" ? `${fp}: not fixed, refused (${p.reason})` : target.mode === "established" ? unfixedLine(fp, p.reason) : `${fp}: ${attemptLine(target, p)}`;
+    const line = clip(p.kind === "refused" ? `${fp}: not fixed, refused (${p.reason})` : target.mode === "established" ? unfixedLine(fp, p.reason) : `${fp}: ${attemptLine(target, p)}`, 450);
     const text = compose(base, [line, noteText(fx.notes)].filter((x) => x !== "").join(" | "));
     return stop({ reason: "complete", blocker: text, outcome: p.kind === "refused" ? ANALYZED_OUTCOME : UNFIXED_OUTCOME, nothingToDeliver: true }, text);
   }
@@ -436,7 +447,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
   if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
   if (p.kind === "unfixed") {
     if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
-    const line = target.mode === "established" ? unfixedLine(fp, p.reason, p.findings) : `${fp}: ${attemptLine(target, p)}${p.findings !== undefined && p.findings.length > 0 ? `: ${p.findings.slice(0, 3).join("; ")}` : ""}`;
+    const line = clip(target.mode === "established" ? unfixedLine(fp, p.reason, p.findings) : `${fp}: ${attemptLine(target, p)}${p.findings !== undefined && p.findings.length > 0 ? `: ${p.findings.slice(0, 3).join("; ")}` : ""}`, 450);
     const text = compose(base, [line, noteText(fx.notes)].filter((x) => x !== "").join(" | "));
     return stop({ reason: "complete", blocker: text, outcome: UNFIXED_OUTCOME, nothingToDeliver: true }, text);
   }
@@ -449,7 +460,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
     if ("decision" in published) return published.decision;
     where = published.text;
   }
-  const text = compose(base, [`${fp}: ${attemptLine(target, p)}; proposed on the local branch ${p.branch!.name} at ${p.branch!.sha.slice(0, 12)} ${where}: ${proposal.title}. Changed: ${p.changed.join(", ")}. Pull request text with its marker is in the delivery evidence.`, noteText(fx.notes)].filter((x) => x !== "").join(" | "));
+  const text = compose(base, [clip(`${fp}: ${attemptLine(target, p)}; proposed on the local branch ${p.branch!.name} at ${p.branch!.sha.slice(0, 12)} ${where}: ${proposal.title}. Changed: ${p.changed.join(", ")}. Pull request text with its marker is in the delivery evidence.`, 500), noteText(fx.notes)].filter((x) => x !== "").join(" | "));
   return stop({ reason: "complete", blocker: text, outcome: PROPOSED_OUTCOME, delivery: { branch: p.branch!.name, commit: p.branch!.sha } }, text);
 }
 

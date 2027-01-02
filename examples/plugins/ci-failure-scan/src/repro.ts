@@ -52,7 +52,7 @@ i=$((i + 1))
 $t "$@" >"$out" 2>&1; code=$?
 if [ "$code" -eq 0 ]; then
 if grep -qE 'no tests to run|no test files' "$out"; then errored=$((errored + 1)); if [ ! -s "$etail" ]; then tail -n 12 "$out" | cut -c1-300 > "$etail"; fi; else passed=$((passed + 1)); fi
-elif grep -qE '\[(build|setup) failed\]|^# [A-Za-z0-9_./-]+$|cannot find package|no required module|build constraints exclude all Go files' "$out"; then errored=$((errored + 1)); if [ ! -s "$etail" ]; then tail -n 12 "$out" | cut -c1-300 > "$etail"; fi
+elif grep -qE '\[(build|setup) failed\]|cannot find package|no required module|build constraints exclude all Go files' "$out"; then errored=$((errored + 1)); if [ ! -s "$etail" ]; then tail -n 12 "$out" | cut -c1-300 > "$etail"; fi
 else failed=$((failed + 1)); if [ ! -s "$ftail" ]; then tail -n 25 "$out" | cut -c1-300 > "$ftail"; fi; fi
 done
 h=$(printf 'repro %s runs=%s planned=%s passed=%s failed=%s errored=%s' "$id" "$i" "$runs" "$passed" "$failed" "$errored")
@@ -132,9 +132,10 @@ export type Eligibility = { route: "established" } | { route: "repro" } | { rout
 export function eligibility(profile: Profile, cluster: Cluster, analysis: Analysis): Eligibility {
   if (cluster.owner === "author") return { route: "none", reason: "owned by the pull request's author, who fixes their own change" };
   if (analysis.status !== "analyzed") return { route: "none", reason: `not analysed (${analysis.reason ?? analysis.status})` };
+  // Today's rule first and unchanged: an established, consistent cause is not filtered by the keywords that keep a reproduction off infrastructure.
+  if (analysis.verdict === "established" && cluster.class === "consistent") return { route: "established" };
   const infra = infraReason(cluster, analysis);
   if (infra !== undefined) return { route: "none", reason: infra };
-  if (analysis.verdict === "established" && cluster.class === "consistent") return { route: "established" };
   const verdict = analysis.verdict ?? "unknown";
   if (profile.fix.scope === "established") {
     if (verdict !== "established") return { route: "none", reason: `cause ${verdict}, not established (fix.scope "established")` };
@@ -161,7 +162,7 @@ export type ReproState =
   | { kind: "next"; step: ReproStep }
   | { kind: "problem"; problem: string }
   /** Ended without a fix attempt: the one-line reason. */
-  | { kind: "skip"; reason: string }
+  | { kind: "skip"; reason: string; capped?: true }
   | { kind: "done"; mode: "reproduced" | "likely"; measurement: Measurement; argv: string[]; test: string | undefined; package: string | undefined; at: number };
 
 const oneLine = (s: string): string => s.replace(/[\r\n\0]+/g, " ").trim();
@@ -178,7 +179,7 @@ export function reproState(profile: Profile, cluster: Cluster, analysis: Analysi
   if (claimRun === undefined) return { kind: "next", step: { kind: "repro-claim" } };
   if (isProblem(claimRun)) return { kind: "problem", problem: claimRun.problem };
   const refused = /^refused (.*)$/m.exec(claimRun.text);
-  if (refused !== null) return { kind: "skip", reason: `the reproduction was not started (${refused[1]}; fix.repro.maxPerDay ${profile.fix.repro.maxPerDay}, fix.cooldownDays ${profile.fix.cooldownDays})` };
+  if (refused !== null) return { kind: "skip", reason: `the reproduction was not started (${refused[1]}; fix.repro.maxPerDay ${profile.fix.repro.maxPerDay}, fix.cooldownDays ${profile.fix.cooldownDays})`, ...(/^day-cap/.test(refused[1]!) ? { capped: true as const } : {}) };
   if (!/^claimed [0-9a-f]{40,64}$/m.test(claimRun.text)) return { kind: "problem", problem: `the reproduction claim printed neither claimed nor refused: ${claimRun.text.trim().slice(-200)}` };
 
   let pkg: string | undefined;
@@ -202,7 +203,8 @@ export function reproState(profile: Profile, cluster: Cluster, analysis: Analysi
   if ("problem" in measurement) return { kind: "problem", problem: measurement.problem };
   if (measurement.planned !== profile.fix.flakyReproRuns) return { kind: "problem", problem: `the reproduction planned ${measurement.planned} runs, not fix.flakyReproRuns ${profile.fix.flakyReproRuns}` };
   const at = evidence.indexOf(run.record);
-  if (measurement.failed >= 1 && measurement.errored === 0) return { kind: "done", mode: "reproduced", measurement, argv, test, package: pkg, at };
+  // A few errored runs do not undo a failure the test showed; a quarter of them do (the command is then not measuring the test).
+  if (measurement.failed >= 1 && measurement.errored * 4 <= measurement.runs) return { kind: "done", mode: "reproduced", measurement, argv, test, package: pkg, at };
   if (measurement.failed === 0 && measurement.errored === 0 && measurement.runs > 0) {
     if (mayFixUnreproduced(profile, analysis)) return { kind: "done", mode: "likely", measurement, argv, test, package: pkg, at };
     return { kind: "skip", reason: `did not reproduce in ${measurement.runs} run${measurement.runs === 1 ? "" : "s"}${measurement.runs < measurement.planned ? ` (the time allowed ended it at ${measurement.runs} of ${measurement.planned})` : ""}` };

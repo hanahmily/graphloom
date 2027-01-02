@@ -35,6 +35,8 @@ export function filesOfDiff(diff: string): FileDiff[] {
   return out;
 }
 
+/** A skip called on the test's own handle or by Ginkgo: a skip wherever it is added, since a helper can skip the test that called it. */
+const HARD_SKIP = /\b(?:t|b|s|tb)\.Skip(?:f|Now)?\(|\bginkgo\.Skip\(/;
 const SKIP = /\b(?:t|b|s|tb)\.Skip(?:f|Now)?\(|\bginkgo\.Skip\(|(?:^|[^.\w])Skip\(|\b(?:XIt|PIt|XDescribe|PDescribe|XContext|PContext|XEntry|PEntry|XSpecify|PSpecify)\(|\b(?:it|test|describe)\.skip\(|@pytest\.mark\.skip|@Disabled\b|@Ignore\b|\bt\.skip\(/;
 const ASSERTION = /\b(?:assert|require)\.\w+\(|\bExpect\(|\bEventually\(|\bConsistently\(|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\(|\bexpect\(|\bassert\(|\bassert[A-Z]\w*\(|\bself\.assert\w+\(|\bgomega\.\w+/;
 const TEST_FUNC = /^func\s+((?:Test|Benchmark|Fuzz)\w*)\s*\(/;
@@ -43,16 +45,23 @@ const SLEEP = /\btime\.Sleep\(|\bThread\.sleep\(|\btime\.sleep\(|\bsetTimeout\(|
 const DURATION = /\btime\.(?:Nanosecond|Microsecond|Millisecond|Second|Minute|Hour)\b|[Tt]imeout|\bEventually\(|\bConsistently\(/;
 const RETRY = /\b[Rr]etry|\bretries\b|\battempts?\b.*\bfor\b|\bfor\b.*\battempts?\b/;
 
+const COMMENT = /^\s*(?:\/\/|#|\/\*|\*)/;
 const count = (lines: readonly string[], re: RegExp): number => lines.filter((l) => re.test(l)).length;
 
 /** What makes the change a weakening of the tests: each an ended attempt. Only test files are read; an empty list is a pass. */
 export function guardProblems(diff: string): string[] {
   const problems: string[] = [];
-  const files = filesOfDiff(diff).filter((f) => isTestPath(f.path));
+  const all = filesOfDiff(diff);
+  for (const f of all.filter((x) => !isTestPath(x.path))) {
+    const skips = f.added.filter((l) => HARD_SKIP.test(l) && !COMMENT.test(l)).length - f.removed.filter((l) => HARD_SKIP.test(l) && !COMMENT.test(l)).length;
+    if (skips > 0) problems.push(`${f.path} adds a skip of the test that calls it`);
+  }
+  const files = all.filter((f) => isTestPath(f.path));
   const addedFuncs = new Set(files.flatMap((f) => f.added.flatMap((l) => (TEST_FUNC.exec(l)?.[1] !== undefined ? [TEST_FUNC.exec(l)![1]!] : []))));
   for (const f of files) {
-    const skips = f.added.filter((l) => SKIP.test(l) && !/^\s*(\/\/|#)/.test(l));
-    if (skips.length > 0) problems.push(`${f.path} adds a skip (${skips[0]!.trim().slice(0, 60)})`);
+    const skips = f.added.filter((l) => SKIP.test(l) && !COMMENT.test(l));
+    // A line moved or re-indented is removed and added: only more skips than before are a skip added.
+    if (skips.length > f.removed.filter((l) => SKIP.test(l) && !COMMENT.test(l)).length) problems.push(`${f.path} adds a skip (${skips[0]!.trim().slice(0, 60)})`);
     const lost = f.removed.flatMap((l) => (TEST_FUNC.exec(l)?.[1] !== undefined && !addedFuncs.has(TEST_FUNC.exec(l)![1]!) ? [TEST_FUNC.exec(l)![1]!] : []));
     if (lost.length > 0) problems.push(`${f.path} removes the test ${lost[0]}`);
     const specs = count(f.removed, SPEC) - count(f.added, SPEC);

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CODING_AGENT, CREATE_PULL, PUBLISH_BRANCH, COVERED_READS, FIX_CONTRACT, GET_JOB_LOG, LIST_JOBS, LIST_WORKFLOW_RUNS, REVIEW_CONTRACT, ROOT_CAUSE_CONTRACT } from "../src/constants.js";
-import { BASE_SCRIPT, CHECK_SCRIPT, DELIVER_SCRIPT, DIFF_SCRIPT, STATUS_SCRIPT, changedFiles, fixTargets, isProtectedPath, isTestPath } from "../src/fix.js";
+import { BASE_SCRIPT, CHECK_SCRIPT, DELIVER_SCRIPT, DIFF_SCRIPT, STATUS_SCRIPT, changedFiles, isProtectedPath, isTestPath } from "../src/fix.js";
 import { parseProfile, simulate, validatorById } from "../src/index.js";
 import { publishState } from "../src/publish-pr.js";
 import { CONSISTENT_WORLD, WINDOW, sampleConfig, type FakePull, type World } from "../src/samples.js";
@@ -61,12 +61,6 @@ describe("path rules", () => {
     for (const p of ["a/b_test.go", "x.test.ts", "pkg/tests/y.py", "test_z.py", "FooTest.java"]) expect(isTestPath(p), p).toBe(true);
     for (const p of ["a/b.go", "contest.go"]) expect(isTestPath(p), p).toBe(false);
     expect(changedFiles("A\tx_test.go\nM\ty.go\nnoise\n")).toEqual([["A", "x_test.go"], ["M", "y.go"]]);
-  });
-  it("fixes only a consistent cluster, and names a flaky one", () => {
-    const mk = (fingerprint: string, cls: string) => ({ fingerprint, class: cls }) as never;
-    const a = { fingerprint: "b".repeat(12) } as never;
-    expect(fixTargets([{ fingerprint: "a".repeat(12) }, { fingerprint: "b".repeat(12) }], [mk("a".repeat(12), "flaky"), mk("b".repeat(12), "consistent")], [{ fingerprint: "a".repeat(12) }, a] as never)).toMatchObject({ flaky: ["a".repeat(12)] });
-    expect(fixTargets([{ fingerprint: "a".repeat(12) }], [mk("a".repeat(12), "flaky")], [{ fingerprint: "a".repeat(12) }] as never)).toEqual({ flaky: ["a".repeat(12)] });
   });
 });
 

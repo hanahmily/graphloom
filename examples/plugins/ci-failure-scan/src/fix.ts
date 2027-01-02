@@ -16,12 +16,12 @@ import type { Analysis } from "./analyze.js";
 import type { Cluster } from "./cluster.js";
 import { CODING_AGENT, FIX_CONTRACT, REVIEW_CONTRACT, fixClaimCommandId } from "./constants.js";
 import { BRANCH_PREFIX, coverageState, establishedOf, openFixPulls, type CoverageVerdict, type Established } from "./covered.js";
-import { analysisOf, finishedAnalyses } from "./analyze.js";
+import { MAX_CANDIDATES_TRIED, analysisOf, finishedAnalyses } from "./analyze.js";
 import type { Clustered } from "./run-data.js";
 import { isObject, isProblem, ran } from "./evidence.js";
 import { guardProblems, guardSignals, isTestPath } from "./guards.js";
 import type { Profile } from "./profile.js";
-import { eligibility, mayFixUnreproduced, parseMeasurement, rateOf, reproCommand, reproState, verifyRuns, type FixMode, type Measurement, type ReproCommand, type ReproState, type ReproStep } from "./repro.js";
+import { eligibility, parseMeasurement, rateOf, reproCommand, reproState, verifyRuns, type FixMode, type Measurement, type ReproCommand, type ReproState, type ReproStep } from "./repro.js";
 import { verifyCommandId } from "./constants.js";
 import type { Window } from "./window.js";
 
@@ -215,22 +215,6 @@ export const proofLine = (p: Proof): string => {
   if (p.mode === "reproduced") return `reproduced at the base: ${p.base === undefined ? "" : `${rateOf(p.base)} runs failed`}${after}`;
   return `not reproduced by ${p.base?.runs ?? 0} repeated runs at the base (the cause is only likely); the new regression test fails at the base${after}`;
 };
-
-/** The uncovered, consistent clusters of the established causes, in the order of the verdicts; `flaky` ones are named, not fixed. */
-export function fixTargets(uncovered: ReadonlyArray<{ fingerprint: string }>, clusters: readonly Cluster[], analyses: readonly Analysis[]): { target?: Target; flaky: string[] } {
-  const flaky: string[] = [];
-  for (const u of uncovered) {
-    const cluster = clusters.find((c) => c.fingerprint === u.fingerprint);
-    const analysis = analyses.find((a) => a.fingerprint === u.fingerprint);
-    if (cluster === undefined || analysis === undefined) continue;
-    if (cluster.class !== "consistent") {
-      flaky.push(cluster.fingerprint);
-      continue;
-    }
-    return { target: { cluster, analysis, mode: "established" }, flaky };
-  }
-  return { flaky };
-}
 
 export function fixAssignment(profile: Profile, w: Window, t: Target, excerpts: readonly string[]): string {
   const { cluster: c, analysis: a } = t;
@@ -556,15 +540,24 @@ export function fixContext(c: Clustered, evidence: readonly EvidenceRecord[], st
     if (capped) return { kind: "target", target, notes: notes(), progress: { kind: "refused", reason: refusal } };
     return { kind: "target", target, notes: notes(), progress: fixProgress(c.profile, target, evidence, stale) };
   }
+  let tried = 0;
+  let dayCapped = false;
   for (const u of uncovered) {
     const r = routeOf(u.fingerprint);
     if (r === undefined || r.route !== "repro") continue;
+    // At most as many reproductions as an analysis looks at candidates, and none once the day's are used: each costs commands the jobs budget counts.
+    if (dayCapped || tried >= MAX_CANDIDATES_TRIED) {
+      skipped.push({ fingerprint: r.cluster.fingerprint, line: dayCapped ? "not fixed: not attempted, the day's reproductions are used (fix.repro.maxPerDay)" : `not fixed: not attempted, ${MAX_CANDIDATES_TRIED} clusters were tried already this run` });
+      continue;
+    }
     const start: Target = { cluster: r.cluster, analysis: r.analysis, mode: "reproduced" };
     if (capped) return { kind: "target", target: start, notes: notes(), progress: { kind: "refused", reason: refusal } };
     const rs: ReproState = reproState(c.profile, r.cluster, r.analysis, evidence, stale);
     if (rs.kind === "problem") return { kind: "target", target: start, notes: notes(), progress: { kind: "problem", problem: rs.problem } };
     if (rs.kind === "next") return { kind: "target", target: start, notes: notes(), progress: { kind: "next", step: rs.step } };
+    tried += 1;
     if (rs.kind === "skip") {
+      if (rs.capped === true) dayCapped = true;
       skipped.push({ fingerprint: r.cluster.fingerprint, line: `not fixed: ${rs.reason}` });
       continue;
     }
@@ -610,6 +603,6 @@ export function notesOf(profile: Profile, clusters: readonly Cluster[], analyses
 export function attemptLine(t: Target, p: FixProgress): string {
   if (p.kind === "ready") return `fixed: ${proofLine(p.proof)}`;
   if (p.kind === "refused") return `not fixed: refused (${p.reason})`;
-  if (p.kind === "unfixed") return `not fixed: ${p.reason}${t.repro !== undefined ? ` (reproduced ${rateOf(t.repro.measurement)} at the base)` : ""}`;
+  if (p.kind === "unfixed") return `not fixed: ${p.reason}${t.repro === undefined ? "" : t.mode === "reproduced" ? ` (reproduced ${rateOf(t.repro.measurement)} at the base)` : ` (not reproduced in ${t.repro.measurement.runs} runs at the base)`}`;
   return "not fixed: unsettled";
 }
