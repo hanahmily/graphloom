@@ -129,8 +129,11 @@ describe("the diff guards", () => {
     expect(guardProblems(diff("internal/testutil/reader.go", ["+\treader.Skip(4)", "+\tb.Skip(n)", "+\tt.Skip(n)"]))).toEqual([]);
     // A test deleted while another is added is a deletion (a rename is the reviewer's to judge, not the graph's to allow); its assertions moved into a helper in another file are not lost.
     expect(guardProblems(diff("pub_test.go", ["-func TestPub(t *testing.T) {", "+func TestPubBroadcast(t *testing.T) {"]))).toEqual([expect.stringContaining("removes the test TestPub")]);
-    expect(guardProblems(`${diff("pub_test.go", ["-\tExpect(a).To(Equal(1))", "-\tExpect(b).To(Equal(2))", "+\twaitActive(pub)"])}${diff("helpers.go", ["+\tExpect(a).To(Equal(1))", "+\tExpect(b).To(Equal(2))"])}`)).toEqual([]);
-    expect(guardProblems(`${diff("pub_test.go", ["-\tExpect(a).To(Equal(1))", "-\tExpect(b).To(Equal(2))", "+\twaitActive(pub)"])}${diff("helpers.go", ["+\tExpect(a).To(Equal(1))"])}`)).toEqual([expect.stringContaining("removes 1 assertion")]);
+    expect(guardProblems(`${diff("pub_test.go", ["-\tExpect(a).To(Equal(1))", "-\tExpect(b).To(Equal(2))", "+\twaitActive(pub)"])}${diff("internal/testutil/helpers.go", ["+\tExpect(a).To(Equal(1))", "+\tExpect(b).To(Equal(2))"])}`)).toEqual([]);
+    // An assertion added in production code is not a moved one; one removed from a helper directory is lost.
+    expect(guardProblems(`${diff("pub_test.go", ["-\tExpect(a).To(Equal(1))", "-\tExpect(b).To(Equal(2))"])}${diff("helpers.go", ["+\tExpect(a).To(Equal(1))", "+\tExpect(b).To(Equal(2))"])}`)).toEqual([expect.stringContaining("removes 2 assertion")]);
+    expect(guardProblems(diff("internal/testutil/cluster.go", ["-\tExpect(a).To(Equal(1))"]))).toEqual([expect.stringContaining("removes 1 assertion")]);
+    expect(guardProblems(`${diff("pub_test.go", ["-\tExpect(a).To(Equal(1))", "-\tExpect(b).To(Equal(2))", "+\twaitActive(pub)"])}${diff("testutil/helpers.go", ["+\tExpect(a).To(Equal(1))"])}`)).toEqual([expect.stringContaining("removes 1 assertion")]);
     // Inside a hunk a removed line that starts with `-- ` is a line, not a header.
     expect(guardProblems(`diff --git a/x_test.go b/x_test.go\n--- a/x_test.go\n+++ b/x_test.go\n@@ -1 +1 @@\n--- FAIL: assert.Equal(t, 1, n)\n`)).toEqual([expect.stringContaining("removes 1 assertion")]);
     expect(guardProblems(diff("pub_test.go", ["+\t// t.Skip(...) was here"]))).toEqual([]);

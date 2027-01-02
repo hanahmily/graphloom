@@ -41,7 +41,7 @@ export function sameFailureAs(tail: string, signature: string): boolean {
   if (want === "") return false;
   return tail.split("\n").some((l) => {
     const n = normalizeSignature(l).toLowerCase();
-    return n !== "" && (n.includes(want) || (n.length >= 12 && want.includes(n)));
+    return n !== "" && (n.includes(want) || (n.length >= 30 && want.includes(n)));
   });
 }
 

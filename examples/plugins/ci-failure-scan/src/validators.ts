@@ -187,14 +187,14 @@ function fixCheck(input: ValidationInput): { ctx: Extract<FixContext, { kind: "t
   if (foreign !== undefined) return { status: "failed", reason: `${foreign} ran: this graph only reads GitHub`, evidenceRefs: refer(input) };
   const ctx = fixContext(loaded.value, all, () => false);
   if (ctx.kind === "unsettled") return { status: "inconclusive", reason: ctx.reason };
-  if (ctx.kind === "none") return { status: "failed", reason: "no uncovered, consistent cluster to fix, yet the fix ran", evidenceRefs: refer(input) };
+  if (ctx.kind === "none") return { status: "failed", reason: "no uncovered cluster Fix may act on (an established cause, a reproduced failure or, in scope likely, a likely cause), yet the fix ran", evidenceRefs: refer(input) };
   if (ctx.progress.kind === "problem") return { status: "failed", reason: ctx.progress.problem, evidenceRefs: refer(input) };
   return { ctx, profile: loaded.value.profile, all };
 }
 
 /**
  * `fix-settled`: the fix attempt is decided from the evidence: refused (the claim, the open-pull-request cap), unfixed with its
- * reason, or verified (reproduced, no protected path, a test among the changes, the checks pass and one fails at the base). Not
+ * reason, or verified (reproduced, no protected path, the checks pass, and a test that fails at the base, or in a reproduced fix the repeated run passing with the change). Not
  * decided while a claim, the implementer, the status or a check has not run.
  */
 export const fixSettledValidator: Validator = {

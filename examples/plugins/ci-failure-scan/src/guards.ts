@@ -10,6 +10,9 @@
  * timeout or duration line changed, a retry loop added.
  */
 const TESTISH: RegExp[] = [/_test\.go$/, /\.(test|spec)\.[cm]?[jt]sx?$/, /(^|\/)test_[^/]*\.py$/, /_test\.py$/, /(^|\/)tests?\//, /(Test|Tests|IT)\.java$/, /_spec\.rb$/];
+const SUPPORT = /(^|\/)(testutil|testutils|testing|testhelpers?)\//;
+/** A test file or a helper directory the tests lean on: their assertions count for the guards. */
+const isGuardedPath = (p: string): boolean => isTestPath(p) || SUPPORT.test(p);
 export const isTestPath = (p: string): boolean => TESTISH.some((r) => r.test(p));
 
 interface FileDiff {
@@ -64,23 +67,23 @@ export function guardProblems(diff: string): string[] {
     const skips = f.added.filter((l) => HARD_SKIP.test(l) && !COMMENT.test(l)).length - f.removed.filter((l) => HARD_SKIP.test(l) && !COMMENT.test(l)).length;
     if (skips > 0) problems.push(`${f.path} adds a skip of the test that calls it`);
   }
-  const files = all.filter((f) => isTestPath(f.path));
+  const files = all.filter((f) => isGuardedPath(f.path));
   const addedFuncs = [...new Set(files.flatMap((f) => f.added.flatMap((l) => (TEST_FUNC.exec(l)?.[1] !== undefined ? [TEST_FUNC.exec(l)![1]!] : []))))];
   // An assertion moved into a helper in another file is not lost: the net over the whole change is what counts.
-  const addedElsewhere = all.filter((f) => !isTestPath(f.path)).reduce((n, f) => n + count(f.added, ASSERTION), 0);
-  let spare = addedElsewhere;
+  // Only files the tests lean on credit it: an assertion added in production code is not a moved one.
+  const gain = (f: { added: string[]; removed: string[] }): number => Math.max(0, count(f.added, ASSERTION) - count(f.removed, ASSERTION));
+  const gained = files.reduce((n, f) => n + gain(f), 0);
   for (const f of files) {
+    let spare = gained - gain(f);
     const skips = f.added.filter((l) => SKIP.test(l) && !COMMENT.test(l));
     // A line moved or re-indented is removed and added: only more skips than before are a skip added.
-    if (skips.length > f.removed.filter((l) => SKIP.test(l) && !COMMENT.test(l)).length) problems.push(`${f.path} adds a skip (${skips[0]!.trim().slice(0, 60)})`);
+    if (isTestPath(f.path) && skips.length > f.removed.filter((l) => SKIP.test(l) && !COMMENT.test(l)).length) problems.push(`${f.path} adds a skip (${skips[0]!.trim().slice(0, 60)})`);
     const lost = f.removed.flatMap((l) => (TEST_FUNC.exec(l)?.[1] !== undefined && !addedFuncs.includes(TEST_FUNC.exec(l)![1]!) ? [TEST_FUNC.exec(l)![1]!] : []));
     if (lost.length > 0) problems.push(`${f.path} removes the test ${lost[0]}`);
     const specs = count(f.removed, SPEC) - count(f.added, SPEC);
     if (specs > 0) problems.push(`${f.path} removes ${specs} spec(s)`);
     let asserts = count(f.removed, ASSERTION) - count(f.added, ASSERTION);
-    const moved = Math.min(spare, Math.max(0, asserts));
-    spare -= moved;
-    asserts -= moved;
+    asserts -= Math.min(spare, Math.max(0, asserts));
     if (asserts > 0) problems.push(`${f.path} removes ${asserts} assertion(s)`);
   }
   return problems;
