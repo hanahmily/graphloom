@@ -1218,7 +1218,7 @@ function applyVerification(ledger: FindingLedger, run: AgentRun, digest: string,
       continue;
     }
     f.verdict = v;
-    if (f.firstVerdict === undefined || f.raisedOn === digest) f.firstVerdict = v.verdict;
+    if (f.raisedOn === digest) f.firstVerdict = v.verdict;
     f.verifiedOn = digest;
     if (v.designLevel === true) f.designBasis = v.designBasis ?? "";
     else delete f.designBasis;
