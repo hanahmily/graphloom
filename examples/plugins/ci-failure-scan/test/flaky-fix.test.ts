@@ -127,6 +127,10 @@ describe("the diff guards", () => {
     expect(guardProblems(diff("pub_test.go", ['-\tt.Skip("needs docker")', '+\t\tt.Skip("needs docker")']))).toEqual([]);
     expect(guardProblems(diff("internal/testutil/cluster.go", ['+\tt.Skip("no cluster")']))).toEqual([expect.stringContaining("adds a skip of the test that calls it")]);
     expect(guardProblems(diff("internal/testutil/reader.go", ["+\treader.Skip(4)", "+\tb.Skip(n)", "+\tt.Skip(n)"]))).toEqual([]);
+    // A test renamed, or its assertions moved into a helper in another file, is not a weakening.
+    expect(guardProblems(diff("pub_test.go", ["-func TestPub(t *testing.T) {", "+func TestPubBroadcast(t *testing.T) {"]))).toEqual([]);
+    expect(guardProblems(`${diff("pub_test.go", ["-\tExpect(a).To(Equal(1))", "-\tExpect(b).To(Equal(2))", "+\twaitActive(pub)"])}${diff("helpers.go", ["+\tExpect(a).To(Equal(1))", "+\tExpect(b).To(Equal(2))"])}`)).toEqual([]);
+    expect(guardProblems(`${diff("pub_test.go", ["-\tExpect(a).To(Equal(1))", "-\tExpect(b).To(Equal(2))", "+\twaitActive(pub)"])}${diff("helpers.go", ["+\tExpect(a).To(Equal(1))"])}`)).toEqual([expect.stringContaining("removes 1 assertion")]);
     // Inside a hunk a removed line that starts with `-- ` is a line, not a header.
     expect(guardProblems(`diff --git a/x_test.go b/x_test.go\n--- a/x_test.go\n+++ b/x_test.go\n@@ -1 +1 @@\n--- FAIL: assert.Equal(t, 1, n)\n`)).toEqual([expect.stringContaining("removes 1 assertion")]);
     expect(guardProblems(diff("pub_test.go", ["+\t// t.Skip(...) was here"]))).toEqual([]);
@@ -169,6 +173,9 @@ describe("the scripts, in a real shell", () => {
   it("does not count a missing toolchain or a module download failure as a failing test", () => {
     expect(sh(REPRO_SCRIPT, ["r", "2", "30", "600", "0", "sh", "-c", "exit 127"]).stdout.trim()).toBe("repro r runs=2 planned=2 passed=0 failed=0 errored=2");
     expect(sh(REPRO_SCRIPT, ["r", "2", "30", "600", "0", "sh", "-c", 'echo "go: downloading x: dial tcp: i/o timeout"; exit 1']).stdout.trim()).toBe("repro r runs=2 planned=2 passed=0 failed=0 errored=2");
+    // A test that fails and prints what a build error would print is still a failing test.
+    expect(sh(REPRO_SCRIPT, ["r", "1", "30", "600", "0", "sh", "-c", 'echo "--- FAIL: TestMods"; echo "    x_test.go:9: no required module provides package foo; cannot find package"; exit 1']).stdout.trim()).toBe("repro r runs=1 planned=1 passed=0 failed=1 errored=0");
+    expect(sh(REPRO_SCRIPT, ["r", "1", "30", "600", "0", "sh", "-c", 'echo "FAIL	github.com/acme/app/x [build failed]"; exit 1']).stdout.trim()).toBe("repro r runs=1 planned=1 passed=0 failed=0 errored=1");
     expect(sh(REPRO_SCRIPT, ["r", "1", "30", "600", "0", "sh", "-c", 'echo "rpc error: dial tcp 127.0.0.1:1: connection refused"; exit 1']).stdout.trim()).toBe("repro r runs=1 planned=1 passed=0 failed=1 errored=0");
   });
   it("counts a run the timeout killed as a failure, and starts no run after the deadline", () => {
@@ -316,6 +323,12 @@ describe("Fix of a flaky failure the graph reproduced", () => {
     expect(deliver(other)).toContain("does not print the CI failure's signature");
   });
 
+  it("ends a flaky fix whose diff was cut before the reviewer is asked, and says which cap stopped the candidates", () => {
+    const cut = run({ override: (job: Over["job"]) => (idOf(job) === "fix-diff" ? { stdout: "diff cut 40000 of 90000 t0\n+x\n" } : undefined) });
+    expect(stopOf(cut).blocker).toContain("cannot read it whole");
+    expect(cut.jobs.filter((j) => j.kind === "agent" && j.purpose === "review")).toHaveLength(0);
+  });
+
   it("needs the reviewer to say the change does not hide the failure", () => {
     expect(stopOf(run({}, { review: { verdict: "approve", addressesCause: true, findings: [] } })).blocker).toContain("did not say whether the change hides the failure");
     expect(stopOf(run({}, { review: { verdict: "approve", addressesCause: true, masksSymptom: true, findings: [] } })).blocker).toContain("hides the failure instead of fixing its cause");
@@ -447,6 +460,7 @@ describe("several candidates", () => {
     expect(r.calls.filter((c) => c.startsWith("fixcheck-"))).toHaveLength(1);
     expect(stopOf(r).blocker).toContain("the day's reproductions are used");
     const fixes = go({ override: (job: Over["job"]) => (idOf(job).startsWith("fixcheck-") ? { stdout: "refused day-cap 1\n" } : undefined) });
+    expect(stopOf(fixes).blocker).toContain("the day's fixes are claimed (fix.maxPerDay)");
     expect(fixes.calls.filter((c) => c.startsWith("fixcheck-"))).toHaveLength(1);
     expect(fixes.calls.some((c) => c.startsWith("reproclaim-"))).toBe(false);
   });

@@ -65,16 +65,22 @@ export function guardProblems(diff: string): string[] {
     if (skips > 0) problems.push(`${f.path} adds a skip of the test that calls it`);
   }
   const files = all.filter((f) => isTestPath(f.path));
-  const addedFuncs = new Set(files.flatMap((f) => f.added.flatMap((l) => (TEST_FUNC.exec(l)?.[1] !== undefined ? [TEST_FUNC.exec(l)![1]!] : []))));
+  const addedFuncs = [...new Set(files.flatMap((f) => f.added.flatMap((l) => (TEST_FUNC.exec(l)?.[1] !== undefined ? [TEST_FUNC.exec(l)![1]!] : []))))];
+  // An assertion moved into a helper in another file is not lost: the net over the whole change is what counts.
+  const addedElsewhere = all.filter((f) => !isTestPath(f.path)).reduce((n, f) => n + count(f.added, ASSERTION), 0);
+  let spare = addedElsewhere;
   for (const f of files) {
     const skips = f.added.filter((l) => SKIP.test(l) && !COMMENT.test(l));
     // A line moved or re-indented is removed and added: only more skips than before are a skip added.
     if (skips.length > f.removed.filter((l) => SKIP.test(l) && !COMMENT.test(l)).length) problems.push(`${f.path} adds a skip (${skips[0]!.trim().slice(0, 60)})`);
-    const lost = f.removed.flatMap((l) => (TEST_FUNC.exec(l)?.[1] !== undefined && !addedFuncs.has(TEST_FUNC.exec(l)![1]!) ? [TEST_FUNC.exec(l)![1]!] : []));
+    const lost = f.removed.flatMap((l) => (TEST_FUNC.exec(l)?.[1] !== undefined && !addedFuncs.some((n) => n.includes(TEST_FUNC.exec(l)![1]!) || TEST_FUNC.exec(l)![1]!.includes(n)) ? [TEST_FUNC.exec(l)![1]!] : []));
     if (lost.length > 0) problems.push(`${f.path} removes the test ${lost[0]}`);
     const specs = count(f.removed, SPEC) - count(f.added, SPEC);
     if (specs > 0) problems.push(`${f.path} removes ${specs} spec(s)`);
-    const asserts = count(f.removed, ASSERTION) - count(f.added, ASSERTION);
+    let asserts = count(f.removed, ASSERTION) - count(f.added, ASSERTION);
+    const moved = Math.min(spare, Math.max(0, asserts));
+    spare -= moved;
+    asserts -= moved;
     if (asserts > 0) problems.push(`${f.path} removes ${asserts} assertion(s)`);
   }
   return problems;

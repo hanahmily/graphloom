@@ -454,6 +454,8 @@ export function fixProgress(profile: Profile, t: Target, evidence: readonly Evid
   const weakened = t.mode === "established" ? [] : guardProblems(diff.text);
   if (weakened.length > 0) return { kind: "unfixed", at: "review", reason: `the change weakens the tests: ${weakened.slice(0, 3).join("; ")}` };
   const signals = t.mode === "established" ? [] : guardSignals(diff.text);
+  // The guards read the diff: a cut one is no basis for them, and the reviewer need not be asked about it.
+  if (t.mode !== "established" && diff.cut) return { kind: "unfixed", at: "review", reason: "the diff was cut at its bound: the checks that the tests are not weakened cannot read it whole" };
   const reviewAnswer = agentOutput(evidence, reviewJobId(fp), REVIEW_CONTRACT, stale);
   if (reviewAnswer === undefined) return { kind: "next", step: { kind: "review-agent", fix, diff, passed, reproduction: reproduction.join("\n").slice(0, 2000), proof, signals } };
   if ("failure" in reviewAnswer) return { kind: "unfixed", at: "review", reason: `the reviewer failed: ${clipText(oneLine(reviewAnswer.failure), 200)}` };
@@ -551,13 +553,13 @@ export function fixContext(c: Clustered, evidence: readonly EvidenceRecord[], st
     return { kind: "target", target, notes: notes(target.cluster.fingerprint), progress: fixProgress(c.profile, target, evidence, stale) };
   }
   let tried = 0;
-  let dayCapped = false;
+  let dayCapped: "fix" | "repro" | undefined;
   for (const u of uncovered) {
     const r = routeOf(u.fingerprint);
     if (r === undefined || r.route !== "repro") continue;
     // At most as many reproductions as an analysis looks at candidates, and none once the day's are used: each costs commands the jobs budget counts.
-    if (dayCapped || tried >= MAX_CANDIDATES_TRIED) {
-      skipped.push({ fingerprint: r.cluster.fingerprint, line: dayCapped ? "not fixed: not attempted, the day's reproductions are used (fix.repro.maxPerDay)" : `not fixed: not attempted, ${MAX_CANDIDATES_TRIED} clusters were tried already this run` });
+    if (dayCapped !== undefined || tried >= MAX_CANDIDATES_TRIED) {
+      skipped.push({ fingerprint: r.cluster.fingerprint, line: dayCapped === "fix" ? "not fixed: not attempted, the day's fixes are claimed (fix.maxPerDay)" : dayCapped === "repro" ? "not fixed: not attempted, the day's reproductions are used (fix.repro.maxPerDay)" : `not fixed: not attempted, ${MAX_CANDIDATES_TRIED} clusters were tried already this run` });
       continue;
     }
     const start: Target = { cluster: r.cluster, analysis: r.analysis, mode: "reproduced" };
@@ -567,7 +569,7 @@ export function fixContext(c: Clustered, evidence: readonly EvidenceRecord[], st
     if (rs.kind === "next") return { kind: "target", target: start, notes: notes(start.cluster.fingerprint), progress: { kind: "next", step: rs.step } };
     tried += 1;
     if (rs.kind === "skip") {
-      if (rs.capped === true) dayCapped = true;
+      if (rs.capped !== undefined) dayCapped = rs.capped;
       skipped.push({ fingerprint: r.cluster.fingerprint, line: `not fixed: ${rs.reason}` });
       continue;
     }
