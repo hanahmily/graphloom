@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "ci-failure-scan";
-export const GRAPH_VERSION = "0.7.0";
+export const GRAPH_VERSION = "0.8.0";
 export const PRIVATE_STATE_SCHEMA = "ci-failure-scan-private-v1";
 
 /** The nodes, in order: scan -> extract -> cluster -> summarize (docs/design-ci-failure-graph.md §3.1). Scan and Summarize are terminal. */
@@ -73,6 +73,12 @@ export const COMMAND = { ledgerRead: "ledger-read", ledgerWrite: "ledger-write",
 /** The ids of Analyze's commands for the cluster `fp`: the claim in the ledger and the check of the citations in the repository. */
 export const claimCommandId = (fp: string): string => `claim-${fp}`;
 export const fixClaimCommandId = (fp: string): string => `fixclaim-${fp}`;
+/** Fix's reproduction of a flaky failure (design §3.7): its claim, the search for the test's package, the repeated run at the base, and the proof runs with the change. */
+export const fixCheckCommandId = (fp: string): string => `fixcheck-${fp}`;
+export const reproClaimCommandId = (fp: string): string => `reproclaim-${fp}`;
+export const locateCommandId = (fp: string): string => `locate-${fp}`;
+export const reproCommandId = (fp: string): string => `repro-${fp}`;
+export const verifyCommandId = (fp: string): string => `verify-${fp}`;
 export const citeCommandId = (fp: string): string => `cite-${fp}`;
 /** Recorded in place of the claim when the runner does not serve the read of a pull request's files: that cluster is skipped, not claimed. */
 export const pullSkipCommandId = (fp: string): string => `pullskip-${fp}`;

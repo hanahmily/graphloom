@@ -45,6 +45,7 @@ import {
   GRAPH_ID,
   GRAPH_VERSION,
   LIST_PULL_FILES,
+  locateCommandId,
   pullSkipCommandId,
   PUBLISH_REPORT,
   PUBLISH_BRANCH,
@@ -66,7 +67,8 @@ import {
 } from "./constants.js";
 import { MAX_CANDIDATES_TRIED, agentJobId, agentServed, analysisLines, analysisOf, analysisOutcomeIsAnalyzed, citeCommand, finishedAnalyses, givenFor, ROOT_CAUSE_SCHEMA, type Analysis, type AnalysisView } from "./analyze.js";
 import { publishState } from "./publish-pr.js";
-import { BASE_SCRIPT, CHECK_SCRIPT, DELIVER_ID, DELIVER_SCRIPT, DIFF_ID, DIFF_SCRIPT, FIX_SCHEMA, MAX_DIFF_BYTES, REVIEW_SCHEMA, STATUS_ID, STATUS_SCRIPT, baseCheckId, branchOf, checkId, fixAssignment, fixContext, fixJobId, proposalOf, reviewAssignment, reviewJobId, unfixedLine, type FixContext } from "./fix.js";
+import { LOCATE_SCRIPT } from "./repro.js";
+import { BASE_SCRIPT, CHECK_SCRIPT, DELIVER_ID, DELIVER_SCRIPT, DIFF_ID, DIFF_SCRIPT, FIX_SCHEMA, MAX_DIFF_BYTES, REVIEW_SCHEMA, STATUS_ID, STATUS_SCRIPT, baseCheckId, branchOf, checkId, attemptLine, coverageCandidates, fixAssignment, fixContext, fixJobId, notesOf, proposalOf, reviewAssignment, reviewJobId, unfixedLine, type FixContext, type Note } from "./fix.js";
 import { coverageLine, coverageState, establishedOf, type CoverageVerdict } from "./covered.js";
 import { commandRuns, isObject } from "./evidence.js";
 import { extractState } from "./extraction.js";
@@ -143,13 +145,13 @@ const REQUIREMENTS: GraphDefinition["requirements"] = [
   },
   {
     id: REQUIREMENT_FIX,
-    statement: "The fix attempt for the first uncovered, consistent cluster is decided from the evidence: claimed in the ledger, then either unfixed with its reason or verified: the implementer reproduced the failure with a new test, the change touches no workflow or protected path and deletes no test, the profile's checks pass in the worktree and at least one fails at the base with only the new tests applied.",
+    statement: "The fix attempt for the first uncovered cluster Fix may act on is decided from the evidence: claimed in the ledger, then either unfixed with its reason or verified: the change touches no workflow or protected path and deletes no test, the profile's checks pass in the worktree, and the failure is proved fixed. An established, consistent cause: the implementer reproduced it with a new test and at least one check fails at the base with only the new tests applied. A flaky failure (fix.scope reproduced or likely): the graph reproduced it itself before the implementer ran (its claim, the test's package, the repeated run at the base, recorded), and the same command run fix.flakyReproRuns times fix.repro.verifyFactor with the change has no failure; in scope likely, a cause that did not reproduce needs the regression test that fails at the base.",
     evidenceSchema: FIX_CONTRACT,
     identityArtifactSchema: FIX_CONTRACT,
   },
   {
     id: REQUIREMENT_REVIEW,
-    statement: "A read-only reviewer judged the verified change's whole diff against the established cause: approved (the cause addressed, no high finding), or asked for changes, which ends the attempt unfixed.",
+    statement: "A read-only reviewer judged the verified change's whole diff against the cause: approved (the cause addressed, no high finding; for a flaky failure also that the change does not hide it, shown the graph's reproduction statistics), or asked for changes, which ends the attempt unfixed. A change that skips a test, removes a test, a spec or an assertion is ended before the reviewer is asked.",
     evidenceSchema: REVIEW_CONTRACT,
     identityArtifactSchema: REVIEW_CONTRACT,
   },
@@ -166,7 +168,7 @@ export const historyDays = (profile: Profile): number => (profile.analyze.enable
 
 export function jobsBudget(profile: Profile, w = { startMs: 0, endMs: 0, key: "", name: "", start: "", end: "" }): number {
   const reads = listings(profile, w).length + profile.scan.maxRuns + profile.scan.maxJobs + 4;
-  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + (profile.analyze.scope === "any" ? 2 * profile.analyze.maxPerRun : 0) + (profile.report.publish && profile.analyze.scope === "any" ? 2 : 0) + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length + (profile.deliver.mode === "draft-pr" ? 8 : 0) : 0) : 0);
+  return Math.ceil(reads * 1.25) + 8 + (profile.analyze.enabled ? MAX_CANDIDATES_TRIED + 3 * profile.analyze.maxPerRun + 2 + (profile.analyze.scope === "any" ? 2 * profile.analyze.maxPerRun : 0) + (profile.report.publish && profile.analyze.scope === "any" ? 2 : 0) + profile.covered.maxPullReads + (profile.fix.enabled ? 16 + 2 * profile.fix.checks.length + (profile.deliver.mode === "draft-pr" ? 8 : 0) + (profile.fix.scope !== "established" ? 4 * MAX_CANDIDATES_TRIED + 2 : 0) : 0) : 0);
 }
 
 function definitionFor(profile: Profile): GraphDefinition {
@@ -314,7 +316,7 @@ export function advanceScanGraph(view: RunView): GraphDecision {
   const analysed = analysisOutcomeIsAnalyzed(done);
   const base = `${text}. Analysis: ${lines.join(" | ")}`;
   // Already covered? (design §6) gates everything after Analyze: a cause that is established is looked up in the pull requests first.
-  const established = establishedOf(clustered.clusters, done);
+  const established = coverageCandidates(clustered.profile, clustered.clusters, done);
   if (established.length > 0) {
     const covers = covered(view, clustered, established, base);
     if (covers.decision !== undefined) return covers.decision;
@@ -324,15 +326,33 @@ export function advanceScanGraph(view: RunView): GraphDecision {
     const fx = fixContext(clustered, view.evidence, (r) => isStaleFailure(r, view));
     if (fx.kind === "unsettled") return supervise({ reason: fx.reason, evidenceRefs: refs(view) }, "escalate a fix context that no longer holds");
     if (fx.kind === "target") return fixFlow(view, clustered, fx, coveredText);
-    const classOf = (fp: string): string | undefined => clustered.clusters.find((c) => c.fingerprint === fp)?.class;
-    const flakyOnly = fx.flaky.filter((fp) => classOf(fp) !== "unknown");
-    const singles = fx.flaky.filter((fp) => classOf(fp) === "unknown");
-    const flakyNote = `${flakyOnly.length > 0 ? `. Flaky, not fixed (a flaky fix needs a repeated reproduction this version does not run): ${flakyOnly.join(", ")}` : ""}${singles.length > 0 ? `. Not fixed (one failure does not show it is consistent): ${singles.join(", ")}` : ""}`;
-    const full = `${coveredText}${uncovered.length > 0 ? `. ${uncovered.length} uncovered${clustered.profile.fix.enabled ? "" : ": Fix is off (fix.enabled)"}` : ""}${flakyNote}`.slice(0, 1_900);
+    const full = compose(`${coveredText}${uncovered.length > 0 ? `. ${uncovered.length} uncovered${clustered.profile.fix.enabled ? "" : ": Fix is off (fix.enabled)"}` : ""}`, noteText(fx.notes));
     return stop({ reason: "complete", blocker: full, outcome: uncovered.length === 0 ? COVERED_OUTCOME : ANALYZED_OUTCOME, nothingToDeliver: true }, full);
   }
-  const full = base.slice(0, 1_900);
+  // No cause to fix on: with Fix on, each analysed cluster still says why it is not fixed.
+  const full = compose(base, clustered.profile.fix.enabled ? noteText(notesOf(clustered.profile, clustered.clusters, done, [])) : "");
   return stop({ reason: "complete", blocker: full, outcome: analysed ? ANALYZED_OUTCOME : SCANNED_OUTCOME, nothingToDeliver: true }, full);
+}
+
+/** The lines that say why a cluster was not fixed, for the result text. */
+const noteText = (notes: readonly Note[], max = 800): string => {
+  if (notes.length === 0) return "";
+  const lines: string[] = [];
+  let used = 5;
+  for (const n of notes) {
+    const line = clip(`${n.fingerprint}: ${n.line}`, 200);
+    if (used + line.length + 3 > max - 20) break;
+    lines.push(line);
+    used += line.length + 3;
+  }
+  return `Fix: ${lines.join(" | ")}${lines.length < notes.length ? ` | (+${notes.length - lines.length} more)` : ""}`;
+};
+
+/** The result text within its bound: the tail (what Fix did, and why it did not fix the rest: at most about 1,300 characters by construction) is kept whole and the front is cut to make room. */
+function compose(front: string, tail: string, max = 1_900): string {
+  if (tail === "") return front.slice(0, max);
+  const room = Math.max(600, max - tail.length - 2);
+  return `${front.length > room ? `${front.slice(0, room - 1)}…` : front}. ${tail}`.slice(0, max);
 }
 
 /** Fix, Review and Deliver of the first uncovered, consistent cluster: the next job, the node's validation, or the run's end. */
@@ -344,7 +364,8 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
   if (p.kind === "problem") return supervise({ reason: p.problem, evidenceRefs: refs(view) }, "escalate a fix step that failed");
   if (p.kind === "refused" || (p.kind === "unfixed" && p.at === "fix")) {
     if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
-    const text = (p.kind === "refused" ? `${base}. ${fp}: not fixed, refused (${p.reason})` : `${base}. ${unfixedLine(fp, p.reason)}`).slice(0, 1_900);
+    const line = clip(p.kind === "refused" ? `${fp}: not fixed, refused (${p.reason})` : target.mode === "established" ? unfixedLine(fp, p.reason) : `${fp}: ${attemptLine(target, p)}`, 450);
+    const text = compose(base, [line, noteText(fx.notes)].filter((x) => x !== "").join(" | "));
     return stop({ reason: "complete", blocker: text, outcome: p.kind === "refused" ? ANALYZED_OUTCOME : UNFIXED_OUTCOME, nothingToDeliver: true }, text);
   }
   if (p.kind === "next") {
@@ -389,6 +410,16 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
         return command(FIX_STAGE, `Run the check ${s.check.id} at the base head with only the new test files applied: it must fail`, { id: baseCheckId(s.check.id), argv: ["sh", "-c", BASE_SCRIPT, baseCheckId(s.check.id), s.check.id, s.files.join("\n"), s.base, ...s.check.argv], timeoutMs: s.check.timeoutMs });
       case "check":
         return command(FIX_STAGE, `Run the check ${s.check.id} with the change: it must pass`, { id: checkId(s.check.id), argv: ["sh", "-c", CHECK_SCRIPT, checkId(s.check.id), s.check.id, ...s.check.argv], timeoutMs: s.check.timeoutMs });
+      case "fix-check":
+        return command(FIX_STAGE, `Check that a fix of cluster ${fp} could be claimed (at most ${profile.fix.maxPerDay} a day, once in ${profile.fix.cooldownDays} days) before reproducing it`, claimCommand(w, fp, profile.fix.maxPerDay, profile.fix.cooldownDays, profile.ledger.retainDays, "fixes", fp, true));
+      case "repro-claim":
+        return command(FIX_STAGE, `Claim the reproduction of cluster ${fp} (at most ${profile.fix.repro.maxPerDay} a day, once in ${profile.fix.cooldownDays} days)`, claimCommand(w, fp, profile.fix.repro.maxPerDay, profile.fix.cooldownDays, profile.ledger.retainDays, "repros"));
+      case "locate":
+        return command(FIX_STAGE, `Find the package that defines the test ${s.test}`, { id: locateCommandId(fp), argv: ["sh", "-c", LOCATE_SCRIPT, locateCommandId(fp), s.test], timeoutMs: 60_000 });
+      case "repro":
+        return command(FIX_STAGE, `Run the failing test ${profile.fix.flakyReproRuns} times at the unfixed base head and count the failures`, s.command);
+      case "verify":
+        return command(FIX_STAGE, `Run the failing test ${s.command.argv[4]} times with the change: none may fail`, s.command);
       default:
         break;
     }
@@ -404,7 +435,7 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
         instruction: `Review the fix of the recurring CI failure ${fp}`,
         resultSchema: REVIEW_CONTRACT,
         executor: CODING_AGENT,
-        input: { assignment: reviewAssignment(profile, target, s.fix, s.diff, s.passed, s.reproduction), ...harness },
+        input: { assignment: reviewAssignment(profile, target, s.fix, s.diff, s.passed, s.reproduction, s.proof, s.signals), ...harness },
         confinement: { kind: "bwrap", network: true, mask: [], binds: [] },
         onFailure: "return",
         ...clock,
@@ -412,25 +443,26 @@ function fixFlow(view: RunView, clustered: ReturnType<typeof loadClustered>, fx:
       return agent(job, `review the fix of cluster ${fp}`);
     }
     if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
-    const proposal = proposalOf(profile, w, target, s.fix, s.review, s.changed, s.passed, s.base);
+    const proposal = proposalOf(profile, w, target, s.fix, s.review, s.changed, s.passed, s.base, s.proof, s.signals);
     return command(DELIVER_STAGE, `Commit the verified change on the local branch ${branchOf(fp)} (nothing is pushed)`, { id: DELIVER_ID, argv: ["sh", "-c", DELIVER_SCRIPT, DELIVER_ID, branchOf(fp), proposal.message, proposal.body, s.tree, s.base], timeoutMs: 120_000 }, true);
   }
   if (!accepted(view, FIX_STAGE)) return settle(view, FIX_STAGE, REQUIREMENT_FIX);
   if (p.kind === "unfixed") {
     if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
-    const text = `${base}. ${unfixedLine(fp, p.reason, p.findings)}`.slice(0, 1_900);
+    const line = clip(target.mode === "established" ? unfixedLine(fp, p.reason, p.findings) : `${fp}: ${attemptLine(target, p)}${p.findings !== undefined && p.findings.length > 0 ? `: ${p.findings.slice(0, 3).join("; ")}` : ""}`, 450);
+    const text = compose(base, [line, noteText(fx.notes)].filter((x) => x !== "").join(" | "));
     return stop({ reason: "complete", blocker: text, outcome: UNFIXED_OUTCOME, nothingToDeliver: true }, text);
   }
   if (!accepted(view, REVIEW_STAGE)) return settle(view, REVIEW_STAGE, REQUIREMENT_REVIEW);
   if (!accepted(view, DELIVER_STAGE)) return settle(view, DELIVER_STAGE, REQUIREMENT_DELIVERY);
-  const proposal = proposalOf(profile, w, target, p.fix, p.review, p.changed, p.passed, p.base);
+  const proposal = proposalOf(profile, w, target, p.fix, p.review, p.changed, p.passed, p.base, p.proof, p.signals);
   let where = "(nothing pushed)";
   if (profile.deliver.mode === "draft-pr") {
     const published = draftPullRequest(view, profile, fp, p.branch!, proposal);
     if ("decision" in published) return published.decision;
     where = published.text;
   }
-  const text = `${base}. ${fp}: proposed on the local branch ${p.branch!.name} at ${p.branch!.sha.slice(0, 12)} ${where}: ${proposal.title}. Changed: ${p.changed.join(", ")}. Pull request text with its marker is in the delivery evidence.`.slice(0, 1_900);
+  const text = compose(base, [clip(`${fp}: ${attemptLine(target, p)}; proposed on the local branch ${p.branch!.name} at ${p.branch!.sha.slice(0, 12)} ${where}: ${proposal.title}. Changed: ${p.changed.join(", ")}. Pull request text with its marker is in the delivery evidence.`, 450), noteText(fx.notes)].filter((x) => x !== "").join(" | "));
   return stop({ reason: "complete", blocker: text, outcome: PROPOSED_OUTCOME, delivery: { branch: p.branch!.name, commit: p.branch!.sha } }, text);
 }
 

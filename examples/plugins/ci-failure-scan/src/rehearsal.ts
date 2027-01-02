@@ -7,6 +7,8 @@
  * driving the graph against a sample world (`simulate`), so what the stand-in replays is what the executors would have said, in the
  * order the graph asks, and a bug in the graph's own computation fails the validators here exactly as it would in a real run.
  *
+ * `fix-flaky` (0.8.0: a likely cause of a failure the graph reproduces itself, fixed and proved by repeated runs).
+ *
  * `pr-introduced` (the `analyze.scope: "any"` profile: a pull request's single failure analysed, with the answer to whether the pull request introduced it).
  *
  * `quiet` (nothing failed in the window), `happy` (one failing job on base), `flaky` (a job that passed in a later attempt),
@@ -122,6 +124,80 @@ export function fixScenarioOf(config: unknown): RehearsalScenario {
 }
 
 // ---------------------------------------------------------------------------
+// A flaky failure the graph reproduces itself (`fix.scope: "reproduced"`)
+
+/**
+ * The profile `fix-flaky` replays: a single failure of the base branch (class unknown) whose cause the analysis only calls likely, with
+ * the reproduction command a stand-in for `go test -run ^TestX$ -count=1 <package>`: a shell script, so the rehearsal needs no Go.
+ */
+export const flakyRehearsalConfig = (): Record<string, unknown> =>
+  sampleConfig({
+    analyze: { enabled: true, scope: "any", minFailures: 1, minRuns: 1 },
+    fix: { enabled: true, scope: "reproduced", flakyReproRuns: 20, repro: { commands: { test: ["sh", "scripts/flaky-test.sh", "{package}", "{test}"] }, runTimeoutMs: 60_000 }, checks: FIX_REHEARSAL_CHECKS },
+  });
+
+/** The files `fix-flaky` needs at the base head: the faulty source, the test that exists already, the check, and the flaky stand-in (it fails every third run while the bug is there). */
+export const FLAKY_REHEARSAL_HEAD_FILES: Record<string, string> = {
+  ...FIX_REHEARSAL_HEAD_FILES,
+  "series/merge_test.go": 'package series\n\nimport "testing"\n\nfunc TestMergeSeries(t *testing.T) {\n\tif Merge([]int{1}, []int{2}) != 2 {\n\t\tt.Fatal("counted one too many")\n\t}\n}\n',
+  "scripts/flaky-test.sh": [
+    "# a stand-in for `go test -run ^$2$ -count=1 $1`: while Merge still counts one series too many it fails every third run",
+    "# the counter lives in the Git directory: a read-only job may not change the worktree",
+    'c="$(git rev-parse --git-dir)/rehearsal-flaky-counter"',
+    'n=$(cat "$c" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$c"',
+    "if grep -q 'len(b) + 1' \"$1/merge.go\" && [ $((n % 3)) -eq 0 ]; then",
+    '  echo "--- FAIL: $2 (0.00s)"; echo "    merge_test.go:9: expected 3 series, got 4"; exit 1',
+    "fi",
+    'echo "ok  $1"',
+    "",
+  ].join("\n"),
+};
+
+/**
+ * `fix-flaky`: a failure the analysis calls only likely, through Analyze, Covered, and then Fix's own reproduction: the claim, the search
+ * for the test's package, twenty runs of the command at the unfixed base (six fail), the implementer, the checks, sixty runs with the
+ * change (none fails), the diff guards, the reviewer (told the statistics) and the local commit. Commands run for real (--commands run).
+ */
+export function flakyScenarioOf(config: unknown): RehearsalScenario {
+  const rootCause = {
+    fingerprint: FIX_FINGERPRINT,
+    merges: [],
+    rootCause: "Merge counts one series too many, which the test sees only when two series are merged at once",
+    claims: [{ statement: "Merge adds one", citations: [{ source: "repo", fingerprint: "", path: "series/merge.go", line: 4, quote: "len(a) + len(b) + 1" }] }],
+    introducedByPull: { verdict: "not-applicable", statement: "", citations: [] },
+    proposedChange: "drop the + 1",
+    confidence: "likely",
+  };
+  const fixed = { fingerprint: FIX_FINGERPRINT, summary: "Merge no longer counts one series too many", cause: "an off-by-one in Merge that the test sees only sometimes", reproduced: false, regressionTests: [] };
+  const approved = { fingerprint: FIX_FINGERPRINT, verdict: "approve", addressesCause: true, masksSymptom: false, findings: [] };
+  const ran = simulate({
+    config,
+    world: ONE_CLUSTER_WORLD,
+    executors: GRANTED as never,
+    repo: { "series/merge.go": FIX_REHEARSAL_HEAD_FILES["series/merge.go"]!.split("\n") },
+    fixStatus: "M\tseries/merge.go\n",
+    agent: ((job: { resultSchema?: string }) => {
+      const output = job.resultSchema === ROOT_CAUSE_CONTRACT ? rootCause : job.resultSchema === FIX_CONTRACT ? fixed : job.resultSchema === REVIEW_CONTRACT ? approved : undefined;
+      if (output === undefined) throw new Error(`the flaky scenario has no reply for the agent job with contract ${String(job.resultSchema)}`);
+      return { output };
+    }) as never,
+  });
+  if (ran.last.action.type !== "stop") throw new Error(`the flaky sample world did not reach a stop: ${ran.last.action.type}`);
+  const executorCalls: Record<string, number> = {};
+  for (const [id, list] of Object.entries(ran.reads)) executorCalls[id] = list.length;
+  return {
+    results: {
+      [ROOT_CAUSE_CONTRACT]: [{ output: rootCause }],
+      [FIX_CONTRACT]: [{ output: fixed, effects: [{ path: "series/merge.go", bytes: FIXED_SOURCE }] }],
+      [REVIEW_CONTRACT]: [{ output: approved }],
+    },
+    reads: ran.reads,
+    commands: {},
+    expect: { status: "succeeded", receipts: [SCAN_STAGE, EXTRACT_STAGE, CLUSTER_STAGE, SUMMARIZE_STAGE, ANALYZE_STAGE, COVERED_STAGE, FIX_STAGE, REVIEW_STAGE, DELIVER_STAGE], executorCalls },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // A pull request's single failure (`analyze.scope: "any"`)
 
 /** The profile the pull request scenario replays: the sample profile with every failure analysed, whatever its class or owner. */
@@ -180,6 +256,7 @@ export const rehearsal = (config: unknown): GraphRehearsal | undefined => {
     if (isDeepStrictEqual(parsed, parseProfile(sampleConfig()))) return rehearsalFor(sampleConfig());
     // Parsed on its own: a fix sample the parser refuses is a defect of the plugin, not "no rehearsal for this profile".
     if (isDeepStrictEqual(parsed, parseProfileOfFixSample())) return { scenarios: { "fix-branch": fixScenarioOf(fixRehearsalConfig()) } };
+    if (isDeepStrictEqual(parsed, parseProfile(flakyRehearsalConfig()))) return { scenarios: { "fix-flaky": flakyScenarioOf(flakyRehearsalConfig()) } };
     return isDeepStrictEqual(parsed, parseProfile(anyRehearsalConfig())) ? { scenarios: { "pr-introduced": pullScenarioOf(anyRehearsalConfig()) } } : undefined;
   } catch (err) {
     if (err instanceof ProfileError) return undefined;

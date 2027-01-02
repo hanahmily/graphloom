@@ -4,6 +4,9 @@
 import { RUNS_PER_PAGE } from "./constants.js";
 
 export const SECTION = "ci-failure-scan";
+/** The failure kinds a reproduction command may be declared for: never `infra`, which is not the repository's to fix. */
+export type ReproKind = "test" | "timeout" | "build" | "lint" | "generate";
+export const REPRO_KINDS: readonly ReproKind[] = ["test", "timeout", "build", "lint", "generate"];
 export type WorkflowKind = "pull_request" | "base" | "scheduled" | "flaky";
 export const WORKFLOW_KINDS: readonly WorkflowKind[] = ["pull_request", "base", "scheduled", "flaky"];
 
@@ -74,6 +77,22 @@ export interface Profile {
     maxOpenPulls: number;
     cooldownDays: number;
     flakyReproRuns: number;
+    /**
+     * Which causes Fix may act on (design §3.7, 0.8.0): `established` (the default: a consistent failure whose cause Analyze established),
+     * `reproduced` (also a repository test failure the graph reproduced itself by repeating the test at the base, whatever the analysis
+     * said), `likely` (also a `likely` cause that did not reproduce, proved by a regression test that fails at the base).
+     */
+    scope: "established" | "reproduced" | "likely";
+    repro: {
+      /** The argv template of one run, by the kind of the failure; `{test}` and `{package}` are filled in by the graph. */
+      commands: Partial<Record<ReproKind, string[]>>;
+      /** The wall clock of one run of the command. */
+      runTimeoutMs: number;
+      /** The change is proved with this many times `flakyReproRuns` runs, none of which may fail. */
+      verifyFactor: number;
+      /** Reproductions started a UTC day (a reproduction that fails to reproduce does not use a fix's slot). */
+      maxPerDay: number;
+    };
     checks: Array<{ id: string; argv: string[]; timeoutMs: number }>;
     harness: string;
     model: string | null;
@@ -124,7 +143,9 @@ const LATER: Record<string, readonly string[]> = {
 };
 const SECTION_KEYS = ["ci", "extract", "cluster", "ledger", "loop", "report", "analyze", "covered", "fix", ...Object.keys(LATER)];
 const ANALYZE_KEYS = ["enabled", "minFailures", "minRuns", "horizonDays", "maxPerRun", "maxPerDay", "flaky", "cooldownDays", "scope", "harness", "model", "effort", "timeoutMs"];
-const FIX_KEYS = ["enabled", "maxPerDay", "maxInFlight", "maxOpenPulls", "cooldownDays", "flakyReproRuns", "checks", "harness", "model", "effort", "timeoutMs"];
+const FIX_KEYS = ["enabled", "maxPerDay", "maxInFlight", "maxOpenPulls", "cooldownDays", "flakyReproRuns", "scope", "repro", "checks", "harness", "model", "effort", "timeoutMs"];
+const REPRO_KEYS = ["commands", "runTimeoutMs", "verifyFactor", "maxPerDay"];
+const PLACEHOLDER = /\{([a-z]+)\}/g;
 const COVERED_KEYS = ["maxPulls", "maxPullReads", "maxAgentJobs", "maxDiffBytes", "maxCommentBytes", "staleDays", "reproduce"];
 const HARNESSES = ["claude-code", "codex", "pi"];
 
@@ -213,6 +234,31 @@ export function parseProfile(config: unknown): Profile {
       checks.push({ id: raw.id as string, argv: raw.argv as string[], timeoutMs: integer(`${at}.timeoutMs`, raw.timeoutMs, 900_000, 10_000, 3_600_000) });
     }
   }
+  need(fixSection.scope === undefined || fixSection.scope === "established" || fixSection.scope === "reproduced" || fixSection.scope === "likely", `${where}fix.scope must be "established", "reproduced" or "likely"`);
+  const scope = (fixSection.scope as Profile["fix"]["scope"] | undefined) ?? "established";
+  const repro = section(fixSection, `${where}fix.`, "repro", REPRO_KEYS);
+  const reproCommands: Profile["fix"]["repro"]["commands"] = {};
+  if (repro.commands !== undefined) {
+    need(isObject(repro.commands), `${where}fix.repro.commands must be an object from a failure kind to an argv template`);
+    for (const [kind, raw] of Object.entries(repro.commands)) {
+      const at = `${where}fix.repro.commands.${kind}`;
+      need((REPRO_KINDS as readonly string[]).includes(kind), `${at}: the kind must be one of ${REPRO_KINDS.join(", ")} (an infrastructure failure is never reproduced or fixed in the repository)`);
+      need(Array.isArray(raw) && raw.length >= 1 && raw.length <= 24 && raw.every((a) => typeof a === "string" && a.length >= 1 && a.length <= 600 && !/[\0\r\n]/.test(a)) && !(raw[0] as string).startsWith("-"), `${at} must be a program and up to 23 arguments`);
+      const holes = (raw as string[]).flatMap((a) => [...a.matchAll(PLACEHOLDER)].map((m) => m[1]!));
+      need(holes.every((h) => h === "test" || h === "package"), `${at} may hold only the placeholders {test} and {package}`);
+      need(holes.length === 0 || kind === "test" || kind === "timeout", `${at}: {test} and {package} belong to a test or timeout failure`);
+      const args = raw as string[];
+      need(!(args[0] === "go" && args[1] === "test") || args.some((a, i) => /^-{1,2}(?:test\.)?count=1$/.test(a) || (/^-{1,2}(?:test\.)?count$/.test(a) && args[i + 1] === "1")), `${at}: a go test template must hold -count=1: the graph repeats the command itself, and Go would serve the repeats from its test cache`);
+      need(!args.some((a, i) => (/^-{1,2}(?:test\.)?count$/.test(a) && args[i + 1] !== "1") || /^-{1,2}(?:test\.)?count=(?!1$)/.test(a)), `${at}: the graph repeats the command itself; use -count=1 (no cache), not another -count`);
+      reproCommands[kind as ReproKind] = raw as string[];
+    }
+  }
+  need(scope === "established" || fixSection.enabled === true, `${where}fix.scope ${scope} needs fix.enabled`);
+  need(scope === "established" || Object.keys(reproCommands).length > 0, `${where}fix.scope ${scope} needs fix.repro.commands: the graph reproduces a failure with a command the profile declares`);
+  const flakyReproRuns = integer(`${where}fix.flakyReproRuns`, fixSection.flakyReproRuns, 20, 1, 200);
+  const verifyFactor = integer(`${where}fix.repro.verifyFactor`, repro.verifyFactor, 3, 1, 10);
+  const runTimeoutMs = integer(`${where}fix.repro.runTimeoutMs`, repro.runTimeoutMs, 300_000, 5_000, 3_600_000);
+  need(scope === "established" || flakyReproRuns * verifyFactor <= 1000, `${where}fix.flakyReproRuns times fix.repro.verifyFactor is more than 1000 runs`);
   need(fixSection.enabled !== true || checks.length > 0, `${where}fix.checks must name at least one check when fix.enabled: the graph proves a fix with them`);
   const deliver = section(graph, where, "deliver", LATER["deliver"]!);
   need(deliver.allowReady === undefined || deliver.allowReady === false, `${where}deliver.allowReady must stay false: this graph opens a draft pull request at most`);
@@ -258,7 +304,9 @@ export function parseProfile(config: unknown): Profile {
       maxInFlight: integer(`${where}fix.maxInFlight`, fixSection.maxInFlight, 1, 1, 5),
       maxOpenPulls: integer(`${where}fix.maxOpenPulls`, fixSection.maxOpenPulls, 2, 1, 20),
       cooldownDays: integer(`${where}fix.cooldownDays`, fixSection.cooldownDays, 7, 1, 90),
-      flakyReproRuns: integer(`${where}fix.flakyReproRuns`, fixSection.flakyReproRuns, 20, 1, 200),
+      flakyReproRuns,
+      scope,
+      repro: { commands: reproCommands, runTimeoutMs, verifyFactor, maxPerDay: integer(`${where}fix.repro.maxPerDay`, repro.maxPerDay, 3, 1, 10) },
       checks,
       harness: (fixSection.harness as string | undefined) ?? "claude-code",
       model: (fixSection.model as string | undefined) ?? null,

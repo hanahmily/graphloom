@@ -9,8 +9,9 @@ import { writeResults } from "./publish-pr.js";
 import type { Profile } from "./profile.js";
 import { scrubText } from "./scrub.js";
 import { analysisLines, analysisOf, finishedAnalyses } from "./analyze.js";
-import { coverageLine, coverageState, establishedOf } from "./covered.js";
-import { MARKER, branchOf, fixContext, type FixContext } from "./fix.js";
+import { coverageLine, coverageState } from "./covered.js";
+import { MARKER, branchOf, coverageCandidates, fixContext, type FixContext } from "./fix.js";
+import { rateOf } from "./repro.js";
 import { excerptKey } from "./cluster.js";
 import { summaryBytes, headlineOf } from "./summary.js";
 import { asRecorded, firstDifference, loadAll, loadClustered, loadExtracted, loadScan, loadTask, recordedSummary } from "./run-data.js";
@@ -148,8 +149,8 @@ export const coverageRecordedValidator: Validator = {
     const view = analysisOf(loaded.value, input.evidence, () => false);
     const done = finishedAnalyses(view);
     if (done === undefined) return { status: "inconclusive", reason: "the analysis is not finished" };
-    const est = establishedOf(loaded.value.clusters, done);
-    if (est.length === 0) return { status: "failed", reason: "no cause was established, yet Already covered? ran", evidenceRefs: refer(input) };
+    const est = coverageCandidates(loaded.value.profile, loaded.value.clusters, done);
+    if (est.length === 0) return { status: "failed", reason: "no cluster Fix may act on, yet Already covered? ran", evidenceRefs: refer(input) };
     const state = coverageState(loaded.value.profile, loaded.value.window, est, input.evidence, () => false);
     if (state.kind === "reads") return { status: "inconclusive", reason: `the coverage check still needs ${state.reads.length} read(s): ${state.reads[0]!.label}` };
     const seen = new Set(state.verdicts.map((v) => v.fingerprint));
@@ -158,7 +159,7 @@ export const coverageRecordedValidator: Validator = {
   },
 };
 
-const FIX_STEPS = new Set(["claim", "fix-agent", "status", "base", "check"]);
+const FIX_STEPS = new Set(["fix-check", "claim", "fix-agent", "status", "base", "check", "repro-claim", "locate", "repro", "verify"]);
 
 /**
  * The implementer's edits change the candidate, so the controller hands the observations of the earlier generations (the ledger
@@ -166,7 +167,7 @@ const FIX_STEPS = new Set(["claim", "fix-agent", "status", "base", "check"]);
  * recompute from those and the current evidence; the status, the checks, the diff, the review and the delivery are bound to the
  * current candidate and are never taken from history.
  */
-const CANDIDATE_BOUND = /^(fix-status|fix-diff|deliver-branch|base-.*|check-.*)$/;
+const CANDIDATE_BOUND = /^(fix-status|fix-diff|deliver-branch|base-.*|check-.*|verify-.*)$/;
 const withHistory = (input: ValidationInput): EvidenceRecord[] => {
   const seen = new Set(input.evidence.map((e) => String(e.ref)));
   const bound = (e: EvidenceRecord): boolean => {
@@ -186,14 +187,14 @@ function fixCheck(input: ValidationInput): { ctx: Extract<FixContext, { kind: "t
   if (foreign !== undefined) return { status: "failed", reason: `${foreign} ran: this graph only reads GitHub`, evidenceRefs: refer(input) };
   const ctx = fixContext(loaded.value, all, () => false);
   if (ctx.kind === "unsettled") return { status: "inconclusive", reason: ctx.reason };
-  if (ctx.kind === "none") return { status: "failed", reason: "no uncovered, consistent cluster to fix, yet the fix ran", evidenceRefs: refer(input) };
+  if (ctx.kind === "none") return { status: "failed", reason: "no uncovered cluster Fix may act on (an established cause, a reproduced failure or, in scope likely, a likely cause), yet the fix ran", evidenceRefs: refer(input) };
   if (ctx.progress.kind === "problem") return { status: "failed", reason: ctx.progress.problem, evidenceRefs: refer(input) };
   return { ctx, profile: loaded.value.profile, all };
 }
 
 /**
  * `fix-settled`: the fix attempt is decided from the evidence: refused (the claim, the open-pull-request cap), unfixed with its
- * reason, or verified (reproduced, no protected path, a test among the changes, the checks pass and one fails at the base). Not
+ * reason, or verified (reproduced, no protected path, the checks pass, and a test that fails at the base, or in a reproduced fix the repeated run passing with the change). Not
  * decided while a claim, the implementer, the status or a check has not run.
  */
 export const fixSettledValidator: Validator = {
@@ -202,7 +203,7 @@ export const fixSettledValidator: Validator = {
     if (!("ctx" in r)) return r;
     const p = r.ctx.progress;
     if (p.kind === "next" && FIX_STEPS.has(p.step.kind)) return { status: "inconclusive", reason: `the fix attempt still needs its ${p.step.kind} step` };
-    const what = p.kind === "refused" ? `refused: ${p.reason}` : p.kind === "unfixed" && p.at === "fix" ? `unfixed: ${p.reason}` : "verified";
+    const what = p.kind === "refused" ? `refused: ${p.reason}` : p.kind === "unfixed" && p.at === "fix" ? `unfixed: ${p.reason}` : `verified${r.ctx.target.repro !== undefined ? ` (${r.ctx.target.mode}: failed ${rateOf(r.ctx.target.repro.measurement)} at the base)` : ""}`;
     return { status: "passed", reason: `${r.ctx.target.cluster.fingerprint} ${what}`, evidenceRefs: refer(input) };
   },
 };
