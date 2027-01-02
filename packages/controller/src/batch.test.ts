@@ -86,8 +86,10 @@ function gated(options: { max?: number; holdMs?: number; metered?: boolean[]; fi
   const finished = new Set<string>();
   let released = 0;
   const releaseNext = () => {
-    // The next probe in the finish order goes once it has started; the others wait their turn.
-    while (order !== undefined && released < order.length && track.started.includes(order[released]!)) {
+    // None goes until as many run as the runner takes at once, in whatever order they started: a first finisher that
+    // started early would otherwise be gone before the last one runs. Then the next in the finish order goes.
+    if (order === undefined || track.started.length < Math.min(options.max ?? 1, order.length)) return;
+    while (released < order.length && track.started.includes(order[released]!)) {
       const name = order[released]!;
       released += 1;
       waiters.get(name)?.();
@@ -105,8 +107,8 @@ function gated(options: { max?: number; holdMs?: number; metered?: boolean[]; fi
         if (order !== undefined) {
           const turn = new Promise<void>((resolve) => waiters.set(name, resolve));
           releaseNext();
-          // Jobs the limit keeps back start later; whoever is next in the finish order is released when it has started.
-          await Promise.race([turn, new Promise<void>((resolve) => setTimeout(resolve, 2_000))]);
+          // Only a controller that starts fewer jobs at once than the runner takes ever waits this out.
+          await Promise.race([turn, new Promise<void>((resolve) => setTimeout(resolve, 20_000).unref())]);
         }
         // A metered job reserves model calls as a harness does, one per request, until refused.
         if (name === "probe-0" && options.metered !== undefined) {
