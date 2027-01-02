@@ -220,7 +220,7 @@ export function codeReviewInstruction(
         ? ["", "Medium comments are kept too: when this review round passes, it is the last discovery round, and its medium comments are verified and must be fixed before the change is delivered. When you are not sure of a medium issue, report it and say in `evidence` what is uncertain."]
         : []),
     ...(args.sweep === true && !verifying
-      ? ["", `An earlier pass${scope} on this same change reported the findings above, and they are being handled. Review every file on your list again and look for ${last ? "critical, high or medium" : "critical or high"} issues${scope} that are not on the list.`]
+      ? ["", `An earlier pass${scope} on this same change reported the findings above, and they are being handled. Review every file on your list again and report every issue${scope}, of any severity, that is not on the list.`]
       : []),
     ...(verifying
       ? [

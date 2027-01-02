@@ -2541,7 +2541,7 @@ describe("code review in open-code-review's delegation mode", () => {
     expect(text).toContain("Give each one a status in `prior`");
     expect(text).toContain("- F2 (confirmed) a.go:3 (high, bug): leak");
     expect(text).toContain("Do not report them again unless the defect is back in the current code; then report it with its name in `finding`.\n- F1 (dismissed) b.go:9 (high, bug): race");
-    expect(text).toContain("look for critical or high issues that are not on the list");
+    expect(text).toContain("report every issue, of any severity, that is not on the list");
     expect(codeReviewInstruction(PROFILE, { ocr: "ocr", base: "b", background: "" })).not.toContain("prior`:");
   });
 

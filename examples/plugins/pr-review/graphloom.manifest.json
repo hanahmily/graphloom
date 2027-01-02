@@ -1,6 +1,6 @@
 {
   "graphId": "pr-review",
-  "version": "1.11.2",
+  "version": "1.11.3",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -23,10 +23,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "a9d0a7e79130521b4327689fa44b139b5b8c366f09a014f2616985596727bccd",
+    "sourceTree": "854299083fa644da55066a37306f18e1a05413b2eedbace62f52c1c1792de16f",
     "packageLock": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
     "files": {
-      "package.json": "97e7dbf65fc093d99fb757728bbc9e97c8206a609f094e5890dadfb08cd78e9f",
+      "package.json": "3e4eb8d0277e4a6af6023bb04c0bb5a42234a44c781da48dcac1bd5f2e092edc",
       "package-lock.json": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/banyandb.json": "b1b14aa1d8c15d484b78a05f2a85504869c4a4049faec2f895310f37013e5033",
@@ -87,7 +87,7 @@
       "src/kit/claimrecord.ts": "90c59b0282bd4632f588af77a3f51c669c2e9d2a13fc5f4ee6338651930dab08",
       "src/kit/claims.ts": "c5bbd86cc3419942dc4968ed457002b833623c334715ba4d18c90cbfe6362cc3",
       "src/kit/commands.ts": "c1dba20a2bd236946ab86beebaade56bf6e0bee78e9601b64970473932acfb2e",
-      "src/kit/concise.ts": "f4e123c17988ff4761d2e7b7e9332f51f5e782c448a6e84876867079fbda6f55",
+      "src/kit/concise.ts": "3a7a38981c450cace2bd05b70b92601da68eae3dee3102f004a4f6db36464ff8",
       "src/kit/constants.ts": "3b559731e64aad3e5f9cf29641bc7ad9a7c1ec1ca3836bb91e18735f0fa06c5b",
       "src/kit/coverage.ts": "b53f130e90c1e5b1f40eb0fc585e621d0b415548bbbd1d1d266469ad97624e16",
       "src/kit/detectors.ts": "84a4f0045cc3639c0e4494101341ee4697400c2367c80d838fc8cff609a2f3ba",
@@ -202,7 +202,7 @@
       "src/reviewvalidators.ts": "c7d0e30c98c489abf58ccf717bb642554d661ffa121194395afaffea65b27d9a",
       "src/runcontext.ts": "69b35efcd5486be5020e34b92522d7fc206f0d9a33680d4e576290f56f14b299",
       "src/validators.ts": "b5007c2c1e254caeefd17cdf369a28d5ba237fd502043dda6dc173c2303c4695",
-      "src/version.ts": "77ccb3c03efa657c706b55ea740444308a8fc59aacd6f1951d3cf6efcd6dec0f",
+      "src/version.ts": "28f283b9a64324129a07c883568a382475071096a8f5d00ccff7fe21c9059ea3",
       "src/visual.ts": "922711ecbc4ec2cf8b21f725affd3aec9cf185a5679e533c1edd6395ded83126",
       "test/areas.test.ts": "b1e12094b42cbc5016d464374d60b1ff032e046801217b7f2ab7bbbe0726a4e9",
       "test/assignments-fit.test.ts": "26b634ce186149a71565ed6feecc4df65d6a901a0ddbbcf6e89c538d4a41db9d",

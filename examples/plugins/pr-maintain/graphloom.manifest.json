@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.30.1",
+  "version": "0.30.2",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -26,10 +26,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "3d97d7d71b12e18f0c41fb5477edf05ebaa40071a6ce95c607c133a8f6ea54cc",
+    "sourceTree": "f36d221918e0d58c228eeba66014c8ad357a263236f7b684fbb0e67f5fd3bcb5",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "f51c89856f0500e377cb934bc1a8cf06521fb21d797d113fbcd571bf78243869",
+      "package.json": "17273d304f7a3cb76ee588615cb1c1cf5aeb00d372e3da85e1286d46f4c1503b",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "feb999c7c483b9327c38813551b9cc59a9b71ad38d09f93c75f172d38847595d",
@@ -37,7 +37,7 @@
       "src/approve.ts": "daad1c203622bc1977d2dab436b29525ab2aaf553769d2f6584ef8f09d9ee2ad",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "b856395fec1eaee09ae1667012dfde36ea3cb9453b99d66e6e57dd36119b2ceb",
+      "src/constants.ts": "84acb227a3ff8161c5bba9314a716c96fd3aaa2811f317e75e56ea7cc6215619",
       "src/contributor.ts": "bbc88fcbd1ad32713bcd10f4ea7a04779c403ece87e27bf058d6e0018e8d733b",
       "src/evidence.ts": "3f293a9a0cb457eb03f0ec94fe1fe7e27b1315376b34705987912023abfe8675",
       "src/flow.ts": "4704f3b056f386eb08e1bfec9ae545dcd7650e9b8164941b2fcb5ba4d4a59e24",
@@ -58,7 +58,7 @@
       "src/kit/claimrecord.ts": "90c59b0282bd4632f588af77a3f51c669c2e9d2a13fc5f4ee6338651930dab08",
       "src/kit/claims.ts": "c5bbd86cc3419942dc4968ed457002b833623c334715ba4d18c90cbfe6362cc3",
       "src/kit/commands.ts": "c1dba20a2bd236946ab86beebaade56bf6e0bee78e9601b64970473932acfb2e",
-      "src/kit/concise.ts": "f4e123c17988ff4761d2e7b7e9332f51f5e782c448a6e84876867079fbda6f55",
+      "src/kit/concise.ts": "3a7a38981c450cace2bd05b70b92601da68eae3dee3102f004a4f6db36464ff8",
       "src/kit/constants.ts": "3b559731e64aad3e5f9cf29641bc7ad9a7c1ec1ca3836bb91e18735f0fa06c5b",
       "src/kit/coverage.ts": "b53f130e90c1e5b1f40eb0fc585e621d0b415548bbbd1d1d266469ad97624e16",
       "src/kit/detectors.ts": "84a4f0045cc3639c0e4494101341ee4697400c2367c80d838fc8cff609a2f3ba",
