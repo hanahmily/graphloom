@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -105,13 +105,16 @@ describe("the Claude Code supervisor's launch", () => {
     const scratch = path.join(dir, "scratch");
     const own = path.join(dir, "own");
     mkdirSync(own);
-    const launched = claudeConfinement(scratch).launch("claude", ["-p"], { PATH: "/usr/bin" }, os.homedir(), { writable: [], trustedWritable: [own], readPaths: [os.homedir()] });
+    const personal = path.join(own, "CLAUDE.md");
+    writeFileSync(personal, "mine");
+    const launched = claudeConfinement(scratch).launch("claude", ["-p"], { PATH: "/usr/bin" }, os.homedir(), { writable: [], trustedWritable: [own], readPaths: [os.homedir()], hide: [personal] });
     expect(launched.command).toBe("bwrap");
     // No private /tmp: a tmpfs only ever covers a masked host-socket directory, never /tmp or an ancestor of it.
     const tmpfsTargets = launched.args.flatMap((arg, i) => (arg === "--tmpfs" ? [launched.args[i + 1]!] : []));
     expect(tmpfsTargets.filter((target) => target === "/" || target === "/tmp" || "/tmp/".startsWith(`${target}/`))).toEqual([]);
     expect(launched.args).not.toContain("--json-status-fd");
     expect(launched.args.join(" ")).toContain(`--bind ${own} ${own}`);
+    expect(launched.args.join(" ")).toContain(`--ro-bind /dev/null ${realpathSync(personal)}`);
     expect(launched.args.slice(-3)).toEqual(["--", "claude", "-p"]);
     expect(launched.env.TMPDIR).toBe(path.join(scratch, "tmp"));
   });

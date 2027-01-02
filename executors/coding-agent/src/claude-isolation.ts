@@ -16,8 +16,8 @@ export function claudeTools(job: { readOnly: boolean; readOnlySandboxed?: boolea
 }
 
 /**
- * The `--settings` that keep the operator's own context out of a job: no auto memory, no plugins, no user `CLAUDE.md`,
- * and no project instructions from above the worktree. Claude Code merges them over the config dir's settings for this process only;
+ * The `--settings` that keep the operator's own context out of a job: no auto memory, no plugins, no user `CLAUDE.md`
+ * or rules, and no project instructions from above the worktree. Claude Code merges them over the config dir's settings for this process only;
  * nothing is written there, and its login and gateway settings still apply.
  */
 export async function claudeIsolationSettings(cwd: string, configDir: string): Promise<Record<string, unknown>> {
@@ -45,9 +45,9 @@ function hasClaudeMd(dir: string): boolean {
 /** `?` matches a glob character in the path under any matcher's escaping rules. */
 const literalPath = (dir: string) => dir.replace(/[\\*?[\]{}()!+@|]/g, "?");
 
-/** The operator's own `CLAUDE.md`, by the config dir's path given and by the real one. */
+/** The operator's own `CLAUDE.md` and rules, by the config dir's path given and by the real one. */
 async function userInstructions(configDir: string): Promise<string[]> {
-  return [...new Set([path.resolve(configDir), await real(configDir)])].map((dir) => path.join(literalPath(dir), "CLAUDE.md"));
+  return [...new Set([path.resolve(configDir), await real(configDir)])].flatMap((dir) => ["CLAUDE.md", "rules/**"].map((name) => path.join(literalPath(dir), name)));
 }
 
 /** Patterns for every project instruction file in a directory above `cwd`, by the path given and by the real one. */

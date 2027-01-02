@@ -719,8 +719,9 @@ configured from the environment):
   apply:
   - Auto memory is off, for reading and writing (`autoMemoryEnabled` and
     `CLAUDE_CODE_DISABLE_AUTO_MEMORY`).
-  - The operator's user `CLAUDE.md`, the config dir's, is excluded (0.3.1,
-    `claudeMdExcludes`), so that a result depends on the repository's instructions.
+  - The operator's user `CLAUDE.md` (0.3.1) and `rules/` (0.3.2), the config dir's,
+    are excluded (`claudeMdExcludes`), so that a result depends on the repository's
+    instructions.
   - Project instructions come from the worktree only. `claudeMdExcludes` names
     the `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/rules/` of every
     directory above it. Nested files still load when the agent reads in their
@@ -874,6 +875,14 @@ or the module at `codexHarnessModule` configured from the environment):
   `--output-schema`, so it must suit strict structured output: every property
   required, no extra ones. The final message must parse as a JSON object, or
   the job fails.
+- The operator's personal instructions, `AGENTS.md` and `AGENTS.override.md` in the
+  Codex home, are kept out of a job (0.3.2); the worktree's `AGENTS.md` still loads.
+  Codex has no setting for this (`project_doc_max_bytes` and
+  `--ignore-user-config` leave them in), so when such a file exists the harness
+  starts Codex in a bubblewrap mount namespace in which it is empty. Nothing else
+  changes there: the home stays the operator's own, because Codex renews its login
+  in it, and Codex's own sandbox runs inside. Where bubblewrap does not work, the
+  file is still read.
 - Codex has no hook before each provider request. The first is reserved up
   front, and one more after each command whose output goes back to the model;
   a refusal stops the process. Usage comes from `turn.completed`, with cached

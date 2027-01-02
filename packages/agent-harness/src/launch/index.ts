@@ -4,12 +4,14 @@
 /**
  * What a confined launch must keep available to the agent process: the
  * directories it may write, writable directories that are the agent's own
- * state (its login, which may legitimately be links), and paths it reads.
+ * state (its login, which may legitimately be links), and paths it reads; and
+ * what it must not see there (the operator's personal instructions).
  */
 export interface LaunchScope {
   writable?: readonly string[];
   trustedWritable?: readonly string[];
   readPaths?: readonly string[];
+  hide?: readonly string[];
 }
 
 /** The process a driver spawns. */

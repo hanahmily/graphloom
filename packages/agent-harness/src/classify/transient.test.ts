@@ -10,6 +10,7 @@ describe("classifyTransient", () => {
   it.each([
     ["codex", `Codex run failed: ${CAPACITY}`, "model at capacity"],
     ["codex", "Codex run failed: stream disconnected: ECONNRESET", "connection failure"],
+    ["codex", "Codex run failed: bwrap: Can't bind mount /oldroot/ on /newroot/: Unable to apply mount flags: remount \"/newroot/tmp/containerd-mount1\": Invalid argument", "host mount changed during sandbox setup"],
     ["claude-code", "Claude Code run failed (success): API Error: 529 overloaded_error", "model overloaded"],
     ["claude-code", "Claude Code exited with code 1 and no result: API Error: 429 rate limit", "rate limited (429)"],
     ["pi", "agent request failed: 503 Service Unavailable", "provider server error (5xx)"],

@@ -26,6 +26,7 @@ import {
   CODEX_REASONING_EFFORT_ENV,
   CODEX_RESPONSE_TIMEOUT_ENV,
 } from "./codex-config.js";
+import { withoutPersonalInstructions } from "./codex-isolation.js";
 import {
   JOB_CONTRACT_ENV,
   JOB_IDENTITY_ENV,
@@ -124,6 +125,7 @@ export function createCodexHarness(harnessOptions: CodexHarnessOptions = {}): Co
             (onActivity) =>
               runCodex({
                 command,
+                home,
                 model,
                 reasoningEffort,
                 env,
@@ -152,6 +154,8 @@ function envMs(name: string, fallback: number): number {
 
 interface RunArgs {
   command: string;
+  /** The Codex home in use. */
+  home: string;
   model: string | undefined;
   reasoningEffort: string | undefined;
   env: NodeJS.ProcessEnv;
@@ -196,8 +200,10 @@ async function runCodex(args: RunArgs): Promise<CodingRunResult> {
     if (request.identity !== undefined) childEnv[JOB_IDENTITY_ENV] = JSON.stringify(request.identity);
     if (request.resultContract?.knownReferences !== undefined) childEnv[JOB_REFERENCES_ENV] = JSON.stringify(request.resultContract.knownReferences);
 
+    const launch = await withoutPersonalInstructions(args.home, scratch);
     const run = await runCodexProcess({
       command: args.command,
+      ...(launch !== undefined ? { launch } : {}),
       thread: args.thread,
       cwd: options.cwd,
       env: childEnv,

@@ -381,6 +381,8 @@ async function openCodexSupervisorSession(
           launchScope: {
             writable: writableRoots(),
             trustedWritable: [shared.codexHome],
+            // Codex has no switch for the operator's own instructions in its home; project_doc_max_bytes leaves them in.
+            hide: ["AGENTS.md", "AGENTS.override.md"].map((name) => path.join(shared.codexHome, name)),
             // The executable must stay visible inside the sandbox (a private /tmp would hide one there).
             readPaths: [turnCwd, ...commandPaths(shared.command, shared.env.PATH)],
           },

@@ -115,6 +115,7 @@ export function claudeConfinement(scratchDir: string): ClaudeConfinement {
         scratchDir,
         writable: scope.writable ?? [],
         ...(scope.trustedWritable !== undefined ? { trustedWritable: scope.trustedWritable } : {}),
+        ...(scope.hide !== undefined ? { hide: scope.hide } : {}),
         // The supervisor reads the whole filesystem (§6.1): naming /tmp keeps it
         // from getting a private /tmp that would hide run state, logs, or a
         // plugin under /tmp. Its own temp files go to the scratch dir (TMPDIR).

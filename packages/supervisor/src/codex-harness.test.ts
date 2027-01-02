@@ -79,6 +79,8 @@ describe("Codex supervisor harness: protocol", () => {
     expect(CODEX_NO_PROJECT_DOC).toBe("project_doc_max_bytes=0");
     expect(second!.argv.join(" ")).toContain("--config project_doc_max_bytes=0");
     expect(first!.argv).not.toContain("--output-schema");
+    // Nor the operator's personal instructions.
+    expect(fake.scopes.map((scope) => scope.hide)).toEqual(Array(2).fill(["AGENTS.md", "AGENTS.override.md"].map((name) => path.join(fake.codexHome, name))));
     expect(first!.argv.at(-1)).toBe("-");
     // The instructions open the thread; Codex has no appended system prompt.
     expect(first!.prompt).toMatch(/^You are the GraphLoom run supervisor, running as Codex\./);

@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Launch } from "@graphloom/agent-harness/launch";
+import type { Launch, LaunchScope } from "@graphloom/agent-harness/launch";
 import { createClaudeSupervisorHarness, type ClaudeSupervisorHarness, type ClaudeSupervisorHarnessOptions } from "../claude-harness.js";
 import type { HarnessSession, SupervisorModelRef } from "../harness.js";
 import type { ProviderFailure } from "../provider-failure.js";
@@ -53,6 +53,8 @@ export interface FakeClaude {
   sessionDir: string;
   /** The launch that runs the fake in place of `claude`. */
   launch: Launch;
+  /** The launch scope of each process. */
+  scopes: LaunchScope[];
   /** What each process the fake ran received. */
   invocations(): FakeClaudeLogEntry[];
   /** Steps not yet taken. */
@@ -71,7 +73,8 @@ export function fakeClaude(steps: FakeStep[] = []): FakeClaude {
   const logFile = path.join(dir, "log.jsonl");
   writeFileSync(queueFile, JSON.stringify(steps));
   writeFileSync(logFile, "");
-  const launch: Launch = (_command, args, env) => ({
+  const scopes: LaunchScope[] = [];
+  const launch: Launch = (_command, args, env, _cwd, scope) => (scopes.push(scope), {
     command: process.execPath,
     args: [FAKE_CLAUDE, ...args],
     env: { ...env, FAKE_CLAUDE_QUEUE: queueFile, FAKE_CLAUDE_LOG: logFile },
@@ -81,6 +84,7 @@ export function fakeClaude(steps: FakeStep[] = []): FakeClaude {
     configDir,
     sessionDir,
     launch,
+    scopes,
     invocations: () =>
       readFileSync(logFile, "utf8")
         .split("\n")

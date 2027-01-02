@@ -154,9 +154,11 @@ describe("a Claude Code job's isolation from the operator's own context", () => 
     expect((await o.run({})).context.instructions.map((entry) => entry.text)).toEqual(["TARGET-ROOT"]);
   });
 
-  it.each([["beside the worktree", {}], ["above the worktree", { configDir: ".claude" }]])("leaves out the operator's own CLAUDE.md, with the config dir %s", async (_where, options) => {
+  it.each([["beside the worktree", {}], ["above the worktree", { configDir: ".claude" }]])("leaves out the operator's own CLAUDE.md and rules, with the config dir %s", async (_where, options) => {
     const o = await operator({ "CLAUDE.md": "TARGET-ROOT" }, options);
     await writeFile(path.join(o.configDir, "CLAUDE.md"), "OPERATOR");
+    await mkdir(path.join(o.configDir, "rules"));
+    await writeFile(path.join(o.configDir, "rules", "mine.md"), "OPERATOR-RULE");
     expect((await o.run({})).context.instructions.map((entry) => entry.text)).toEqual(["TARGET-ROOT"]);
   });
 

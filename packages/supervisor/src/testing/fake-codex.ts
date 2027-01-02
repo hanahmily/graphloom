@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Launch } from "@graphloom/agent-harness/launch";
+import type { Launch, LaunchScope } from "@graphloom/agent-harness/launch";
 import { createCodexSupervisorHarness, type CodexSupervisorHarness, type CodexSupervisorHarnessOptions } from "../codex-harness.js";
 import type { SupervisorModelRef } from "../harness.js";
 import type { ProviderFailure } from "../provider-failure.js";
@@ -50,6 +50,8 @@ export interface FakeCodex {
   sessionDir: string;
   /** The launch that runs the fake in place of `codex`. */
   launch: Launch;
+  /** The launch scope of each process. */
+  scopes: LaunchScope[];
   /** What each process the fake ran received. */
   invocations(): FakeCodexLogEntry[];
   /** Steps not yet taken. */
@@ -68,7 +70,8 @@ export function fakeCodex(steps: FakeCodexStep[] = []): FakeCodex {
   const logFile = path.join(dir, "log.jsonl");
   writeFileSync(queueFile, JSON.stringify(steps));
   writeFileSync(logFile, "");
-  const launch: Launch = (_command, args, env) => ({
+  const scopes: LaunchScope[] = [];
+  const launch: Launch = (_command, args, env, _cwd, scope) => (scopes.push(scope), {
     command: process.execPath,
     args: [FAKE_CODEX, ...args],
     env: { ...env, FAKE_CODEX_QUEUE: queueFile, FAKE_CODEX_LOG: logFile },
@@ -78,6 +81,7 @@ export function fakeCodex(steps: FakeCodexStep[] = []): FakeCodex {
     codexHome,
     sessionDir,
     launch,
+    scopes,
     invocations: () =>
       readFileSync(logFile, "utf8")
         .split("\n")

@@ -54,7 +54,11 @@ export function claudeContext({ argv, env, cwd, reads = [] }) {
     const rules = path.join(dir, ".claude/rules");
     if (existsSync(rules)) readdirSync(rules).forEach((name) => load(path.join(rules, name)));
   };
-  if (sources.includes("user")) load(path.join(configDir, "CLAUDE.md"));
+  if (sources.includes("user")) {
+    load(path.join(configDir, "CLAUDE.md"));
+    const rules = path.join(configDir, "rules");
+    if (existsSync(rules)) readdirSync(rules).forEach((name) => load(path.join(rules, name)));
+  }
   if (sources.includes("project") && mode !== "managed-only") for (const dir of above) if (path.join(dir, ".claude") !== configDir) loadDir(dir, agentsMd);
   for (const file of reads) {
     let dir = cwd;
