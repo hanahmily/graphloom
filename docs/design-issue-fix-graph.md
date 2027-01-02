@@ -4046,8 +4046,10 @@ was nothing to cache. The code is `testBatch`, `findingTestBatchJob`, `redRun`,
 What a clean batched proof on the reviewed change shows is slightly weaker
 than a run alone: the other findings' test files are in the checkout too. The
 runner selects the test by name, so another file could matter only through
-package-level code (an `init`, a `TestMain`). The proof that an operator's
-approved version fails with the fix reverted stays one job per finding, because
+package-level code (an `init`, a `TestMain`). A file Git ignores that one test
+leaves behind is not a recorded mutation, so a later test in the checkout could
+see it, as it would in the repository's own full test run. The proof that an
+operator's approved version fails with the fix reverted stays one job per finding, because
 each has its own revert patch.
 
 ### Verification
