@@ -154,10 +154,10 @@ describe("a Claude Code job's isolation from the operator's own context", () => 
     expect((await o.run({})).context.instructions.map((entry) => entry.text)).toEqual(["TARGET-ROOT"]);
   });
 
-  it("keeps the operator's own CLAUDE.md when the config dir lies above the worktree", async () => {
-    const o = await operator({ "CLAUDE.md": "TARGET-ROOT" }, { configDir: ".claude" });
+  it.each([["beside the worktree", {}], ["above the worktree", { configDir: ".claude" }]])("leaves out the operator's own CLAUDE.md, with the config dir %s", async (_where, options) => {
+    const o = await operator({ "CLAUDE.md": "TARGET-ROOT" }, options);
     await writeFile(path.join(o.configDir, "CLAUDE.md"), "OPERATOR");
-    expect((await o.run({})).context.instructions.map((entry) => entry.text)).toEqual(["OPERATOR", "TARGET-ROOT"]);
+    expect((await o.run({})).context.instructions.map((entry) => entry.text)).toEqual(["TARGET-ROOT"]);
   });
 
   it("turns off plugins saved under a skills directory", async () => {

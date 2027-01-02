@@ -16,8 +16,8 @@ export function claudeTools(job: { readOnly: boolean; readOnlySandboxed?: boolea
 }
 
 /**
- * The `--settings` that keep the operator's own context out of a job: no auto memory, no plugins, and no project
- * instructions from above the worktree. Claude Code merges them over the config dir's settings for this process only;
+ * The `--settings` that keep the operator's own context out of a job: no auto memory, no plugins, no user `CLAUDE.md`,
+ * and no project instructions from above the worktree. Claude Code merges them over the config dir's settings for this process only;
  * nothing is written there, and its login and gateway settings still apply.
  */
 export async function claudeIsolationSettings(cwd: string, configDir: string): Promise<Record<string, unknown>> {
@@ -29,7 +29,7 @@ export async function claudeIsolationSettings(cwd: string, configDir: string): P
     // Set here so that the operator's settings cannot: the first outranks the key above, the second names
     // plugins to load, and the third would drop the worktree's instructions.
     env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_PLUGIN_DIRS: "", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "" },
-    claudeMdExcludes: await outerInstructions(cwd, configDir),
+    claudeMdExcludes: [...(await userInstructions(configDir)), ...(await outerInstructions(cwd, configDir))],
     enabledPlugins: plugins,
     syncClaudeAiPlugins: false,
     // By default Claude Code reads AGENTS.md only when no CLAUDE.md lies in the working directory or above it. Only the
@@ -42,17 +42,24 @@ function hasClaudeMd(dir: string): boolean {
   return existsSync(path.join(dir, "CLAUDE.md")) || existsSync(path.join(dir, ".claude", "CLAUDE.md"));
 }
 
+/** `?` matches a glob character in the path under any matcher's escaping rules. */
+const literalPath = (dir: string) => dir.replace(/[\\*?[\]{}()!+@|]/g, "?");
+
+/** The operator's own `CLAUDE.md`, by the config dir's path given and by the real one. */
+async function userInstructions(configDir: string): Promise<string[]> {
+  return [...new Set([path.resolve(configDir), await real(configDir)])].map((dir) => path.join(literalPath(dir), "CLAUDE.md"));
+}
+
 /** Patterns for every project instruction file in a directory above `cwd`, by the path given and by the real one. */
 async function outerInstructions(cwd: string, configDir: string): Promise<string[]> {
   const operator = await real(configDir);
   const patterns = new Set<string>();
   for (const start of new Set([path.resolve(cwd), await real(cwd)])) {
     for (let dir = path.dirname(start); ; dir = path.dirname(dir)) {
-      // `?` matches a glob character in the path under any matcher's escaping rules.
-      const literal = dir.replace(/[\\*?[\]{}()!+@|]/g, "?");
+      const literal = literalPath(dir);
       const at = (name: string) => patterns.add(path.join(literal, name));
       for (const name of ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"]) at(name);
-      // Above a worktree in the operator's home, `.claude` can be the config dir itself: its instructions are the operator's, not a project's.
+      // Above a worktree in the operator's home, `.claude` can be the config dir itself: that is not a project's, and userInstructions covers it.
       if ((await real(path.join(dir, ".claude"))) !== operator) {
         for (const name of ["CLAUDE.md", "AGENTS.md", "rules/**"]) at(`.claude/${name}`);
       }
