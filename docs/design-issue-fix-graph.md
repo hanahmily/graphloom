@@ -125,6 +125,8 @@ Version 0.47.0, 2027-01-01, hands every agent job after the plan [the run's cont
 
 Version 0.48.0, 2027-01-01, checks [the evidence of an acceptance judgement](#evidence-of-an-acceptance-judgement-0480): a quote and an exclusion must hold, and a behavioral item counts as met only with a check the controller ran on the delivered change; anything else is reported as `unverified`. A test named only in a comment no longer covers an item. A run moved with `--update-plugin` keeps the result contract it pinned, whose reads are judged as before.
 
+Version 0.48.1, 2027-01-02, changes two assignments. The code reviewer reports every issue it finds and says in `evidence` what it is unsure of, instead of dropping likely false positives: the independent verifier is what rejects a finding. The arbiter is told that it cannot run its proof tests, which its read-only session never could; the controller runs them. No node, edge, outcome or contract changes.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
@@ -3510,8 +3512,8 @@ Arbitrate is current, the graph:
   reads the worktree); every holding ruling, so it does not contradict one.
 - **Proof tests.** It may write proof tests: at most two files, returned in its
   result as `{ path, content }` with the test's name, whether it must `fail` or
-  `pass` on the candidate, and what that shows. It may try them in the run's
-  scratch directory, which a read-only job may write; only the graph's checkout
+  `pass` on the candidate, and what that shows. It cannot run them: its session is
+  read-only (since 0.48.1 the assignment says so), and only the graph's checkout
   run (step 5) counts. A path must be a test path under the profile's
   `testPaths`, relative, without `.` or `..` segments, outside `.git`, at most
   64 KiB, and not a path the candidate changes.

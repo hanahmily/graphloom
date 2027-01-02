@@ -643,6 +643,7 @@ describe("a design conflict the review raises", () => {
     expect(offered.supervise.offers).toEqual([{ stageId: "arbitrate", reason: expect.stringContaining("1 design conflict(s) without a ruling (I1)"), requiredBeforeStop: true }]);
     // The arbiter: a fresh read-only review job on the profile's arbiter harness, model and effort.
     const [arbiter] = arbiterJobs(sim.jobs);
+    expect(JSON.stringify(arbiter)).toContain("You cannot run them in this session");
     expect(arbiter).toMatchObject({ jobId: "arbiter", purpose: "review", readOnly: true, resultSchema: "design-ruling-v1", input: { harness: "codex", harnessOptions: { model: "gpt-6-astra", effort: "high" } } });
     expect(arbiter!.continueFrom).toBeUndefined();
     // The point is pinned first, the citation observed before the validation.

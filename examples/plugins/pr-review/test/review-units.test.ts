@@ -299,6 +299,13 @@ describe("the findings a reviewer must not raise again", () => {
   const known = Array.from({ length: 120 }, (_, i) => finding({ id: `F${i + 1}`, content: `finding number ${i + 1} ${"x".repeat(200)}`, path: `pkg/f${i}.go` }));
   const base = { pr: { mode: "review" as const, owner: "o", repo: "r", number: 1, head: "a".repeat(40) }, snapshot: { pull: { title: "t", body: "b" }, commits: [] } as never, aspect: "correctness" as const, pass: 2, files: ["pkg/a.go"], scopeLine: "the whole pull request", groups: [], feedback: [], reviewDir: "/work/tree/.graphloom/review", source: "prelude" as const };
 
+  it("lets the reviewer say that a file could not be read", async () => {
+    const { planReviewer } = await import("../src/reviewprompts.js");
+    const { text } = planReviewer({ ...base, known: [] });
+    expect(text).toContain("skipped (each file you could not read, with the reason; empty otherwise)");
+    expect(text).not.toContain("it must be empty");
+  });
+
   it("lists every known finding in a file when they do not fit inline, and tells the reviewer to read it", async () => {
     const { planReviewer } = await import("../src/reviewprompts.js");
     const planned = planReviewer({ ...base, known });

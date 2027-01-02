@@ -161,6 +161,19 @@ describe("medium findings in the last discovery round", () => {
     expect(fresh.followUps).toEqual([]);
   });
 
+  it("asks the reviewer for every issue, and leaves rejecting one to the verifier", () => {
+    const p = parseProfile(BANYANDB);
+    const at = (round: number) => codeReviewInstruction(p, { ocr: "/bin/ocr", base: "abc", background: "bg", round });
+    for (const round of [1, 2, 3]) {
+      expect(at(round)).toContain("do not filter for importance or confidence");
+      expect(at(round)).toMatch(/not sure of (it|a medium issue), report it and say in `evidence` what is uncertain/);
+      expect(at(round)).not.toContain("Drop likely false positives");
+    }
+    // A verification round raises nothing new.
+    expect(at(4)).not.toContain("Report every issue you find");
+    expect(at(4)).toContain("do not look for new issues");
+  });
+
   it("tells the round-3 reviewer that mediums are tracked and must be fixed", () => {
     const p = parseProfile(BANYANDB);
     const text = codeReviewInstruction(p, { ocr: "/bin/ocr", base: "abc", background: "bg", round: 3, sweep: true, issues: { file: ".graphloom/issues.json", markdown: ".graphloom/issues.md" } });
